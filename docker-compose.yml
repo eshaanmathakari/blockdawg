@@ -1,4 +1,12 @@
 services:
+  redis:
+    image: redis:7-alpine
+    container_name: blockdawg-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - ./data/redis:/data
+
   neo4j:
     image: neo4j:latest
     container_name: blockdawg-neo4j

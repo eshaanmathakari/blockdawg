@@ -10,6 +10,7 @@ import re
 load_dotenv()
 
 # Import our modules
+from filters.transaction_filter import filter_transactions
 from ingestion.factory import IngestionFactory
 from graph_db import db
 from graph_builder import dag_builder
@@ -311,12 +312,12 @@ async def fetch_transactions(request: TransactionFilterRequest):
             # Fallback: fetch and return basic info
             transactions = []
         
-        # Apply filters
-        filtered_transactions = _filter_transactions(
+        # Apply filters (Tier 1 deterministic)
+        filtered_transactions = filter_transactions(
             transactions,
             min_value=request.min_value,
             max_value=request.max_value,
-            top_n=request.top_n
+            top_n=request.top_n,
         )
         
         return {
@@ -330,53 +331,6 @@ async def fetch_transactions(request: TransactionFilterRequest):
     except Exception as e:
         print(f"Error fetching transactions: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to fetch transactions: {str(e)}")
-
-def _filter_transactions(transactions: List[Dict], min_value: Optional[float] = None, 
-                        max_value: Optional[float] = None, top_n: Optional[int] = None) -> List[Dict]:
-    """
-    Filter transactions by value threshold and select top N by value.
-    """
-    filtered = transactions.copy()
-    
-    # Filter by value threshold
-    if min_value is not None or max_value is not None:
-        filtered = []
-        for tx in transactions:
-            value_str = str(tx.get("value", "0"))
-            try:
-                # Parse value (handle "X ETH" format)
-                if "ETH" in value_str.upper():
-                    value = float(value_str.replace("ETH", "").replace(" ", "").strip())
-                else:
-                    value = float(value_str)
-                
-                # Apply filters
-                if min_value is not None and value < min_value:
-                    continue
-                if max_value is not None and value > max_value:
-                    continue
-                
-                filtered.append(tx)
-            except:
-                # If parsing fails, include transaction (might be non-ETH asset)
-                if min_value is None and max_value is None:
-                    filtered.append(tx)
-    
-    # Sort by value (descending) and take top N
-    if top_n is not None and top_n > 0:
-        def get_value(tx):
-            value_str = str(tx.get("value", "0"))
-            try:
-                if "ETH" in value_str.upper():
-                    return float(value_str.replace("ETH", "").replace(" ", "").strip())
-                return float(value_str)
-            except:
-                return 0.0
-        
-        filtered.sort(key=get_value, reverse=True)
-        filtered = filtered[:top_n]
-    
-    return filtered
 
 @app.post("/investigate/select")
 async def select_transactions(request: TransactionSelectionRequest):
