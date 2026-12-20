@@ -147,10 +147,14 @@ def observation(spec, row, source, work, out, previous, observations=None, histo
     return obj, decision
 
 
-def build(root, pin, work, stage, *, observations=None, history_split=None):
+def build(root, pin, work, stage, *, observations=None, history_split=None, base_pair=False):
     raw = read_input(root/"packet.json")
     require(sha(raw) == pin, "packet pin mismatch")
     spec = parse(raw)
+    if base_pair:
+        from base_pair import review
+        require(observations is None and history_split is None, "only pinned Base captures supported")
+        return review(root, stage, spec, pin, children, inventory)
     if isinstance(spec, dict) and spec.get("version") == "base-native/1":
         require(observations is None, "Base native review requires a standalone packet")
         import base_native
@@ -288,9 +292,12 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--pin", required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--base-pair", action="store_true",
+                        help="Compare two pinned Base WETH9 cutoffs with optional linked ETH evidence")
     args = parser.parse_args()
     try:
-        status = run(args.root, args.pin, args.out)
+        from functools import partial
+        status = run(args.root, args.pin, args.out, builder=partial(build, base_pair=args.base_pair))
     except (ValueError, TypeError, LookupError, OSError, EOFError, ArithmeticError, Missing,
             AttributeError, RecursionError, zlib.error, AssertionError) as exc:
         print("No packet committed.", type(exc).__name__, ascii(str(exc))[:200], file=sys.stderr)

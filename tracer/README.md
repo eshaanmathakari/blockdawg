@@ -29,7 +29,7 @@ The offline summary describes previously observed provider methods and the narro
 | Ethereum (1) | [ETH graphs](CHECK.md), fees, selected token and conversion events | Onward token allocation after conversion remains open |
 | BNB Chain (56) | Outer payments and receipts | Missing historical state and a nonce gap prevent reconciliation |
 | Arbitrum (42161) | [Internal credit and direct ETH payments](ARBITRUM.md) | Single execution source, partial accounting |
-| Base (8453) | Ecotone [WETH9](BASE_WETH.md) and [withdrawal to ETH](BASE_NATIVE.md), including L1 and L2 costs | Positive next-wallet payment tested with synthetic data only |
+| Base (8453) | Ecotone [WETH9](BASE_WETH.md) and [withdrawal to ETH](BASE_NATIVE.md), including L1 and L2 costs in [paired historical reviews](BASE_PAIR.md) | Positive next-wallet payment tested with synthetic data only |
 | Polygon (137) | [Selected ERC-20 credits and direct payments](PACKET.md) | One recipient and token, no second-wallet accounting |
 
 In capability mode only, optional `--replay` counts projected results in a local chain-specific capture directory. Each numbered gzip file is one attempted request, including retries. A batch contributes one method result per item. Missing results, empty lists, provider errors, failed receipts and HTTP errors are separate. A returned value alone establishes neither validity nor completeness. The profile stays unchanged by local counts. Request keys check consistency. They cannot authenticate the source.
