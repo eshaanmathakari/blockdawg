@@ -140,7 +140,7 @@ def contiguous(ranges, start, end, name):
 
 
 class Tape:
-    def __init__(self, rows, chain):
+    def __init__(self, rows, chain, *, credit_blocks=None):
         rpc, dataset = CHAINS[chain]
         self.answers = defaultdict(list)
         self.blocks, self.ranges, self.logs = {}, [], []
@@ -165,6 +165,10 @@ class Tape:
                 last = q["fromBlock"] - 1
                 for block in v:
                     b = block["header"]["number"]
+                    # The optional token comparison checks every non-credit observation
+                    # itself. Never pick one of several competing debit observations.
+                    if credit_blocks is not None and b not in credit_blocks:
+                        continue
                     require(last < b <= q["toBlock"] and b not in self.blocks, "SQD block conflict")
                     self.blocks[b] = block
                     last = b
@@ -438,7 +442,7 @@ def allocate(seeds, payments, legacy):
     return balances, fees, paid, rows, used, list(grouped.values())
 
 
-def reconcile(report, data):
+def reconcile(report, data, *, token_evidence=False):
     manifest = data["manifest"]
     legacy = report["version"] == "first-pass-1"
     require(manifest["version"] == "incident-credits/1" and
@@ -450,8 +454,12 @@ def reconcile(report, data):
               "This accounting convention does not establish individual coin provenance.")
     fields(report, dict(chainId=chain, cutoff=end, method=method,
                         notice="First pass, unreviewed, may contain errors."), "report")
-    tape = Tape(data["history"], chain)
     specs = manifest["credits"]
+    if token_evidence:
+        require(not legacy and type(chain) is int and chain == 137 and
+                all(c["kind"] == "log" for c in specs), "requires a direct Polygon token report")
+    tape = Tape(data["history"], chain,
+                credit_blocks={c["block"] for c in specs} if token_evidence else None)
     require(0 < len(specs) <= 2000 and (not legacy or len(specs) == 1), "seed count")
     seeds = [seed(tape, s, chain, legacy) for s in specs]
     owner, asset, start = seeds[0]["to"], seeds[0]["asset"], seeds[0]["block"]
@@ -563,13 +571,20 @@ def reconcile(report, data):
     audit = [dict(tx=p["tx"], location=p["location"], observed=str(p["raw"]), allocated=str(n),
                   sources=p["sources"], confidence=p["confidence"], parts=parts[p["tx"]])
              for p, n in used]
-    return dict(paymentDetails=audit, unchecked=["narrative and operational metadata", "counterfactual send bounds",
+    result = dict(paymentDetails=audit, unchecked=["narrative and operational metadata", "counterfactual send bounds",
                            "source authenticity and completeness beyond pinned records"],
                 status="reconciled", scope="direct historical allocations only", chainId=chain, asset=asset,
                 credits=len(seeds), payments=len(used), allocations=len(movements), supplementalEvents=events,
                 shared=sum(n > 1 for n in Counter(m["tx"] for m in movements).values()),
                 confidence=dict(Counter(p["confidence"] for p, _ in used)),
                 totals={k: str(v) for k, v in totals.items()}, origins=origins)
+
+    if token_evidence:
+        from token_evidence import compare
+        result["tokenEvidence"] = compare(data["history"], chain, used)
+        if result["tokenEvidence"]["status"] != "matched":
+            result.update(status="held", accountingStatus="reconciled")
+    return result
 
 
 def main():
@@ -580,20 +595,22 @@ def main():
         parser.add_argument("--"+name, type=Path)
     parser.add_argument("--pin")
     parser.add_argument("--fingerprint", action="store_true")
+    parser.add_argument("--token-evidence", action="store_true",
+                        help="also compare direct Polygon payment logs with SQD")
     args = parser.parse_args()
     try:
         digest, data = load(args)
         if args.fingerprint:
-            require(not args.report and not args.pin, "fingerprint takes evidence only")
+            require(not args.report and not args.pin and not args.token_evidence, "fingerprint takes evidence only")
             print(digest)
             return 0
         require(args.report and args.pin, "need --report and trusted --pin")
         require(args.pin == digest, "evidence digest mismatch")
         raw = read(args.report)
-        result = reconcile(parse(raw), data)
+        result = reconcile(parse(raw), data, token_evidence=args.token_evidence)
         result.update(notice="First pass, unreviewed, may contain errors.", pin=digest, reportSHA256=hashlib.sha256(raw).hexdigest())
         print(json.dumps(result, indent=2, sort_keys=True))
-        return 0
+        return 3 if result["status"] == "held" else 0
     except (ValueError, TypeError, AttributeError, LookupError, OSError, EOFError, RecursionError,
             ArithmeticError, zlib.error) as exc:
         print(json.dumps(dict(status="unverified", error=type(exc).__name__, detail=str(exc)[:300])),

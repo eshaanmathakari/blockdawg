@@ -35,3 +35,20 @@ A reconciled result includes the report digest, counts, one row per seed, one ro
 - The direct token profile accepts standard Transfer credits on Ethereum or Polygon corroborated by SQD and dRPC. It requires contiguous sender-filtered dRPC logs for debits and verifies corresponding headers and receipts. Debits retain one-provider confidence. No native fees, token opening balance, service classifications or receiver history are inferred.
 - These checks do not cover general multi-hop graphs, swaps, cross-chain settlement, other seed kinds, multiple payments in one transaction or arbitrary capture layouts. Evidence is limited to 5,000 records per tape, 40 MB per decoded file and 128 MB combined decoded evidence. Missing data or conflicts can prevent reconciliation.
 - The result concerns allocation fields and their supporting records. It does not certify every narrative, operational statistic, mixing note or counterfactual bound. A matching citation means it agrees with a pinned record. No external publication, provider independence, original data acquisition, live completeness, coin provenance or independent reviewer approval is established.
+
+## Compare direct token payments with a second source
+
+For a pinned Polygon incident-credits/1 direct debit report, use the same approved history, scope and report as above. The history must already contain both interfaces. No network calls or edits are made.
+
+    python3 -B tracer/reconcile.py --manifest "$MANIFEST" --tape "$HISTORY" \
+      --pin "$PIN" --report "$REPORT" --token-evidence
+
+Omit the flag to retain the original output. The option checks allocated payments after the existing dRPC sender-log, transaction, receipt, block, seed and accounting checks. It compares each whole observed ERC-20 Transfer against the Polygon SQD stream. It requires the same chain, block hash and height, successful transaction hash and position, log index, contract, sender, receiver and exact raw amount. Multiple seed allocations consuming the same payment count once. The original limits on credit and payment multiplicity still apply.
+
+Read tokenEvidence.payments for each result. The receiptRecords and observations record numbers refer to the numbered gzip files in the pinned history. A match requires the transaction and log together in one successful stream observation. Repeated observations from a provider count once. The provider name and exact endpoint must match the supported chain. Aliases, unrelated hosts and failed requests cannot supply a second vote. A competing value at the same slot, failed execution or ambiguous duplicate at that slot is a conflict. An incomplete index view alone is missing evidence. A conflict takes precedence over a match. Retain the original tape to inspect both observations.
+
+* Exit 0 with this option means every allocated payment matched and at least one payment exists.
+* Exit 3 returns held JSON with accountingStatus reconciled. Inspect the separate counts for match, missing and conflict. An empty payment set is held as no payments.
+* Exit 1 rejects invalid primary evidence, accounting, unsupported input, malformed records or pin mismatches. The existing seed checks are still mandatory. Argument errors exit 2.
+
+The option leaves the original confidence, per-credit allocations and endpoint amounts unchanged. Agreement concerns the transfer itself. It cannot establish the origin of fungible units, independent upstreams, completeness or service identity. Use trusted external pins. The checker cannot authenticate a fabricated capture.
