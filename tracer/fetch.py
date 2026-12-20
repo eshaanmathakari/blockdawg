@@ -70,6 +70,14 @@ class Tape:
     def index(self,row):
         self.calls+=1
         host=row['provider'];self.counts[host]=self.counts.get(host,0)+1
+        if (host=='dRPC' and row['status']==200 and isinstance(row.get('payload'),list)
+                and isinstance(row.get('value'),list)):
+            for q,r in zip(row['payload'],row['value']):
+                if (isinstance(q,dict) and q.get('method')=='eth_getBlockByNumber'
+                        and isinstance(r,dict) and 'parentHash' in r and q['params'][1] is False):
+                    self.linked_headers=getattr(self,'linked_headers',{})
+                    if self.linked_headers.setdefault(q['params'][0],r)!=r:
+                        raise ValueError('conflicting linked headers')
         self.cache[row['key']]=row
         if row['status'] in (401,403):self.down.add(host)
     def cached(self,host,suffix,payload):return digest(encode([self.hosts[host]+suffix,payload])) in self.cache
@@ -121,6 +129,11 @@ class Tape:
         raise Missing(host+' HTTP '+str(status))
     def rpc(self,k,*params,host='dRPC'):
         assert k in READS
+        if k=='eth_getBlockByNumber' and host=='dRPC' and len(params)==2 and params[1] is False:
+            # A revision can carry compact parent-linked headers in RPC batches.
+            linked=getattr(self,'linked_headers',{})
+            if params[0] in linked:
+                return linked[params[0]]
         result=self.ask(host,'',dict(jsonrpc='2.0',id=1,method=k,params=list(params)))
         if result is None or isinstance(result,dict) and 'error' in result:raise Missing(host+' '+k+' unavailable')
         return result

@@ -81,10 +81,13 @@ def clean_result(host, payload, body):
 
 class PublicTape(Tape):
     """Serialize request starts, including retries. A refusal stops the entire acquisition."""
-    def __init__(self, path, doc, budget):
+    decode = staticmethod(clean_result)
+
+    def __init__(self, path, doc, budget, *, first=None):
         require(not path.exists(), "new capture required")
         super().__init__(path, True, budget, doc["chainId"])
-        self.start, self.end = doc["credits"][0]["block"], doc["cutoff"]
+        self.start = doc["credits"][0]["block"] if first is None else first
+        self.end = doc["cutoff"]
         self.log_pages = ({encode(b) for b in pages(doc["credits"][0], self.start, self.end)}
                           if self.chain == 137 else set())
         self.serial = Lock()
@@ -192,7 +195,7 @@ class PublicTape(Tape):
                                 raw = f.read(MAX_BODY+1)
                         if len(raw) > MAX_BODY:
                             raise Stop("response-limit")
-                        row["value"] = clean_result(host, payload, raw)
+                        row["value"] = self.decode(host, payload, raw)
             except Stop as exc:
                 failure = str(exc)
             except (OSError, EOFError, HTTPException, zlib.error):

@@ -110,7 +110,7 @@ def prepare(source, review_pin, feed, corpus, folder, *, guarded=False):
     return review, references, decision
 
 
-def build(root, pin, work, stage):
+def build(root, pin, work, stage, history_split=None):
     raw = read_input(root/"intake.json")
     require(sha(raw) == pin, "intake pin mismatch")
     plan = parse(raw)
@@ -170,7 +170,7 @@ def build(root, pin, work, stage):
     require(not observe or chain == 1, "Ethereum withdrawal observation required")
     if guarded:
         paired = chain == 137
-        capacity_checks, unsupported = capacity_packet.preflight(root, work, frozen, rows, plan, refs, chain)
+        capacity_checks, unsupported = capacity_packet.preflight(root, work, frozen, rows, plan, refs, chain, history_split=history_split)
         if unsupported:
             return capacity_packet.finish(stage, pin, capacity_checks,
                 source="Reviewed intake. Capacity or asset scope prevents full reconciliation.",
@@ -189,7 +189,7 @@ def build(root, pin, work, stage):
                 observations=rows)
     write(frozen/"packet.json", spec)
     packet_pin = sha((frozen/"packet.json").read_bytes())
-    status = packet.build(frozen, packet_pin, checks, stage, observations=refs)
+    status = packet.build(frozen, packet_pin, checks, stage, observations=refs, history_split=history_split)
     # Projection files contain transaction navigation links only. Replay
     # still requires the separately pinned source records, never this output.
     (stage/"frozen.json").write_bytes((frozen/"packet.json").read_bytes())

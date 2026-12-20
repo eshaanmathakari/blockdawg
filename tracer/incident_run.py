@@ -140,7 +140,7 @@ def emit(out,r):
     (out/'incident.md').write_text('\n'.join(lines)+'\n')
 
 
-def execute(a, *, use_labels=True):
+def execute(a, *, use_labels=True, history_split=None):
     require(not (a.address or a.tx or a.asset or a.block or a.recipient or a.history_only or a.bridge
                  or a.native_bridge or a.index_fallback or a.through is not None),'manifest supplies credits and cutoff')
     require(not a.pools or a.replay and a.chain==1 and not a.token_debits,'pool evidence requires Ethereum replay')
@@ -148,6 +148,9 @@ def execute(a, *, use_labels=True):
     requested=policy(doc,a.chain)
     end=doc['cutoff']
     t=Tape(a.live or a.replay,bool(a.live),a.budget,a.chain)
+    if history_split is not None:
+        require(not a.live, 'split is a pinned replay option')
+        t.history_split=history_split
     require(number(t.rpc('eth_chainId'))==a.chain and number(t.rpc('eth_blockNumber'))>end+64,'wrong chain or cutoff')
     credits=[checked(t,c) for c in requested]
     seeds=[x[0] for x in credits]

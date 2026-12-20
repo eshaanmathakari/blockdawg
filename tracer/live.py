@@ -2,6 +2,11 @@ from fetch import *
 TRANSFER='0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 def fields(names):return dict.fromkeys(names.split(),True)
 def stream(t,addrs,start,end):
+    split=getattr(t,'history_split',None)
+    if type(split) is int and start<=split<end:
+        yield from stream(t,addrs,start,split)
+        yield from stream(t,addrs,split+1,end)
+        return
     names=t.ask('SQD')
     dataset=getattr(t,'net',NETWORKS[1]).dataset
     if dataset not in str(names):raise Missing('dataset')
@@ -23,6 +28,11 @@ def stream(t,addrs,start,end):
             yield b
 
 def routes(t,address,start,end,action):
+    split=getattr(t,'history_split',None)
+    if type(split) is int and start<=split<end:
+        yield from routes(t,address,start,split,action)
+        yield from routes(t,address,split+1,end,action)
+        return
     for page in range(1,10001):
         q=dict(module='account',action=action,address=address,startblock=start,endblock=end,page=page,offset=10000,sort='asc')
         rows=t.ask('Routescan','?'+urlencode(q))

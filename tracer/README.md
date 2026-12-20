@@ -6,6 +6,8 @@ Never add separate reports for the same incident. Check shared payments with the
 
 For bounded public ledger reads followed by a private historical report and offline replay, see [Prepare a review packet](PREPARE.md).
 
+To advance a verified historical cutoff without recollecting its covered interval, see [Extend a private review](UPDATE.md).
+
 For a single offline command that rebuilds and checks a frozen case, see [Private historical review](PACKET.md).
 For reviewed feed and source projections with receipt-backed credits, see [Intake to packet](INTAKE_PACKET.md).
 

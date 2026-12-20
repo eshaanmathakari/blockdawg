@@ -70,7 +70,7 @@ def frozen_inputs(source, work, pin):
     return data["manifest"]
 
 
-def replay(work, out, chain, doc, refs, observations=None):
+def replay(work, out, chain, doc, refs, observations=None, history_split=None):
     require(doc["chainId"] == chain and len(doc["credits"]) == len(refs), "reviewed scope required")
     for c, ref in zip(doc["credits"], refs, strict=True):
         tx, _ = snapshot.reviewed(ref, chain, observations)
@@ -85,13 +85,13 @@ def replay(work, out, chain, doc, refs, observations=None):
                               address=None, tx=None, block=None, recipient=None, asset=None,
                               history_only=False, bridge=None, native_bridge=None, index_fallback=False)
     with redirect_stdout(io.StringIO()):
-        execute(args, use_labels=False)
+        execute(args, use_labels=False, history_split=history_split)
     raw = read_input(out/"incident.json", LIMIT)
     (work/"incident.json").write_bytes(raw)
     return sha(raw)
 
 
-def observation(spec, row, source, work, out, previous, observations=None):
+def observation(spec, row, source, work, out, previous, observations=None, history_split=None):
     separate = "observeUntil" in row
     exact(row, "asOf selection"+(" observeUntil" if separate else ""), "observation fields")
     work.mkdir()
@@ -115,7 +115,7 @@ def observation(spec, row, source, work, out, previous, observations=None):
         dates = [snapshot.reviewed(ref, spec["chainId"], observations)[1] for ref in refs]
         if spec["marker"] and max(dates) <= snapshot.utc(row["asOf"]):
             doc = frozen_inputs(source, work, selected["evidencePin"])
-            report = replay(work, out/"trace", spec["chainId"], doc, refs, observations)
+            report = replay(work, out/"trace", spec["chainId"], doc, refs, observations, history_split=history_split)
             review["selection"] = dict(selected, reportSHA256=report)
             cause = ("reviewed transaction evidence available" if observations is not None else
                      "reviewed transaction links available")
@@ -147,7 +147,7 @@ def observation(spec, row, source, work, out, previous, observations=None):
     return obj, decision
 
 
-def build(root, pin, work, stage, *, observations=None):
+def build(root, pin, work, stage, *, observations=None, history_split=None):
     raw = read_input(root/"packet.json")
     require(sha(raw) == pin, "packet pin mismatch")
     spec = parse(raw)
@@ -192,7 +192,7 @@ def build(root, pin, work, stage, *, observations=None):
         lines += ["Retrospective intake. Source and feed retrieval bound eligibility. "
                   "The marker is the review start. Explorer links are generated for navigation.", ""]
     for name, row in zip(names, rows, strict=True):
-        obj, decision = observation(spec, row, root/name, work/name, stage/name, previous, observations)
+        obj, decision = observation(spec, row, root/name, work/name, stage/name, previous, observations, history_split=history_split)
         previous = stage/name/"check"/"snapshot.json"
         objects.append(obj)
         states.append(decision["status"])

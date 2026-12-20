@@ -9,11 +9,17 @@ def state(t,items):
         req=[('eth_getCode',end),('eth_getBalance',first-1),('eth_getTransactionCount',start-1),('eth_getTransactionCount',end)]
         values=[None]*4
         data=[dict(id=i+1,jsonrpc='2.0',method=k,params=[a,hex(n)]) for i,(k,n) in enumerate(req[1:])]
+        split=getattr(t,'history_split',None)
+        if type(split) is int and start<=split<end:
+            # Reuse both opening observations from the original batch.
+            # Discard its closing nonce and request the new end separately.
+            data[-1]['params'][-1]=hex(split)
         if t.cached('dRPC','',data) or not t.cached('dRPC','',dict(id=1,jsonrpc='2.0',method=req[1][0],params=[a,hex(first-1)])):
             try:
                 res=t.ask('dRPC','',data)
                 if isinstance(res,list):values[1:]=res
             except Missing:pass
+        if type(split) is int and start<=split<end:values[3]=None
         for i,(k,n) in enumerate(req):
             if values[i] is None or isinstance(values[i],dict):
                 try:values[i]=t.rpc(k,a,hex(n))

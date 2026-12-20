@@ -162,7 +162,7 @@ def archive(root, pin, plan, stage):
                   source="Saved claims only. No source approval.")
 
 
-def preflight(root, work, frozen, rows, plan, refs, chain):
+def preflight(root, work, frozen, rows, plan, refs, chain, history_split=None):
     checks, unsupported = {}, False
     for name, row, approved in zip(("early", "update")[:len(rows)], rows, plan["exchange"], strict=True):
         if not row["selection"]:
@@ -179,7 +179,7 @@ def preflight(root, work, frozen, rows, plan, refs, chain):
         target.mkdir()
         # Replay the exact same scope and tape as the strict checker, in separate scratch space.
         packet.frozen_inputs(folder, target, key)
-        digest = packet.replay(target, target/"trace", chain, doc, list(refs.values()), refs)
+        digest = packet.replay(target, target/"trace", chain, doc, list(refs.values()), refs, history_split=history_split)
         report = parse(read_input(target/"incident.json", LIMIT))
         require(report["cutoff"] == doc["cutoff"] and
                 [x["credit"]["tx"] for x in report["credits"]] == list(refs), "report scope changed")
