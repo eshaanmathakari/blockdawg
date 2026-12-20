@@ -135,9 +135,11 @@ def verified_swap(m, y, events, proof):
     return result["swap"]
 
 
-def review(reports, rows, proof=None, *, packet_chain=None, seed_tape=None):
+def review(reports, rows, proof=None, *, packet_chain=None, seed_tape=None, withdrawals=False):
     """Check submitted claims atomically. Never trim a credit or choose a winning report."""
     require(1 <= len(reports) <= 64, "expected historical selections")
+    require(not withdrawals or packet_chain == 1, "withdrawal packet scope")
+    bound = {}
     originals, aliases = {}, defaultdict(list)
     chain = 1 if packet_chain is None else packet_chain
     require(type(chain) is int and chain in (1, 137) and (chain == 1 or proof is None), "review network")
@@ -255,6 +257,8 @@ def review(reports, rows, proof=None, *, packet_chain=None, seed_tape=None):
                         returns[key].update(receiptMatched=True, networkFeeWei=str(fee), heldAt="event")
                         order, pair = native_return.router_events(payment, y, record, proof["registry"])
                         returns[key].update(swapLog=order, exchangeLog=pair, heldAt="execution")
+                        if withdrawals:
+                            bound[key] = payment, y, record, proof["registry"], order
                         details = native_return.execution(payment, y, bh, record, proof["registry"],
                                                           fee, order, pair, packet=packet_chain is not None)
                         canonical = m["tx"], details["canonicalLocation"]
@@ -322,16 +326,20 @@ def review(reports, rows, proof=None, *, packet_chain=None, seed_tape=None):
         reasons.add("no observed payments")
     held = bool(reasons)
     version = "capacity-review/1" if packet_chain is None else "capacity-review/2"
-    return dict(version=version, notice=WARNING, warning=CAUTION, chainId=chain,
+    result = dict(version=version, notice=WARNING, warning=CAUTION, chainId=chain,
                 status="held" if held else "within-capacity", reasons=sorted(reasons),
                 combinedAmount=None, acceptedPayments=0 if held else len(payments),
                 credits={n: dict(asset=c["asset"], raw=str(c["raw"]), creditBlock=c["block"], cutoff=cut_by_credit[n])
                          for n, c in sorted(credits.items())},
                 unresolvedByAsset={k: str(v) for k, v in sorted(principal.items())} if held else {},
                 payments=payments)
+    if withdrawals:
+        from withdrawal_review import report as observe_withdrawals
+        result["withdrawals"] = observe_withdrawals(payments, bound)
+    return result
 
 
-def batch(root, pin, *, packet=False):
+def batch(root, pin, *, packet=False, withdrawals=False):
     directory(root.absolute())
     total = 0
 
@@ -356,7 +364,8 @@ def batch(root, pin, *, packet=False):
     reports = [read(root/f"{i:03}.json", h) for i, h in enumerate(doc["reports"], 1)]
     history = (read(root/"history"/f"{i:05}.gz", h, True) for i, h in enumerate(doc["history"], 1))
     proof = None if doc["exchange"] is None else read(root/"exchange.json", doc["exchange"])
-    return dict(review(reports, history, proof, packet_chain=1 if packet else None), inputSHA256=pin)
+    return dict(review(reports, history, proof, packet_chain=1 if packet else None,
+                       withdrawals=withdrawals), inputSHA256=pin)
 
 
 def main(argv=None):

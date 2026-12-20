@@ -8,6 +8,7 @@ import packet
 from reconcile import LIMIT, load, parse, require
 from reporting import WARNING, write
 from snapshot import utc
+from withdrawal_review import requested
 
 
 def supplement(root, name, approved, at, chain):
@@ -93,6 +94,12 @@ def finish(stage, pin, checks, *, source, base=None, review_issues=False):
             continue
         review, binding = item
         summary = summaries[name] = summarize(review)
+        if "withdrawals" in review:
+            w = summary["withdrawals"] = review["withdrawals"]["summary"]
+            lines += [f'{name.title()} · {w["matchedLegs"]} withdrawal credits in {w["ordered"]} '
+                      f'ordered transactions, {w["held"]} held. {w["multipleEqualWithoutExtras"]} of '
+                      f'{w["multiple"]} multiple-withdrawal subtotals equal the return without extra native calls.',
+                      "See capacity.json for log and trace order. These observations grant no conversion capacity."]
         if "issueReview" in binding:
             summary["issueReview"] = binding["issueReview"]
             for issue in binding["issueReview"]:
@@ -136,7 +143,8 @@ def finish(stage, pin, checks, *, source, base=None, review_issues=False):
 
 def archive(root, pin, plan, stage):
     """Saved reports cannot enter a reviewed-source packet through this diagnostic."""
-    exact(plan, "version capacityPin", "saved fields")
+    observe = requested(plan)
+    exact(plan, "version capacityPin"+(" withdrawals" if observe else ""), "saved fields")
     packet.children(root, {"intake.json", "claims"})
     folder = root/"claims"
     packet.private(folder)
@@ -149,7 +157,7 @@ def archive(root, pin, plan, stage):
         expected.add("exchange.json")
     packet.children(folder, expected)
     packet.children(folder/"history", {f"{i+1:05d}.gz" for i in range(len(doc["history"]))})
-    result = capacity.batch(folder, plan["capacityPin"], packet=True)
+    result = capacity.batch(folder, plan["capacityPin"], packet=True, withdrawals=observe)
     return finish(stage, pin, {"saved": (result, dict(capacityPin=plan["capacityPin"]))},
                   source="Saved claims only. No source approval.")
 
@@ -191,7 +199,7 @@ def preflight(root, work, frozen, rows, plan, refs, chain):
                           if check["state"] not in ("coverage-notice", "creation-alias")]
             capacity_input = dict(report, issues=unresolved)
         result = capacity.review([capacity_input], data["history"], proof, packet_chain=chain,
-                                 seed_tape=seed_tape)
+                                 seed_tape=seed_tape, withdrawals=requested(plan))
         checks[name] = result, binding
         if result["status"] == "held" or (chain == 1 and (
                 any(c["asset"] != "ETH" for c in doc["credits"])

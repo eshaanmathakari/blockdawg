@@ -80,3 +80,18 @@ Version 4 records an issueReview array for each eligible Ethereum observation. T
 Inspect capacity.json for the record numbers, block hash, internal location and fee observation. Any missing required field, unavailable hash library, unexplained disagreement or conflicting duplicate keeps the review held or invalid. The versioned comparison applies only to regenerated approved intake. It cannot promote an imported report or override the ordinary receipt, history, payment capacity or independent accounting checks. Polygon keeps the direct token and corroboration requirements from version 3. A reconciled update cannot clear a held earlier observation.
 
 Run the isolated comparisons with `python3 -B -m unittest discover -s tracer -p test_packet_issues.py`.
+
+## Optional ordered withdrawal evidence
+
+For a reviewed Ethereum `intake-packet/4` plan with pinned exchange evidence, add the exact field `"withdrawals": "ordered-withdrawals/1"` to intake.json. The same option works on the always-held Ethereum `saved-capacity/1` diagnostic. Recompute the approval pin for the new plan, leave the originals untouched and use an empty destination outside the checkout.
+
+```sh
+python3 -B tracer/intake_packet.py --root "$CASE" --pin "$PIN" --out "$OUT"
+python3 -B -m unittest discover -s tracer -p test_withdrawal_review.py
+```
+
+Inspect `capacity.<window>.withdrawals` in manifest.json and the corresponding `withdrawals.rows` in each eligible window's capacity.json. An absent window or zero candidates provides no positive evidence. The candidate set covers reported token payments with a native conversion claim only. The counts refer to observations in that window. They must never be added across revisions.
+
+An ordered row requires a matched receipt and index, one supported router order, matching historical execution context and a unique return to the payer. The checker compares each wrapper Withdrawal log to a separate successful native credit in execution order, checking the wrapper, recipient and raw wei. It retains log indices and call paths. Equal amounts at distinct positions carry a flag. The join describes ordinal agreement. It cannot prove which frame emitted a log. A gap, repeated identity, unsupported context or conflicting amount holds the observation with a null gross subtotal.
+
+Compare grossWei with returnWei and inspect otherNativeCalls in the same transaction. Do not add the return to its inputs or treat a difference as a fee or change. Network fees remain in the original accounting. Neither equality nor a complete ordered match establishes the token route or releases any conversion capacity. The independent conversion decision remains visible as conversionVerified. Missing token provenance or unexplained legs still block allocation. Removing the option restores the original output profile.

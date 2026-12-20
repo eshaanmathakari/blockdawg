@@ -119,7 +119,10 @@ def build(root, pin, work, stage):
         return capacity_packet.archive(root, pin, plan, stage)
     review_issues = plan["version"] == "intake-packet/4"
     guarded = review_issues or plan["version"] == "intake-packet/3"
-    exact(plan, "version reviewPin asOf extensionPin"+(" exchange" if guarded else ""), "intake fields")
+    from withdrawal_review import requested
+    observe = requested(plan)
+    exact(plan, "version reviewPin asOf extensionPin"+(" exchange" if guarded else "")
+          +(" withdrawals" if observe else ""), "intake fields")
     times = plan["asOf"]
     extension = plan["extensionPin"]
     paired = plan["version"] == "intake-packet/2"
@@ -164,6 +167,7 @@ def build(root, pin, work, stage):
         for row, (_, audit) in zip(rows, decisions, strict=True):
             row["observeUntil"] = audit["ledgerTime"]
     chain = review["chainId"]
+    require(not observe or chain == 1, "Ethereum withdrawal observation required")
     if guarded:
         paired = chain == 137
         capacity_checks, unsupported = capacity_packet.preflight(root, work, frozen, rows, plan, refs, chain)
