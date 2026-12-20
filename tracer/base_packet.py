@@ -18,7 +18,7 @@ def query(wallet, start, end):
                             log=fields("transactionHash transactionIndex logIndex topics address data")))
 
 
-def observations(spec, records):
+def observations(spec, records, *, request=query):
     wallet, cursor, end = spec["wallet"], spec["first"], spec["cutoffs"][-1]
     blocks, reads = [], {}
     for row in records:
@@ -35,7 +35,7 @@ def observations(spec, records):
         if provider == "SQD":
             if q is None:
                 continue
-            require(q == query(wallet, cursor, end) and type(value) is list and value, "index scope")
+            require(q == request(wallet, cursor, end) and type(value) is list and value, "index scope")
             blocks.extend(value)
             cursor = weth.qty(blocks[-1]["header"]["number"])+1
         else:
