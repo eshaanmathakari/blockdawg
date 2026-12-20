@@ -8,6 +8,8 @@ Freeze the pin separately from the report. The graph-scope/1 manifest has
 chainId 1, integer cutoff and maxHops (1..16), fraction string aggregateFloor,
 and ordered credits using the fields in INCIDENT.md. Supply location for each
 legacy seed. The input is the first-pass-1 or incident-credits/1 report.
+To annotate native-to-token receipts, include --exchange-proof FILE in both
+commands. See exchange_check.py. This does not extend the graph past receipt.
 For additional projected receipts use both --events DIR and --registry FILE
 in both commands. See CHECK.md for the evidence fingerprint convention.
 
@@ -37,7 +39,7 @@ import zlib
 
 # Only the separate evidence checker. Never import the tracing engine.
 from reconcile import (Tape, check, fields, flow, load, number, one, parse, read,
-                       require, seed, share, TRANSFER, token)
+                       require, seed, share, TRANSFER, token, location)
 
 
 def unique(target, key, value, name):
@@ -68,6 +70,7 @@ class History(Tape):
         self.chain_probe = False
         self.current = set()
         self.returns = set()
+        self.token_rows = defaultdict(list)
         route = "https://api.routescan.io/v2/network/mainnet/evm/1/etherscan/api"
         for rec in records:
             if rec["status"] != 200:
@@ -103,6 +106,9 @@ class History(Tape):
                         self.activity[owner].add(tx)
                     if action == "tokentx" and number(t["value"]):
                         self.returns.add((tx, t["to"]))
+                        if (owner == t["to"] and "contractAddress" in t and "endblock" in params
+                                and number(params["endblock"][0]) == end):
+                            self.token_rows[tx, owner].append((t["contractAddress"], t["from"], number(t["value"])))
                     if action in ("txlist", "txlistinternal"):
                         copies = self.routes[action, tx]
                         if t not in copies:
@@ -138,6 +144,9 @@ class History(Tape):
         require(spec["asset"] == "ETH", "unsupported asset in native graph")
         if spec["kind"] == "trace":
             require(spec.get("location", "trace:").startswith("trace:"), "unsupported native record type")
+            if legacy and any(t["type"] == "suicide" and location(t) == spec.get("location")
+                              for rows in self.answers["trace_transaction", (spec["tx"],)] for t in rows):
+                return self.balance_credit(spec)
             return seed(self, spec, 1, legacy)
         require(legacy and spec["kind"] == "outer" and spec["location"] == "outer",
                 "unsupported credit kind")
@@ -152,6 +161,47 @@ class History(Tape):
                 "fee": number(receipt["gasUsed"]) * number(receipt["effectiveGasPrice"]),
                 "sequence": 0, "ok": True, "asset": "ETH", "confidence": "Confirmed",
                 "occurrence": 1, "sources": dict.fromkeys(("dRPC", "SQD", "Routescan"), "outer")}
+
+    def balance_credit(self, spec):
+        """Match a recorded non-call balance change and its separate index ordinal."""
+        tx, b, i = spec["tx"], spec["block"], spec["index"]
+        src, dst, raw = address(spec["sender"]), address(spec["recipient"]), number(spec["raw"])
+        require(src != dst and raw > 0, "invalid balance credit")
+        _, indexed, bh = self.indexed(tx, b, i)
+        outer, _ = self.transaction(tx, b, i, bh)
+        require(flow(indexed) == flow(outer), "outer record conflict")
+        loc = spec["location"]
+        copies = self.answers["trace_transaction", (tx,)]
+        exact = set()
+        for rows in copies:
+            paths = {tuple(t["traceAddress"]): t for t in rows}
+            require(len(paths) == len(rows), "duplicate path")
+            n, row = one(((n, t) for n, t in enumerate(rows, 1)
+                          if location(t) == loc and t["type"] == "suicide"), "balance record")
+            path = tuple(row["traceAddress"])
+            require(path, "invalid balance location")
+            for depth in range(len(path)+1):
+                t = paths.get(path[:depth])
+                require(t and not t["error"] and t["blockNumber"] == b and t["transactionHash"] == tx
+                        and t["transactionPosition"] == i and t.get("blockHash", bh) == bh,
+                        "balance execution conflict")
+            action = row["action"]
+            if not any(k in action for k in ("address", "refundAddress", "balance")):
+                # Early projections retained the path but omitted these fields.
+                continue
+            require((action["address"], action["refundAddress"], number(action["balance"])) == (src, dst, raw)
+                    and row.get("blockHash") == bh, "balance amount or block conflict")
+            exact.add((n, path))
+        n, path = one(exact, "complete balance record")
+        ix = one((t for t in self.routes["txlistinternal", tx] if t["type"] == "selfdestruct"
+                  and flow(t) == (src, dst, raw)), "indexed balance credit")
+        require(ix["isError"] == "0" and number(ix["blockNumber"]) == b and
+                re.fullmatch("[0-9]+", ix["traceId"]), "index status or block")
+        return {"asset": "ETH", "block": b, "index": i, "tx": tx, "from": src, "to": dst, "raw": raw,
+                "kind": "trace", "location": loc, "sequence": n, "fee": 0, "occurrence": 1, "ok": True,
+                "confidence": "Confirmed", "sources": {"Routescan": "index:"+ix["traceId"], "dRPC": loc},
+                "execution": dict(blockHash=bh, chainId=1, movementId=f"1/{tx}/{loc}", provider="dRPC",
+                                  receiptProvider="dRPC", recordType="suicide", traceAddress=list(path))}
 
     def state(self, a):
         def value(method, b):
@@ -369,8 +419,12 @@ def graph(report, data):
     group_key = lambda g: (g["sender"], g["receiver"], g["asset"])
     edges = groups(used)
     check(sorted(report["edges"], key=group_key), sorted(edges, key=group_key), "edges")
-    return finish(report, history, credits, legacy, parts, used, balances, fees, incoming,
-                  sent, edges, principal, labels, cap, Fraction(floor))
+    result = finish(report, history, credits, legacy, parts, used, balances, fees, incoming,
+                    sent, edges, principal, labels, cap, Fraction(floor))
+    if "exchange" in data:
+        from exchange_check import audit
+        result["exchangeReview"] = audit(used, history, data["exchange"])
+    return result
 
 
 def finish(report, history, credits, legacy, parts, used, balances, fees, incoming,
@@ -474,12 +528,19 @@ def main():
         parser.add_argument("--"+name, type=Path, required=name != "report")
     parser.add_argument("--events", type=Path)
     parser.add_argument("--registry", type=Path)
+    parser.add_argument("--exchange-proof", type=Path,
+                        help="Optional pinned exchange-receipts/1 JSON, see exchange_check.py")
     parser.add_argument("--pin")
     parser.add_argument("--fingerprint", action="store_true")
     args = parser.parse_args()
 
     try:
         pin, data = load(args)
+        if args.exchange_proof:
+            proof = read(args.exchange_proof)
+            pin = hashlib.sha256(b"exchange-receipts/1\0" + bytes.fromhex(pin)
+                                 + hashlib.sha256(proof).digest()).hexdigest()
+            data["exchange"] = parse(proof)
         if args.fingerprint:
             require(not args.report and not args.pin, "fingerprint takes inputs only")
             print(pin)
@@ -490,7 +551,8 @@ def main():
         result.update(reportSHA256=hashlib.sha256(raw).hexdigest(), pin=pin,
                       notice="First pass, unreviewed, may contain errors.")
         if result["status"] == "partial":
-            result["detail"] = "same-transaction token credits, native diagnostic only"
+            result["detail"] = ("receipt review only, onward token history unverified" if "exchangeReview" in result
+                                else "same-transaction token credits, native diagnostic only")
             print(json.dumps(result, sort_keys=True, indent=2), file=sys.stderr)
             return 1
         print(json.dumps(result, sort_keys=True, indent=2))
