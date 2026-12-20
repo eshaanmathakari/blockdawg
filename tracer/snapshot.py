@@ -25,7 +25,16 @@ def iso(t):
     return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def reviewed(ref, chain):
+def reviewed(ref, chain, observations=None):
+    if observations is not None:
+        # Only the offline intake path provides this independently verified map.
+        # A packet file cannot opt into the retrieval-time profile.
+        exact(ref, "tx source retrieved corpusSHA256", "observed reference")
+        tx = ref["tx"]
+        require(re.fullmatch("0x[a-f0-9]{64}", tx) and observations.get(tx) == ref
+                and ref["source"] == "https://"+NETWORKS[chain].explorer+"/tx/"+tx,
+                "unverified source projection")
+        return tx, utc(ref["retrieved"])
     exact(ref, "source archive pageSHA256 link purpose", "reference fields")
     require(ref["purpose"] == "initial-loss" and re.fullmatch("[a-f0-9]{64}", ref["pageSHA256"]),
             "reviewed loss source required")
@@ -48,13 +57,13 @@ def header(tape, n):
     return number(b["timestamp"]), b["hash"]
 
 
-def checked(root, selection, plan, until, marker, before):
+def checked(root, selection, plan, until, marker, before, observations=None):
     """Recompute amounts on the pinned scope. Only export a projection of checked fields."""
     chain = plan["chainId"]
     exact(selection, "evidencePin reportSHA256 references", "selection fields")
     refs = selection["references"]
     require(type(refs) is list and 1 <= len(refs) <= 64, "reference count")
-    times = [reviewed(r, chain) for r in refs]
+    times = [reviewed(r, chain, observations) for r in refs]
     if any(stamp > until for tx, stamp in times):
         return None
     folder = root/"history"
@@ -105,9 +114,13 @@ def checked(root, selection, plan, until, marker, before):
         ts, bh = header(tape, n)
         require(0 < n <= end and ts <= stamp.timestamp() and index.indexed(tx, n, spec["index"])[2] == bh,
                 "seed timestamp or identity")
-        credits.append(dict(spec, blockHash=bh, blockTime=iso(ts), archive=ref["archive"],
-                            pageSHA256=ref["pageSHA256"], documentedBy=iso(stamp.timestamp()),
-                            secondsFromMarker=int((stamp-marker).total_seconds())))
+        facts = dict(spec, blockHash=bh, blockTime=iso(ts), documentedBy=iso(stamp.timestamp()))
+        if observations is None:
+            facts.update(archive=ref["archive"], pageSHA256=ref["pageSHA256"],
+                         secondsFromMarker=int((stamp-marker).total_seconds()))
+        else:
+            facts.update(corpusSHA256=ref["corpusSHA256"], basis="Reviewed retrieval")
+        credits.append(facts)
     start = min(utc(c["blockTime"]) for c in credits)
     target = min(until, start+timedelta(seconds=plan["windowSeconds"]))
     if "observeUntil" in plan:
@@ -176,9 +189,11 @@ def compare(old, new):
 
 
 def render(obj):
+    intake = obj.get("basis") == "Reviewed retrieval"
+    clock = "Review start" if intake else "Public marker"
     lines = ["# Historical observation", "", WARNING, "", "Private retrospective review.",
              f'Case {obj["caseId"]} · revision {obj["revision"]} · chain {obj["chainId"]}',
-             f'Public marker {obj["marker"] or "unknown"} · as of {obj["asOf"] or "unknown"}',
+             f'{clock} {obj["marker"] or "unknown"} · as of {obj["asOf"] or "unknown"}',
              obj["change"], ""]
     if "observeUntil" in obj:
         lines.append("Retrospective ledger cutoff " + obj["observeUntil"] +
@@ -190,12 +205,15 @@ def render(obj):
               f'Principal {a["totals"]["principal"]} raw {a["asset"]}. Fees {a["totals"]["fees"]} in that asset.',
               f'{a["payments"]} payments across {a["allocations"]} allocations. Service labels unevaluated.',
               "Traced funds leave first, FIFO. This does not establish coin provenance.",
-              "Archive time bounds documented availability. The first alert and actual publication time are unknown.",
+              ("Retrieval time only. Explorer links are generated for navigation. First publication is unknown."
+               if intake else "Archive time bounds documented availability. The first alert and actual publication time are unknown."),
               "", "## Reviewed credits", ""]
     host = NETWORKS[obj["chainId"]].explorer
     for c in a["credits"]:
+        evidence = (f'reviewed source retrieved by {c["documentedBy"]}' if intake else
+                    f'[documented by {c["documentedBy"]}]({c["archive"]})')
         lines.append(f'- [{c["tx"]}](https://{host}/tx/{c["tx"]}) {c["location"]} · {c["raw"]} raw · '
-                     f'[documented by {c["documentedBy"]}]({c["archive"]})')
+                     + evidence)
     lines += ["", "## Allocations", ""]
     for m in a["movements"]:
         lines.append(f'- [{m["tx"]}](https://{host}/tx/{m["tx"]}) {m["location"]} · hop {m["hop"]} · '
@@ -209,7 +227,7 @@ def render(obj):
     return "\n".join(lines)+"\n"
 
 
-def run(root, pin, out, previous=None):
+def run(root, pin, out, previous=None, *, observations=None):
     directory(root)
     directory(out.parent)
     require(not out.exists() and not out.is_symlink(), "choose a fresh output path")
@@ -234,6 +252,8 @@ def run(root, pin, out, previous=None):
         prior = read_input(previous, 40_000_000)
         require(sha(prior) == p["previous"], "previous pin mismatch")
         old = parse(prior)
+        require(old.get("basis") == ("Reviewed retrieval" if observations is not None else None),
+                "changed evidence basis")
         require(("observeUntil" in old) == separate and
                 (not separate or utc(old["observeUntil"]) < utc(p["observeUntil"])),
                 "incompatible ledger boundaries")
@@ -244,14 +264,18 @@ def run(root, pin, out, previous=None):
         require(p["previous"] is None, "previous snapshot required")
     a = None
     if marker and p["selection"] is not None:
-        a = checked(root, p["selection"], p, until, marker, old and old["accounting"])
+        a = checked(root, p["selection"], p, until, marker, old and old["accounting"], observations)
     reason = None if a else ("No reliable UTC public marker." if not marker else
                              "No eligible archived credit and checked history by this cutoff.")
+    if observations is not None and not a:
+        reason = "No complete reviewed intake by this information cutoff."
     obj = dict(version="historical-snapshot/1", notice=WARNING, caseId=p["caseId"], chainId=p["chainId"],
                marker=p["marker"], asOf=p["asOf"], windowSeconds=p["windowSeconds"], previous=p["previous"],
                revision=2 if old else 1, status="reconciled" if a else "held", reason=reason, accounting=a)
     if separate:
         obj["observeUntil"] = p["observeUntil"]
+    if observations is not None:
+        obj["basis"] = "Reviewed retrieval"
     obj["change"] = compare(old, obj)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         stage = Path(tmp)/"out"

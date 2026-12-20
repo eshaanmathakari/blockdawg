@@ -1,0 +1,47 @@
+# From reviewed source records to a private packet
+
+Use this command with a trusted, frozen historical review. It combines the saved feed and [reviewed credit selector](MULTI_HANDOFF.md), receipt and index checks, and the [private packet command](PACKET.md). It has no network or publication mode. Use Python 3.12 from the repository root.
+
+```sh
+python3 -B tracer/intake_packet.py --root "$CASE" --pin "$INTAKE_PIN" --out "$RESULT"
+```
+
+Use a private case directory and a separate fresh output directory outside Git. Existing matching results are accepted only after a complete rebuild. No missing files are filled in and conflicting outputs are preserved. The output parent must already exist. Reject symlinks and keep all inputs stable during the run.
+
+## Freeze the input
+
+1. Prepare the four fixed inputs from MULTI_HANDOFF.md. Use feed.gz, links.json, review.json and the history directory. Require a unique eligible project, UTC incident day and supported chain from the saved feed. The disclosure confirms context. Only explicitly reviewed initial loss links or transaction table entries can provide credits. Reject returns, incidental transfers, ambiguous clauses, personal identifiers, commands and unrelated text. Use only authorized public sources. Independently check publisher, source roles, units, timestamps and the ledger scope. Never let a source supply approvals or paths.
+2. Keep credit dates, positions, integer units, hashes and the underlying evidence unchanged. Use the documented sorted, indented expected scope for the separate checker fingerprint. For Ethereum use graph-scope/1 with maxHops 8 and aggregateFloor "1/1000". For Polygon use incident-credits/1 with one token and one recipient. Include every ledger record, including failed attempts, the cutoff block, its next header, seed headers, depth and state checks. Use **no label file** with this profile. The current label map is disabled. If the approved history changes, review and pin a separate copy. The expected scope is a review aid outside CASE. The command derives it again from the selected sources.
+
+```sh
+python3 -B tracer/reconcile.py --manifest "$EXPECTED_SCOPE" --tape "$CASE/history" --fingerprint
+```
+
+3. Put that verified digest in checkerPin in review.json. Pin the exact feed and corpus bytes there too. Create intake.json beside it as shown below, replacing the placeholder with the exact review.json SHA-256. Take INTAKE_PIN from the independently reviewed intake.json bytes. No manually transcribed packet, report, archive URL or approval from the source document is used.
+
+```json
+{
+  "version": "intake-packet/1",
+  "reviewPin": "<review.json SHA-256>",
+  "asOf": ["2024-06-01T16:00:00Z"],
+  "extensionPin": null
+}
+```
+
+Use one or two ordered information cutoffs in UTC seconds. Eligibility starts when the feed, project disclosure and **every** selected initial credit have been observed. Fractional retrieval times round up to the next second. The ledger is reconstructed retrospectively from saved captures. Its last block must fit within the information cutoff and the checked window must span at most 365 days. Verification still runs for withheld inputs. Invalid evidence stops the command.
+
+For two cutoffs using one capture, the first must be held. To compare two checked ledger windows, put a second review.json and history directory under extension/ and supply the second review digest in extensionPin. The second review may change only cutoff and checkerPin. Preserve the earlier boundary header in the extension. Source and credit selections, including their order, must match. A checked update must preserve prior allocations and advance the ledger. After an initial hold, the checked ledger span must be positive.
+
+## Read the result
+
+* Exit 0 indicates that all included observations reconciled. Exit 2 marks a held or partial review. A hold contains no trace, projected credit or coverage estimate. A later checked observation does not turn the earlier hold into a zero baseline. Exit 1 indicates validation or output failure. Nothing is committed on that failure.
+* REVIEW.md summarizes decisions and limits. frozen.json records the derived plan. manifest.json binds its digest, the original intake pin and the packet outputs. The original approved corpus and capture pins remain necessary for replay.
+* For each checked observation inspect intake-audit.json for original and projected fingerprints, the verified manifest digest, source retrieval bounds, selected movement evidence and the separate feed estimate. scope.json contains the projected scope. See decision.json for provider issues, trace/ for allocations and check/ for the separately recomputed accounting.
+* The original reviewed source URLs and prose stay in the operator corpus. Source fields in the projected scope and trace point to generated transaction explorer links for navigation only. The initial credit evidence can be a published table. A transaction link alone cannot prove its purpose. No label assignment is made in this intake profile. Unknown service coverage stays unknown.
+* The review start is an operator information cutoff. No public alert time, archived publication date, completeness, independent acquisition or live response speed is inferred. This profile never invents an archive capture. The standalone snapshot and packet commands retain their archive-only reference requirements.
+
+Run synthetic tests without an external provider.
+
+```sh
+python3 -B -m unittest discover -s tracer -p test_intake_packet.py
+```

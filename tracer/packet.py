@@ -69,10 +69,10 @@ def frozen_inputs(source, work, pin):
     return data["manifest"]
 
 
-def replay(work, out, chain, doc, refs):
+def replay(work, out, chain, doc, refs, observations=None):
     require(doc["chainId"] == chain and len(doc["credits"]) == len(refs), "reviewed scope required")
     for c, ref in zip(doc["credits"], refs, strict=True):
-        tx, _ = snapshot.reviewed(ref, chain)
+        tx, _ = snapshot.reviewed(ref, chain, observations)
         require(c["tx"] == tx and c["source"] == ref["source"]
                 and c["support"] == "published transaction", "source and credit disagree")
     manifest = work/"selection.json"
@@ -90,7 +90,7 @@ def replay(work, out, chain, doc, refs):
     return sha(raw)
 
 
-def observation(spec, row, source, work, out, previous):
+def observation(spec, row, source, work, out, previous, observations=None):
     separate = "observeUntil" in row
     exact(row, "asOf selection"+(" observeUntil" if separate else ""), "observation fields")
     work.mkdir()
@@ -103,23 +103,26 @@ def observation(spec, row, source, work, out, previous):
         review["observeUntil"] = row["observeUntil"]
     selected = row["selection"]
     cause = "no reviewed credit" if spec["marker"] else "marker unknown"
+    if observations is not None:
+        cause = "reviewed intake incomplete by cutoff"
     if selected is not None:
         directory(source)
         exact(selected, "references evidencePin", "selection fields")
         refs = selected["references"]
         require(type(refs) is list and 1 <= len(refs) <= 64 and
                 re.fullmatch("[0-9a-f]{64}", selected["evidencePin"]), "invalid selection")
-        dates = [snapshot.reviewed(ref, spec["chainId"])[1] for ref in refs]
+        dates = [snapshot.reviewed(ref, spec["chainId"], observations)[1] for ref in refs]
         if spec["marker"] and max(dates) <= snapshot.utc(row["asOf"]):
             doc = frozen_inputs(source, work, selected["evidencePin"])
-            report = replay(work, out/"trace", spec["chainId"], doc, refs)
+            report = replay(work, out/"trace", spec["chainId"], doc, refs, observations)
             review["selection"] = dict(selected, reportSHA256=report)
-            cause = "reviewed transaction links available"
+            cause = ("reviewed transaction evidence available" if observations is not None else
+                     "reviewed transaction links available")
         elif spec["marker"]:
             cause = "archived credit unavailable by cutoff"
     write(work/"review.json", review)
     pin = sha(read_input(work/"review.json"))
-    snapshot.run(work, pin, out/"check", previous)
+    snapshot.run(work, pin, out/"check", previous, observations=observations)
     obj = parse(read_input(out/"check"/"snapshot.json", LIMIT))
     a = obj["accounting"]
     decision = dict(notice=WARNING, decision=cause, status=obj["status"], marker=obj["marker"],
@@ -133,7 +136,7 @@ def observation(spec, row, source, work, out, previous):
     return obj, decision
 
 
-def build(root, pin, work, stage):
+def build(root, pin, work, stage, *, observations=None):
     raw = read_input(root/"packet.json")
     require(sha(raw) == pin, "packet pin mismatch")
     spec = parse(raw)
@@ -164,8 +167,11 @@ def build(root, pin, work, stage):
              "Offline reconstruction of selected credits. No publication decision.",
              "Traced funds leave first. Coverage, precise provenance and earliest public alert remain uncertain.",
              "Trace tables exclude service labels. See endpoint evidence separately.", ""]
+    if observations is not None:
+        lines += ["Retrospective intake. Source and feed retrieval bound eligibility. "
+                  "The marker is the review start. Explorer links are generated for navigation.", ""]
     for name, row in zip(names, rows, strict=True):
-        obj, decision = observation(spec, row, root/name, work/name, stage/name, previous)
+        obj, decision = observation(spec, row, root/name, work/name, stage/name, previous, observations)
         previous = stage/name/"check"/"snapshot.json"
         objects.append(obj)
         states.append(obj["status"])
@@ -214,7 +220,7 @@ def build(root, pin, work, stage):
     return status
 
 
-def run(root, pin, out):
+def run(root, pin, out, *, builder=build):
     root, out = root.absolute(), out.absolute()
     private(root)
     private(out.parent)
@@ -227,7 +233,7 @@ def run(root, pin, out):
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         stage = Path(tmp)/"result"
         stage.mkdir(mode=0o700)
-        status = build(root, pin, Path(tmp), stage)
+        status = builder(root, pin, Path(tmp), stage)
         require(not out.is_symlink(), "unsafe output")
         if out.exists():
             require(inventory(stage) == inventory(out), "output differs, choose a fresh path")
