@@ -93,13 +93,13 @@ def run(t,seed,seedrows,end,hops=8,floor=Fraction(1,1000),secondary=False,prior=
     return run_many(t,credits,end,hops,floor,secondary,prior)[0]
 
 
-def run_many(t,credits,end,hops,floor,secondary=False,prior=(),incident=False):
+def run_many(t,credits,end,hops,floor,secondary=False,prior=(),incident=False,*,use_labels=True):
     seeds=[s for s,_,_,_ in credits]
     validate_seeds(seeds,incident)
     start=min(s['block'] for s in seeds)
-    if t.chain==1 and not Path(__file__).with_name("labels.json").is_file():
+    if use_labels and t.chain==1 and not Path(__file__).with_name("labels.json").is_file():
         raise SystemExit("Run tracer/build_labels.py with the pinned public CSV first. See tracer/README.md.")
-    labels=json.loads(Path(__file__).with_name('labels.json').read_text()) if t.chain==1 else {}
+    labels=json.loads(Path(__file__).with_name('labels.json').read_text()) if use_labels and t.chain==1 else {}
     book=Book()
     from anchor import BALANCE
     book.balance_seeds=[s for s in seeds if s.get('execution',{}).get('recordType') in BALANCE]

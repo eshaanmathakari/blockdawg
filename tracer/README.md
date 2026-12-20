@@ -2,6 +2,8 @@
 
 Run the read-only Python CLI from the repository root with Python 3.12. No backend, wallet or API key is needed. Use only confirmed historical public records within provider terms and rate limits. Keep all local evidence outside the checkout.
 
+For a single offline command that rebuilds and checks a frozen case, see [Private historical review](PACKET.md).
+
 ## Prepare Ethereum labels
 
 Create a working directory outside the repository and download the pinned public [eth-labels source](https://github.com/dawsbot/eth-labels/tree/d9b21aefeded56f7fce7208d6fa173d128526c1b). The importer checks the CSV digest and produces an ignored local category map. Its source rows are licensed under LABELS-LICENSE. Retain this local map for consistent replay.

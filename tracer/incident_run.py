@@ -120,7 +120,7 @@ def emit(out,r):
     (out/'incident.md').write_text('\n'.join(lines)+'\n')
 
 
-def execute(a):
+def execute(a, *, use_labels=True):
     require(not (a.address or a.tx or a.asset or a.block or a.recipient or a.history_only or a.bridge
                  or a.native_bridge or a.index_fallback or a.through is not None),'manifest supplies credits and cutoff')
     require(not a.pools or a.replay and a.chain==1 and not a.token_debits,'pool evidence requires Ethereum replay')
@@ -139,7 +139,7 @@ def execute(a):
         report.update(scope='Direct token debits only. One hop. Receipt and log records share one provider.',
                       issues=['No general address history, service labels or native fee accounting in this view.'])
     else:
-        results=[list(x) for x in run_many(t,credits,end,a.hops,a.floor,incident=True)]
+        results=[list(x) for x in run_many(t,credits,end,a.hops,a.floor,incident=True,use_labels=use_labels)]
         check_allocations(t,seeds,results,a.hops,incident=True)
         book,_,_,labels,_,_,coverage=results[0]
         report=combine(seeds,[r[1] for r in results],labels,a.chain)
