@@ -54,3 +54,5 @@ Use the [offline checker](CHECK.md) to compare per-credit allocations, payments,
 ## Historical intake
 
 For a single reviewed DefiLlama candidate, dated local source excerpts and recorded evidence, see [the offline handoff](HANDOFF.md). It produces the existing incident report format and a separate provenance record.
+
+For explicit transaction lists, pinned review inputs and a built-in offline accounting check, see [reviewed historical credits](MULTI_HANDOFF.md).
