@@ -46,3 +46,7 @@ Use repeated --asset arguments with one recipient and block, or a single transac
 Open portfolio.json in /evidence to switch assets. Each asset also has report.json and report.md. The original raw units are different denominators. Shared costs appear once at the portfolio level and are repeated for context in each report. A later debit consumes one FIFO queue per account and asset even when multiple origins converge after conversions. Do not add unlike amounts, percentages or per-report counts. Expansion uses a separate cumulative floor for each origin. A shared address is scanned when one origin qualifies. Reusing a traced balance to seed another origin is rejected.
 
 For credits across separate transactions, see [incident manifests and local report viewing](INCIDENT.md). Open the generated incident.json on /evidence to inspect shared payments, individual seed credits and remaining balances.
+
+## Reconcile direct historical reports
+
+Use the [offline checker](CHECK.md) to compare per-credit allocations, payments, fees and endings with pinned historical records. It accepts a limited direct-transfer profile and reads no live data.
