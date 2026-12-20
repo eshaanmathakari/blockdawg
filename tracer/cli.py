@@ -1,5 +1,6 @@
 """Local evidence from historical EVM records only."""
 import argparse
+import sys
 from corroborate import *
 from networks import render
 from reporting import make,write,markdown,WARNING
@@ -32,7 +33,12 @@ def cached_scope(t,root,start,end):
                 if start<=b['header']['number']<=end:yield b
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__)
+    if "--capabilities" in sys.argv[1:]:
+        from capabilities import main as show_capabilities
+        raise SystemExit(show_capabilities(sys.argv[1:]))
+    p=argparse.ArgumentParser(description=__doc__,
+        epilog="Offline coverage: --capabilities [--chain ID] [--json]. "
+               "Add --replay DIR with a chain ID for local method counts.")
     seed=p.add_mutually_exclusive_group(required=True)
     seed.add_argument('--tx',type=str.lower)
     seed.add_argument('--incident',type=Path,help='historical incident credit manifest')

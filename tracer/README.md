@@ -5,6 +5,27 @@ Run the read-only Python CLI from the repository root with Python 3.12. No backe
 For a single offline command that rebuilds and checks a frozen case, see [Private historical review](PACKET.md).
 For reviewed feed and source projections with receipt-backed credits, see [Intake to packet](INTAKE_PACKET.md).
 
+## Check historical coverage
+
+    python3 -B tracer/cli.py --capabilities
+    python3 -B tracer/cli.py --capabilities --chain 8453
+    python3 -B tracer/cli.py --capabilities --json
+    python3 -B tracer/cli.py --capabilities --chain 137 --replay "$work/reads" --json
+
+The offline summary describes previously observed provider methods and the narrow checks each network supports. Availability and historical retention can change. Use the chain view for methods, limitations and a guide to result states. A one-hop lookup alone cannot demonstrate full incident coverage.
+
+| Network | Historical evidence checked | Limit |
+|---|---|---|
+| Ethereum (1) | [ETH graphs](CHECK.md), fees, selected token and conversion events | Onward token allocation after conversion remains open |
+| BNB Chain (56) | Outer payments and receipts | Missing historical state and a nonce gap prevent reconciliation |
+| Arbitrum (42161) | [Internal credit and direct ETH payments](ARBITRUM.md) | Single execution source, partial accounting |
+| Base (8453) | Ecotone [WETH9](BASE_WETH.md) and [withdrawal to ETH](BASE_NATIVE.md), including L1 and L2 costs | Positive next-wallet payment tested with synthetic data only |
+| Polygon (137) | [Selected ERC-20 credits and direct payments](PACKET.md) | One recipient and token, no second-wallet accounting |
+
+In capability mode only, optional `--replay` counts projected results in a local chain-specific capture directory. Each numbered gzip file is one attempted request, including retries. A batch contributes one method result per item. Missing results, empty lists, provider errors, failed receipts and HTTP errors are separate. A returned value alone establishes neither validity nor completeness. The profile stays unchanged by local counts. Request keys check consistency. They cannot authenticate the source.
+
+Use an absolute directory with consecutive files starting at `00001.gz`, up to 5,000 files. Size limits in decimal MB are 8 compressed and 40 expanded per file, 128 compressed and 300 expanded overall. Local diagnostics write only to standard output or error and make no network requests. Exit 0 means the summary ran, even when the capture contains errors. Exit 1 means the capture could not be summarized. Exit 2 indicates incompatible arguments. Use the accounting commands above to evaluate evidence.
+
 ## Prepare Ethereum labels
 
 Create a working directory outside the repository and download the pinned public [eth-labels source](https://github.com/dawsbot/eth-labels/tree/d9b21aefeded56f7fce7208d6fa173d128526c1b). The importer checks the CSV digest and produces an ignored local category map. Its source rows are licensed under LABELS-LICENSE. Retain this local map for consistent replay.
