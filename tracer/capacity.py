@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sys
 import zlib
+from urllib.parse import parse_qs
 
 from exchange_check import exchange
 from handoff import read_input
@@ -63,10 +64,16 @@ def facts(m):
     return pos(m), m["from"], m["to"], m["asset"], raw(m["raw"])
 
 
-def receipts(rows):
+def receipts(rows, originals=None, aliases=None):
     """Read only transaction and successful receipt pairs on a chain-probed tape."""
     answers, blocks, slots = {}, {}, {}
     for row in rows:
+        if aliases is not None and row["provider"] == "Routescan" and row["status"] == 200:
+            base, _, query = row["url"].partition("?")
+            if (base == "https://api.routescan.io/v2/network/mainnet/evm/1/etherscan/api"
+                    and parse_qs(query).get("action") == ["txlistinternal"] and type(row["value"]) is list):
+                for item in row["value"]:
+                    aliases[item["hash"]].append(item)
         if row["provider"] != "dRPC" or row["status"] != 200:
             continue
         require(row["url"] == "https://eth.drpc.org", "unexpected receipt route")
@@ -103,6 +110,8 @@ def receipts(rows):
                     "duplicate or detached receipt log")
             require(log_slots.setdefault((b, j), h) == h, "duplicate block log index")
             seen.add(j)
+        if originals is not None:
+            originals[h] = tx, r
         for m in rpc_rows(tx, r, []):
             if m["ok"] and m["raw"]:
                 events[h, m["location"]] = m, tx["blockHash"]
@@ -128,7 +137,8 @@ def verified_swap(m, y, events, proof):
 def review(reports, rows, proof=None):
     """Check submitted claims atomically. Never trim a credit or choose a winning report."""
     require(1 <= len(reports) <= 64, "expected historical selections")
-    events = receipts(rows)
+    originals, aliases = {}, defaultdict(list)
+    events = receipts(rows, originals, aliases) if proof is not None else receipts(rows)
     if proof is not None:
         require(proof["version"] == "exchange-receipts/1", "exchange version")
         mapping = {r["tx"]: r for r in proof["records"]}
@@ -196,7 +206,8 @@ def review(reports, rows, proof=None):
             y = None
             if any(k in m for k in ("swapOutput", "swapRaw", "outputEvidence")):
                 y = m["outputEvidence"]
-                out = observe(y)
+                reverse = y["kind"] == "trace" and m["kind"] == "log" and proof is not None
+                out = identity(y) if reverse else observe(y)
                 require(y["tx"] == m["tx"] and y["to"] == m["from"] and y["asset"] != m["asset"]
                         and y["asset"] == m["swapOutput"] and raw(m["swapRaw"]) <= raw(y["raw"]),
                         "conversion identity")
@@ -206,8 +217,28 @@ def review(reports, rows, proof=None):
                 try:
                     require(amount == raw(m["raw"]) and raw(m["swapRaw"]) == raw(y["raw"]),
                             "partial conversion")
-                    event = verified_swap(m, y, events, proof)
-                    returns[key].update(verified=True, swapLog=event)
+                    if reverse:
+                        import native_return
+                        returns[key]["heldAt"] = "history"
+                        payment, bh = events[key]
+                        record = proof["byTx"][m["tx"]]
+                        native_return.bind_history(*originals[m["tx"]], y, record, aliases[m["tx"]])
+                        returns[key]["heldAt"] = "receipt"
+                        fee = native_return.receipt(payment, bh, record)
+                        returns[key].update(receiptMatched=True, networkFeeWei=str(fee), heldAt="event")
+                        order, pair = native_return.router_events(payment, y, record, proof["registry"])
+                        returns[key].update(swapLog=order, exchangeLog=pair, heldAt="execution")
+                        details = native_return.execution(payment, y, bh, record, proof["registry"],
+                                                          fee, order, pair)
+                        canonical = m["tx"], details["canonicalLocation"]
+                        if canonical != out:
+                            require(canonical not in outputs, "duplicate canonical return")
+                            outputs.add(canonical)
+                        returns[key].update(details)
+                        del returns[key]["heldAt"]
+                    else:
+                        event = verified_swap(m, y, events, proof)
+                        returns[key].update(verified=True, swapLog=event)
                 except ERRORS:
                     reasons.add("unverified conversion")
                     y = None
