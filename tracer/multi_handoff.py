@@ -39,7 +39,7 @@ def source(item, url, review):
     return {key: item[key] for key in ("source", "published", "lookupStarted", "retrieved")}
 
 
-def select(feed, corpus, review):
+def select(feed, corpus, review, *, capacity_only=False):
     """One explicitly authorized loss row per transaction. Context never creates a credit."""
     exact(review, "version project day sourceIndex chainId cutoff feedSHA256 corpusSHA256 "
           "checkerPin disclosure selections", "review fields")
@@ -96,7 +96,7 @@ def select(feed, corpus, review):
         refs[tx] = dict(meta, publisherType=publisher, format=item["format"])
     manifest = dict(version="incident-credits/1", chainId=chain, cutoff=review["cutoff"], credits=rows)
     manifest["credits"] = policy(manifest, chain)
-    require((chain == 1 and all(c["asset"] == "ETH" for c in rows)) or
+    require((chain == 1 and (capacity_only or all(c["asset"] == "ETH" for c in rows))) or
             (chain == 137 and all(c["kind"] == "log" for c in rows)
              and len({(c["asset"], c["recipient"]) for c in rows}) == 1), "unsupported accounting profile")
     return manifest, dict(project=lead["project"], day=review["day"], sourceIndex=lead["sourceIndex"],

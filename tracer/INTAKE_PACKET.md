@@ -8,6 +8,8 @@ python3 -B tracer/intake_packet.py --root "$CASE" --pin "$INTAKE_PIN" --out "$RE
 
 Use a private case directory and a separate fresh output directory outside Git. Existing matching results are accepted only after a complete rebuild. No missing files are filled in and conflicting outputs are preserved. The output parent must already exist. Reject symlinks and keep all inputs stable during the run.
 
+For new joint reviews use **intake-packet/3** below. Earlier versions remain available for byte replay. Never add separate reports, revisions, assets or coverage percentages.
+
 ## Freeze the input
 
 1. Prepare the four fixed inputs from MULTI_HANDOFF.md. Use feed.gz, links.json, review.json and the history directory. Require a unique eligible project, UTC incident day and supported chain from the saved feed. The disclosure confirms context. Only explicitly reviewed initial loss links or transaction table entries can provide credits. Reject returns, incidental transfers, ambiguous clauses, personal identifiers, commands and unrelated text. Use only authorized public sources. Independently check publisher, source roles, units, timestamps and the ledger scope. Never let a source supply approvals or paths.
@@ -49,3 +51,19 @@ python3 -B -m unittest discover -s tracer -p test_intake_packet.py
 ## Version 2 Polygon observations
 
 For an approved direct Polygon review set the version in intake.json to `intake-packet/2`, review and pin that new file, and run the same intake command above with a fresh output. It prepares a `historical-packet/2` automatically. Both observations use their own pinned history and the [version 2 token review rules](PACKET.md#version-2-direct-token-review). The source eligibility, approval, privacy, cutoff and no-network rules still apply. An early review with no eligible evidence or no allocation stays held even when a later review matches. Version 1 remains supported.
+
+## Version 3 payment capacity
+
+Use the same command and source permissions. Set version to `intake-packet/3` and add an `exchange` array to intake.json before pinning it. Supply exactly one entry per asOf time. Use null without supplemental evidence. Two observations without supplements use `"exchange": [null, null]`.
+
+For an eligible Ethereum observation, an optional entry has exactly `sha256` (lowercase digest of the exact bytes) and `observed` (approved UTC time in whole seconds ending in Z, at or before the information cutoff). Put the [exchange-receipts/1 evidence](CAPACITY.md) in early-exchange.json or update-exchange.json beside intake.json. Review the observation time, registry, provider projections and emitter scope outside this command. No source URL is fetched. Unselected exchange transactions, future evidence and unapproved files are rejected.
+
+Each eligible window replays one joint selection against the pinned history. The guard groups gross amounts by chain, transaction and exact location, checks each credit in order, and withholds the whole combination on any overclaim. An internal Ethereum seed requires the approved dual-source execution check even when its outer amount is zero. Polygon retains the version 2 direct-token review and separate corroboration requirement. The original strict accounting must reproduce the same report bytes before any reconciliation. Zero observed payments within capacity cannot clear a missing observation. Check REVIEW.md and manifest.json for the packet decision. Each eligible directory has capacity.json with claims and the original input binding. The later window is cumulative. capacityComparison lists changes and counts new payments once.
+
+An incomplete report, unsupported Ethereum asset scope or conversion produces a held diagnostic without a reconciled trace. This version permits explicitly approved Ethereum token seeds for that diagnostic alone. Withdrawal or receipt evidence cannot establish principal attribution. Conversion states describe the individual payment. Verified requires the supported receipt and execution proof. Partial means the token input receipt and router events matched but execution remains unresolved. Held covers missing or incompatible earlier evidence. Only a verified conversion can supply later capacity. Observed return transaction fees are separate wei amounts keyed by transaction. The command never computes a combined value.
+
+For token-to-native execution, [receipt status](https://eips.ethereum.org/EIPS/eip-658) covers the outer call. [REVERT](https://eips.ethereum.org/EIPS/eip-140) rolls back the failed frame and descendants. The checker validates all [trace paths](https://openethereum.github.io/JSONRPC-trace-module#traceaddress-field), frame contexts and child counts before excluding any branch. It accepts only a projected null error or explicit Reverted. A reverted branch must carry no positive native value or payer interaction. Descendants cannot evidence any required payment. Unknown execution, unexplained legs, multiple withdrawals and unsupported token ordering remain unresolved. The legacy standalone check still rejects any failed call.
+
+### Saved claims without reviewed source intake
+
+For a diagnostic only, place the complete [payment-inputs/1](CAPACITY.md) directory under claims/ and put only intake.json beside it. That file has exactly `version` set to `saved-capacity/1` and `capacityPin` set to the approved digest of claims/review.json. Pin intake.json and use the ordinary command. This mode always exits 2 on valid input. See saved/capacity.json for the payment check. A within-capacity observation cannot grant source approval, verify fees generally, establish terminal coverage or authorize aggregation. Invalid inputs exit 1 without committing a packet.

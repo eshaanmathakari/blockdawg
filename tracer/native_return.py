@@ -98,16 +98,44 @@ def verify(payment, output, bh, record, registry):
     return execution(payment, output, bh, record, registry, fee, swap, pair)
 
 
-def execution(payment, output, bh, record, registry, fee, swap, pair):
+def surviving(paths, payer, bh):
+    """Validate the complete tree before excluding reverted branches (EIP-140)."""
+    effective, contexts, static, reverted = {}, {}, set(), []
+    for path, row in paths.items():
+        a = row["action"]
+        kind = a["callType"]
+        src, dest, value = flow(a)
+        require(row["blockHash"] == bh and address(src) and address(dest)
+                and kind in ("call", "staticcall", "delegatecall"), "unsupported frame")
+        if path:
+            require(src == contexts[path[:-1]], "caller context missing")
+        contexts[path] = src if kind == "delegatecall" else dest
+        if kind == "staticcall" or path[:-1] in static:
+            static.add(path)
+        require(not value or (kind == "call" and path not in static), "unsupported value context")
+        if row["error"] or (path and path[:-1] not in effective):
+            require(path and not value and payer not in (src, dest), "failed payment or root")
+            if path[:-1] in effective:
+                reverted.append(location(row))
+            continue
+        effective[path] = row
+    return effective, reverted, static
+
+
+def execution(payment, output, bh, record, registry, fee, swap, pair, *, packet=False):
     logs = record["receipt"]["logs"]
     w, payer, executor = registry["wrapped"], payment["from"], payment["to"]
     tx = record["transaction"]
     net = number(output["raw"])
     root = dict(payment, raw=0, to=tx["to"])
-    paths = validate_traces(record["traces"], root, bh)
+    paths = validate_traces(record["traces"], root, bh, include_reverts=packet)
     require(all(type(t["transactionPosition"]) is int and type(t["blockNumber"]) is int
                 for t in paths.values()), "non-integer position")
     require(list(paths) == sorted(paths), "execution order")
+    if packet:
+        paths, reverted, static = surviving(paths, payer, bh)
+    else:
+        static = set()
     require(all(t["action"].get("to") != payer or number(t["action"]["value"]) > 0
                 for t in paths.values()), "additional payer interaction")
     positive = []
@@ -128,7 +156,7 @@ def execution(payment, output, bh, record, registry, fee, swap, pair):
     require(len(unwrap) >= 2 and unwrap[:-2] == payout[:-1] and unwrap[-2] < payout[-1]
             and flow(paths[unwrap[:-1]]["action"]) == (executor, w, 0)
             and paths[unwrap[:-1]]["action"]["callType"] == "call", "unbound withdrawal")
-    require(any(p and p < unwrap and t["action"]["callType"] == "call"
+    require(any(p and p not in static and p < unwrap and t["action"]["callType"] == "call"
                 and flow(t["action"]) == (tx["to"], payment["asset"], 0)
                 for p, t in paths.items()), "missing token execution")
     require(any(p and p == payout[:len(p)] and t["action"]["callType"] == "call"
@@ -150,9 +178,12 @@ def execution(payment, output, bh, record, registry, fee, swap, pair):
     path = location(paths[payout])
     if output["location"] != path:
         require(output.get("sources") == {"Routescan": output["location"]}, "conflicting return path")
-    return dict(verified=True, swapLog=swap, exchangeLog=pair, withdrawalLog=wid,
+    result = dict(verified=True, swapLog=swap, exchangeLog=pair, withdrawalLog=wid,
                 canonicalLocation=path, unwrapLocation=location(paths[unwrap]),
                 blockHash=bh, networkFeeWei=str(fee), netWei=str(net))
+    if packet:
+        result["excludedRevertRoots"] = reverted
+    return result
 
 
 def bind_history(tx, receipt_row, output, record, aliases):

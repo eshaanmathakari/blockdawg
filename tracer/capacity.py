@@ -14,6 +14,7 @@ from urllib.parse import parse_qs
 from exchange_check import exchange
 from handoff import read_input
 from multi_handoff import directory
+from networks import hosts
 from normalize import address, rpc_rows
 from reconcile import LIMIT, number, parse, require
 from reporting import WARNING
@@ -64,7 +65,7 @@ def facts(m):
     return pos(m), m["from"], m["to"], m["asset"], raw(m["raw"])
 
 
-def receipts(rows, originals=None, aliases=None):
+def receipts(rows, originals=None, aliases=None, *, chain=1):
     """Read only transaction and successful receipt pairs on a chain-probed tape."""
     answers, blocks, slots = {}, {}, {}
     for row in rows:
@@ -76,7 +77,7 @@ def receipts(rows, originals=None, aliases=None):
                     aliases[item["hash"]].append(item)
         if row["provider"] != "dRPC" or row["status"] != 200:
             continue
-        require(row["url"] == "https://eth.drpc.org", "unexpected receipt route")
+        require(row["url"] == hosts(chain)["dRPC"], "unexpected receipt route")
         q, v = row["payload"], row["value"]
         if type(q) is dict:
             q, v = [q], [v]
@@ -88,7 +89,7 @@ def receipts(rows, originals=None, aliases=None):
                 continue
             key = name, tuple(request["params"])
             require(answers.setdefault(key, value) == value, "conflicting RPC answers")
-    require(number(answers["eth_chainId", ()]) == 1, "wrong ledger")
+    require(number(answers["eth_chainId", ()]) == chain, "wrong ledger")
     events, log_slots = {}, {}
     for (method, params), tx in answers.items():
         if method != "eth_getTransactionByHash":
@@ -134,11 +135,31 @@ def verified_swap(m, y, events, proof):
     return result["swap"]
 
 
-def review(reports, rows, proof=None):
+def review(reports, rows, proof=None, *, packet_chain=None, seed_tape=None):
     """Check submitted claims atomically. Never trim a credit or choose a winning report."""
     require(1 <= len(reports) <= 64, "expected historical selections")
     originals, aliases = {}, defaultdict(list)
-    events = receipts(rows, originals, aliases) if proof is not None else receipts(rows)
+    chain = 1 if packet_chain is None else packet_chain
+    require(type(chain) is int and chain in (1, 137) and (chain == 1 or proof is None), "review network")
+    events = receipts(rows, originals if proof is not None or seed_tape is not None else None,
+                      aliases if proof is not None else None, chain=chain)
+    if seed_tape is not None:
+        # Only the frozen intake has the separate source approval and index necessary
+        # for a trace seed. Never authorize a downstream payment with this shortcut.
+        from credit_records import checked
+        tape, selected = seed_tape
+        require(packet_chain == 1 and tape.chain == 1 and not tape.live and len(reports) == 1,
+                "offline internal seed scope")
+        for credit in selected:
+            if credit["kind"] == "trace":
+                m = checked(tape, credit)[0]
+                # An outer amount of zero has no payment capacity of its own.
+                tx, receipt = originals[m["tx"]]
+                bh = tx["blockHash"]
+                require(m["creditProof"]["blockHash"] == bh and number(receipt["status"]) == 1
+                        and pos(m) == (number(tx["blockNumber"]), number(tx["transactionIndex"])),
+                        "seed execution conflict")
+                events[identity(m)] = m, bh
     if proof is not None:
         require(proof["version"] == "exchange-receipts/1", "exchange version")
         mapping = {r["tx"]: r for r in proof["records"]}
@@ -152,6 +173,7 @@ def review(reports, rows, proof=None):
     missing = set()
 
     def observe(m):
+        require(chain == 1 or m["kind"] == "log", "only direct token logs on Polygon")
         key = identity(m)
         h, loc = key
         p = pos(m)
@@ -167,13 +189,17 @@ def review(reports, rows, proof=None):
 
     for report in reports:
         require(report["version"] == "incident-credits/1" and report["notice"] == WARNING
-                and type(report["chainId"]) is int and report["chainId"] == 1, "wrong historical format")
+                and type(report["chainId"]) is int and report["chainId"] == chain, "wrong historical format")
         end = report["cutoff"]
         require(type(end) is int and 0 < end < 2**63, "invalid cutoff")
         cutoffs.add(end)
         require(type(report["issues"]) is list and type(report["movements"]) is list and
                 type(report["credits"]) is list, "invalid collections")
-        if report["issues"]:
+        if chain == 137:
+            require(report["issues"] == [
+                "No general address history, service labels or native fee accounting in this view."],
+                "expected direct token profile")
+        elif report["issues"]:
             reasons.add("incomplete report")
         local = {}
         require(0 < len(report["credits"]) <= 1000, "credit count")
@@ -205,6 +231,7 @@ def review(reports, rows, proof=None):
             claims[key][name] += amount
             y = None
             if any(k in m for k in ("swapOutput", "swapRaw", "outputEvidence")):
+                require(chain == 1, "unsupported token conversion")
                 y = m["outputEvidence"]
                 reverse = y["kind"] == "trace" and m["kind"] == "log" and proof is not None
                 out = identity(y) if reverse else observe(y)
@@ -229,7 +256,7 @@ def review(reports, rows, proof=None):
                         order, pair = native_return.router_events(payment, y, record, proof["registry"])
                         returns[key].update(swapLog=order, exchangeLog=pair, heldAt="execution")
                         details = native_return.execution(payment, y, bh, record, proof["registry"],
-                                                          fee, order, pair)
+                                                          fee, order, pair, packet=packet_chain is not None)
                         canonical = m["tx"], details["canonicalLocation"]
                         if canonical != out:
                             require(canonical not in outputs, "duplicate canonical return")
@@ -239,12 +266,20 @@ def review(reports, rows, proof=None):
                     else:
                         event = verified_swap(m, y, events, proof)
                         returns[key].update(verified=True, swapLog=event)
-                except ERRORS:
+                except ERRORS as error:
+                    # Only emit known, fixed diagnostics. Provider strings and arbitrary keys stay private.
+                    if packet_chain is not None:
+                        known = ("failed payment or root", "unsupported or failed execution",
+                                 "caller context missing", "incomplete execution evidence", "detached execution path",
+                                 "unresolved native legs", "extra transfers", "unexplained token flow",
+                                 "missing token execution", "conflicting return path")
+                        reason = str(error)
+                        returns[key]["issue"] = reason if reason in known else "incomplete or incompatible evidence"
                     reasons.add("unverified conversion")
                     y = None
             timeline.append((pos(m), name, m, y))
 
-    require(len(credits) >= 2, "expected at least two original credits")
+    require(len(credits) >= 2 or packet_chain is not None, "expected at least two original credits")
     require(not outputs.intersection(claims) and not any(h in seeds for h, _ in claims),
             "reused output or principal")
     if any(sum(claims[key].values()) != observed[key][-1] for key in returns):
@@ -283,10 +318,11 @@ def review(reports, rows, proof=None):
                              receipt=key not in missing, capacity=str(cap), claimed=str(total),
                              excess=str(max(0, total-cap)), conversion=returns.get(key),
                              claims={n: str(x) for n, x in sorted(parts.items())}))
-    if not payments:
+    if not payments and packet_chain is None:
         reasons.add("no observed payments")
     held = bool(reasons)
-    return dict(version="capacity-review/1", notice=WARNING, warning=CAUTION, chainId=1,
+    version = "capacity-review/1" if packet_chain is None else "capacity-review/2"
+    return dict(version=version, notice=WARNING, warning=CAUTION, chainId=chain,
                 status="held" if held else "within-capacity", reasons=sorted(reasons),
                 combinedAmount=None, acceptedPayments=0 if held else len(payments),
                 credits={n: dict(asset=c["asset"], raw=str(c["raw"]), creditBlock=c["block"], cutoff=cut_by_credit[n])
@@ -295,7 +331,7 @@ def review(reports, rows, proof=None):
                 payments=payments)
 
 
-def batch(root, pin):
+def batch(root, pin, *, packet=False):
     directory(root.absolute())
     total = 0
 
@@ -320,7 +356,7 @@ def batch(root, pin):
     reports = [read(root/f"{i:03}.json", h) for i, h in enumerate(doc["reports"], 1)]
     history = (read(root/"history"/f"{i:05}.gz", h, True) for i, h in enumerate(doc["history"], 1))
     proof = None if doc["exchange"] is None else read(root/"exchange.json", doc["exchange"])
-    return dict(review(reports, history, proof), inputSHA256=pin)
+    return dict(review(reports, history, proof, packet_chain=1 if packet else None), inputSHA256=pin)
 
 
 def main(argv=None):

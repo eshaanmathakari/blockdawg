@@ -68,7 +68,7 @@ def swap_amounts(log, venue, wrapper):
     return amounts[n], (first, second)[1-n], -amounts[1-n], receiver
 
 
-def validate_traces(traces, payment, bh):
+def validate_traces(traces, payment, bh, *, include_reverts=False):
     require(0 < len(traces) <= 5000, "missing or excessive trace")
     paths = {}
     for row in traces:
@@ -77,7 +77,8 @@ def validate_traces(traces, payment, bh):
         require(row["transactionHash"] == payment["tx"] and row["blockNumber"] == payment["block"]
                 and row["transactionPosition"] == payment["index"] and row.get("blockHash") in (None, bh),
                 "trace identity")
-        require(not row["error"] and row["type"] == "call", "unsupported or failed execution")
+        allowed = row["error"] in (None, "Reverted") if include_reverts else not row["error"]
+        require(allowed and row["type"] == "call", "unsupported or failed execution")
         paths[path] = row
     require(() in paths and paths[()]["action"]["callType"] == "call" and
             flow(paths[()]["action"]) == (payment["from"], payment["to"], payment["raw"]), "root transfer")

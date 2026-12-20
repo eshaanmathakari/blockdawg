@@ -47,11 +47,11 @@ def fingerprint(folder):
                                    events=None, registry=None, labels=None))[0]
 
 
-def prepare(source, review_pin, feed, corpus, folder):
+def prepare(source, review_pin, feed, corpus, folder, *, guarded=False):
     raw = read_input(source/"review.json")
     require(sha(raw) == review_pin, "approval pin mismatch")
     review = parse(raw)
-    manifest, audit = select(feed, corpus, review)
+    manifest, audit = select(feed, corpus, review, capacity_only=guarded)
     projection(corpus)
     chain, end = manifest["chainId"], manifest["cutoff"]
     folder.mkdir()
@@ -114,21 +114,29 @@ def build(root, pin, work, stage):
     raw = read_input(root/"intake.json")
     require(sha(raw) == pin, "intake pin mismatch")
     plan = parse(raw)
-    exact(plan, "version reviewPin asOf extensionPin", "intake fields")
+    import capacity_packet
+    if plan["version"] == "saved-capacity/1":
+        return capacity_packet.archive(root, pin, plan, stage)
+    guarded = plan["version"] == "intake-packet/3"
+    exact(plan, "version reviewPin asOf extensionPin"+(" exchange" if guarded else ""), "intake fields")
     times = plan["asOf"]
     extension = plan["extensionPin"]
     paired = plan["version"] == "intake-packet/2"
-    require((paired or plan["version"] == "intake-packet/1") and type(times) is list and 1 <= len(times) <= 2
+    require((guarded or paired or plan["version"] == "intake-packet/1") and type(times) is list and 1 <= len(times) <= 2
             and all(utc(t) for t in times) and (len(times) == 1 or times[0] < times[1])
             and (extension is None or len(times) == 2), "ordered review times required")
     fields = {"feed.gz", "links.json", "review.json", "intake.json", "history"}
+    if guarded:
+        require(type(plan["exchange"]) is list and len(plan["exchange"]) == len(times),
+                "one exchange choice per observation")
+        fields.update(n+"-exchange.json" for n, v in zip(("early", "update"), plan["exchange"]) if v is not None)
     packet.children(root, fields | ({"extension"} if extension is not None else set()))
     feed, corpus = read_input(root/"feed.gz", 8_000_000), read_input(root/"links.json")
-    review, refs, info = prepare(root, plan["reviewPin"], feed, corpus, work/"selected")
+    review, refs, info = prepare(root, plan["reviewPin"], feed, corpus, work/"selected", guarded=guarded)
     evidence = [(work/"selected", info)]
     if extension is not None:
         packet.children(root/"extension", {"review.json", "history"})
-        newer, more, update = prepare(root/"extension", extension, feed, corpus, work/"later")
+        newer, more, update = prepare(root/"extension", extension, feed, corpus, work/"later", guarded=guarded)
         require(dict(newer, cutoff=review["cutoff"], checkerPin=review["checkerPin"]) == review
                 and refs == more and newer["cutoff"] > review["cutoff"]
                 and update["ledgerTime"] > info["ledgerTime"], "scope changed or window did not advance")
@@ -155,6 +163,12 @@ def build(root, pin, work, stage):
         for row, (_, audit) in zip(rows, decisions, strict=True):
             row["observeUntil"] = audit["ledgerTime"]
     chain = review["chainId"]
+    if guarded:
+        paired = chain == 137
+        capacity_checks, unsupported = capacity_packet.preflight(root, work, frozen, rows, plan, refs, chain)
+        if unsupported:
+            return capacity_packet.finish(stage, pin, capacity_checks,
+                source="Reviewed intake. Capacity or asset scope prevents full reconciliation.")
     seconds = 365*86400
     # After a hold, derive the shared cap using the checked ledger alone.
     if decisions and len(decisions) != len(rows):
@@ -195,6 +209,8 @@ def build(root, pin, work, stage):
     outputs = packet.inventory(stage)
     outputs.pop("manifest.json")
     manifest.update(intakePin=pin, outputs=outputs, basis="Reviewed retrieval")
+    if guarded:
+        return capacity_packet.finish(stage, pin, capacity_checks, source="Reviewed intake", base=manifest)
     write(stage/"manifest.json", manifest)
     return status
 
