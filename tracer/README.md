@@ -50,3 +50,7 @@ For credits across separate transactions, see [incident manifests and local repo
 ## Reconcile direct historical reports
 
 Use the [offline checker](CHECK.md) to compare per-credit allocations, payments, fees and endings with pinned historical records. It accepts a limited direct-transfer profile and reads no live data.
+
+## Historical intake
+
+For a single reviewed DefiLlama candidate, dated local source excerpts and recorded evidence, see [the offline handoff](HANDOFF.md). It produces the existing incident report format and a separate provenance record.
