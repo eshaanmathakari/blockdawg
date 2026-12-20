@@ -5,7 +5,7 @@ Use Python 3.12 from the repository root. Keep all evidence outside Git.
   python3 -B tracer/check_graph.py --manifest FILE --tape DIR --labels FILE --pin SHA256 --report FILE
 
 Freeze the pin separately from the report. The graph-scope/1 manifest has
-chainId 1, integer cutoff and maxHops (1..16), fraction string aggregateFloor,
+chainId 1 or 42161, integer cutoff and maxHops (1..16), fraction string aggregateFloor,
 and ordered credits using the fields in INCIDENT.md. Supply location for each
 legacy seed. The input is the first-pass-1 or incident-credits/1 report.
 To annotate native-to-token receipts, include --exchange-proof FILE in both
@@ -13,7 +13,8 @@ commands. See exchange_check.py. This does not extend the graph past receipt.
 For additional projected receipts use both --events DIR and --registry FILE
 in both commands. See CHECK.md for the evidence fingerprint convention.
 
-This checks Ethereum external native allocations only, up to 1,000 credits,
+For the partial Arbitrum One internal credit profile see ARBITRUM.md.
+The default checks Ethereum external native allocations only, up to 1,000 credits,
 10,000 addresses, 50,000 transactions and 100,000 allocated pieces. A
 Routescan account history and boundary nonces must support active wallets.
 The exact network URLs and corroborated seed identify the network on older
@@ -366,7 +367,8 @@ def check_rows(rows, expected, legacy):
 def graph(report, data):
     scope = data["manifest"]
     require(len(report["movements"]) <= 100000, "report movement bound")
-    require(scope["version"] == "graph-scope/1" and scope["chainId"] == 1, "Ethereum scope required")
+    require(scope["version"] == "graph-scope/1" and scope["chainId"] in (1, 42161) and type(scope["chainId"]) is int,
+            "Ethereum or Arbitrum One scope required")
     legacy = report["version"] == "first-pass-1"
     require(legacy or report["version"] == "incident-credits/1", "unsupported report")
     specs, end = scope["credits"], scope["cutoff"]
@@ -377,10 +379,13 @@ def graph(report, data):
     require(type(end) is int and all(type(x["block"]) is int and type(x["index"]) is int
             and 0 < x["block"] <= end and x["index"] >= 0 for x in specs), "credit window")
     require([position(s) for s in specs] == sorted(set(position(s) for s in specs)), "credit order")
-    fields(report, dict(chainId=1, cutoff=end, notice="First pass, unreviewed, may contain errors."), "scope")
+    fields(report, dict(chainId=scope["chainId"], cutoff=end, notice="First pass, unreviewed, may contain errors."), "scope")
     require(not any(k in report for k in ("swaps", "conversions", "portfolio")), "unsupported conversion")
     if legacy:
         fields(report, dict(maxHops=cap, aggregateFloor=floor), "policy")
+    if scope["chainId"] == 42161:
+        from arb_check import audit as audit_arbitrum
+        return audit_arbitrum(report, data, replay, groups, check_rows)
     if data["events"]:
         registry = data["registry"]
         require(registry["chainId"] == 1 and registry["fromBlock"] <= specs[0]["block"]
@@ -551,8 +556,9 @@ def main():
         result.update(reportSHA256=hashlib.sha256(raw).hexdigest(), pin=pin,
                       notice="First pass, unreviewed, may contain errors.")
         if result["status"] == "partial":
-            result["detail"] = ("receipt review only, onward token history unverified" if "exchangeReview" in result
-                                else "same-transaction token credits, native diagnostic only")
+            if "detail" not in result:
+                result["detail"] = ("receipt review only, onward token history unverified" if "exchangeReview" in result
+                                    else "same-transaction token credits, native diagnostic only")
             print(json.dumps(result, sort_keys=True, indent=2), file=sys.stderr)
             return 1
         print(json.dumps(result, sort_keys=True, indent=2))
