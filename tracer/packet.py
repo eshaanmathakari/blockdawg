@@ -151,6 +151,10 @@ def build(root, pin, work, stage, *, observations=None):
     raw = read_input(root/"packet.json")
     require(sha(raw) == pin, "packet pin mismatch")
     spec = parse(raw)
+    if isinstance(spec, dict) and spec.get("version") == "base-weth/1":
+        require(observations is None, "Base review only supports standalone frozen credits")
+        import base_packet
+        return base_packet.build(root, stage, spec, pin, children, inventory)
     exact(spec, "version caseId chainId marker windowSeconds observations registryPin materialBps",
           "packet fields")
     rows = spec["observations"]
