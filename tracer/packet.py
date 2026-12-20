@@ -10,6 +10,7 @@ import tempfile
 import zlib
 
 import dated
+import packet_tokens
 from fetch import Missing
 from handoff import exact, read_input, sha
 from incident_run import execute
@@ -122,7 +123,8 @@ def observation(spec, row, source, work, out, previous, observations=None):
             cause = "archived credit unavailable by cutoff"
     write(work/"review.json", review)
     pin = sha(read_input(work/"review.json"))
-    snapshot.run(work, pin, out/"check", previous, observations=observations)
+    paired = spec["version"] == "historical-packet/2"
+    snapshot.run(work, pin, out/"check", previous, observations=observations, paired=paired)
     obj = parse(read_input(out/"check"/"snapshot.json", LIMIT))
     a = obj["accounting"]
     decision = dict(notice=WARNING, decision=cause, status=obj["status"], marker=obj["marker"],
@@ -132,6 +134,15 @@ def observation(spec, row, source, work, out, previous, observations=None):
         decision.update(sourceEvidence=a["credits"], evidencePin=a["evidencePin"],
                         accountingScope=a["coverage"], ledgerCutoff=a["cutoff"],
                         providerIssues=parse(read_input(work/"incident.json", LIMIT))["issues"])
+    if paired:
+        decision.update(accountingStatus=obj["status"], status=obj["reviewStatus"], tokenReview=None)
+        if a:
+            evidence = a["tokenEvidence"]
+            decision["tokenReview"] = dict(status=evidence["status"], counts=evidence["counts"])
+            section = packet_tokens.details(evidence, obj["reviewStatus"])
+            for path in (out/"check"/"snapshot.md", out/"trace"/"incident.md"):
+                with path.open("a") as f:
+                    f.write(section)
     write(out/"decision.json", decision)
     return obj, decision
 
@@ -144,7 +155,9 @@ def build(root, pin, work, stage, *, observations=None):
           "packet fields")
     rows = spec["observations"]
     chain = spec["chainId"]
-    require(spec["version"] == "historical-packet/1" and type(chain) is int and chain in (1, 137)
+    paired = spec["version"] == "historical-packet/2"
+    require(not paired or chain == 137, "version 2 requires Polygon")
+    require((paired or spec["version"] == "historical-packet/1") and type(chain) is int and chain in (1, 137)
             and type(rows) is list and 1 <= len(rows) <= 2 and type(spec["materialBps"]) is int
             and 1 <= spec["materialBps"] <= 10000, "unsupported packet")
     if spec["marker"] is not None:
@@ -174,15 +187,18 @@ def build(root, pin, work, stage, *, observations=None):
         obj, decision = observation(spec, row, root/name, work/name, stage/name, previous, observations)
         previous = stage/name/"check"/"snapshot.json"
         objects.append(obj)
-        states.append(obj["status"])
-        lines += [f'## {name.title()} · {obj["status"]}',
+        states.append(decision["status"])
+        lines += [f'## {name.title()} · {decision["status"]}',
                   f'Information cutoff {obj["asOf"] or "unknown"} · {decision["decision"]}.']
         a = obj["accounting"]
         if not a:
             lines += [obj["reason"], "No trace or coverage estimate.", ""]
             continue
         view = None
-        if reg is not None:
+        if paired:
+            lines += ["Accounting reconciled. " + packet_tokens.summary(a["tokenEvidence"]),
+                      "See check/snapshot.json for event identities and pinned record numbers."]
+        if reg is not None and decision["status"] == "reconciled":
             labels, exclusions = dated.resolve(reg, obj)
             view = dated.endpoint_view(obj, labels, dated.payments(a))
             view.update(notice=WARNING, exclusions=exclusions, registryPin=spec["registryPin"])
@@ -203,20 +219,37 @@ def build(root, pin, work, stage, *, observations=None):
                   f'Dated service share {share}. Service use is unverified.',
                   f'See {name}/decision.json for sources and provider limitations, '
                   f'{name}/check/snapshot.json for balances and {name}/trace/incident.json for the trace.', ""]
-    if states == ["reconciled", "reconciled"]:
-        registry = reg or dict(version="service-archives/1", chainId=chain, entries=[])
+    status = "held" if all(x == "held" for x in states) else "partial" if "held" in states else "reconciled"
+    if paired:
+        # A contradiction is never cleared by an unrelated successful revision.
+        if any(o["accounting"] and o["accounting"]["tokenEvidence"]["status"] == "conflict"
+               for o in objects):
+            status = "held"
+        lines += [f'Packet review · {status}. Only matched observations can contribute service evidence.']
+    if len(objects) == 2 and all(o["accounting"] for o in objects):
+        empty = dict(version="service-archives/1", chainId=chain, entries=[])
+        registry = (reg or empty) if status == "reconciled" else empty
         diff = dated.compare(*objects, registry, spec["materialBps"])
         diff.update(packetPin=pin, registryPin=spec["registryPin"])
+        extra = ""
+        if paired:
+            change = packet_tokens.revision(*(o["accounting"]["tokenEvidence"] for o in objects))
+            change.update(status=status, observationStatus=dict(zip(names, states)))
+            diff.update(version="token-comparison/1", tokenReview=change)
+            extra = packet_tokens.comparison(change)
+            lines.append(f'{change["changed"]} existing events changed evidence state.')
         write(stage/"comparison.json", diff)
-        (stage/"comparison.md").write_text(dated.markdown(diff))
+        (stage/"comparison.md").write_text(dated.markdown(diff)+extra)
         lines.append(f'{diff["delta"]["newPayments"]} new payments. See comparison.md.')
     elif len(rows) == 2:
         lines.append("No comparable pair. A held observation cannot be a zero baseline.")
-    status = "held" if all(x == "held" for x in states) else "partial" if "held" in states else "reconciled"
     (stage/"REVIEW.md").write_text("\n".join(lines)+"\n")
-    write(stage/"manifest.json", dict(version="review-manifest/1", notice=WARNING, packetPin=pin,
-                                     status=status, observations=dict(zip(names, states)),
-                                     registryPin=spec["registryPin"], outputs=inventory(stage)))
+    manifest = dict(version="review-manifest/1", notice=WARNING, packetPin=pin,
+                    status=status, observations=dict(zip(names, states)),
+                    registryPin=spec["registryPin"], outputs=inventory(stage))
+    if paired:
+        manifest.update(version="review-manifest/2", accounting={n: o["status"] for n, o in zip(names, objects)})
+    write(stage/"manifest.json", manifest)
     return status
 
 

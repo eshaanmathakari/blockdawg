@@ -45,3 +45,7 @@ Run synthetic tests without an external provider.
 ```sh
 python3 -B -m unittest discover -s tracer -p test_intake_packet.py
 ```
+
+## Version 2 Polygon observations
+
+For an approved direct Polygon review set the version in intake.json to `intake-packet/2`, review and pin that new file, and run the same intake command above with a fresh output. It prepares a `historical-packet/2` automatically. Both observations use their own pinned history and the [version 2 token review rules](PACKET.md#version-2-direct-token-review). The source eligibility, approval, privacy, cutoff and no-network rules still apply. An early review with no eligible evidence or no allocation stays held even when a later review matches. Version 1 remains supported.

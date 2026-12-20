@@ -117,7 +117,8 @@ def build(root, pin, work, stage):
     exact(plan, "version reviewPin asOf extensionPin", "intake fields")
     times = plan["asOf"]
     extension = plan["extensionPin"]
-    require(plan["version"] == "intake-packet/1" and type(times) is list and 1 <= len(times) <= 2
+    paired = plan["version"] == "intake-packet/2"
+    require((paired or plan["version"] == "intake-packet/1") and type(times) is list and 1 <= len(times) <= 2
             and all(utc(t) for t in times) and (len(times) == 1 or times[0] < times[1])
             and (extension is None or len(times) == 2), "ordered review times required")
     fields = {"feed.gz", "links.json", "review.json", "intake.json", "history"}
@@ -163,7 +164,7 @@ def build(root, pin, work, stage):
                     for c in parse((folder/"scope.json").read_bytes())["credits"])
         seconds = int(utc(decisions[0][1]["ledgerTime"]).timestamp())-start
         require(1 <= seconds <= 365*86400, "unsupported observation window")
-    spec = dict(version="historical-packet/1", caseId="review-"+pin[:12], chainId=chain,
+    spec = dict(version="historical-packet/2" if paired else "historical-packet/1", caseId="review-"+pin[:12], chainId=chain,
                 marker=times[0], windowSeconds=seconds, registryPin=None, materialBps=10,
                 observations=rows)
     write(frozen/"packet.json", spec)

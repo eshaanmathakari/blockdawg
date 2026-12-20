@@ -38,14 +38,19 @@ def compare(rows, chain, used):
     rpc, dataset = CHAINS[chain]
     rpc_url = f"https://{rpc}.drpc.org"
     stream = f"https://portal.sqd.dev/datasets/{dataset}-mainnet/stream"
-    by_tx, by_height, slots, positions = {}, defaultdict(list), {}, {}
+    # Always key the observation by log within a transaction. The accounting
+    # caller still rejects multiple outgoing payments in one transaction.
+    payments, positions, slots = {}, {}, {}
+    by_tx, by_height = defaultdict(list), defaultdict(list)
     for p, _ in used:
         tx, b, seq = p["tx"], p["block"], p["sequence"]
-        require((b, seq) not in slots and tx not in by_tx, "reused payment identity")
-        positions[b, p["index"]] = tx
-        slots[b, seq] = tx
-        by_height[b].append(tx)
-        by_tx[tx] = p
+        key = tx, seq
+        require((b, seq) not in slots and key not in payments, "reused payment identity")
+        require(positions.setdefault((b, p["index"]), tx) == tx, "reused transaction position")
+        slots[b, seq] = key
+        by_height[b].append(key)
+        by_tx[tx].append(key)
+        payments[key] = p
     receipts, observations = defaultdict(list), []
     for i, rec in enumerate(rows, 1):
         if rec["status"] != 200:
@@ -64,10 +69,13 @@ def compare(rows, chain, used):
                 observations.append((i, q, block))
 
     evidence = {}
-    for tx, p in by_tx.items():
+    for key, p in payments.items():
+        tx = p["tx"]
         require(receipts[tx], "payment receipt absent")
         for _, receipt in receipts[tx]:
-            require(number(receipt["status"]) == 1, "unsuccessful receipt")
+            require(number(receipt["status"]) == 1 and receipt["transactionHash"] == tx
+                    and number(receipt["blockNumber"]) == p["block"]
+                    and number(receipt["transactionIndex"]) == p["index"], "receipt identity")
             log, = [x for x in receipt["logs"] if number(x["logIndex"]) == p["sequence"]]
             require(all(same_number(o.get("chainId", chain), chain) for o in (receipt, log))
                     and log.get("transactionHash", tx) == tx
@@ -78,7 +86,7 @@ def compare(rows, chain, used):
             require(log.get("removed") is False and
                     token(log) == (p["asset"], p["from"], p["to"], p["raw"]),
                     "invalid canonical token log")
-        evidence[tx] = dict(chainId=chain, tx=tx, block=p["block"], blockHash=receipts[tx][0][1]["blockHash"],
+        evidence[key] = dict(chainId=chain, tx=tx, block=p["block"], blockHash=receipts[tx][0][1]["blockHash"],
                             transactionIndex=p["index"], logIndex=p["sequence"], token=p["asset"],
                             sender=p["from"], receiver=p["to"], raw=str(p["raw"]),
                             receiptRecords=[i for i, _ in receipts[tx]], observations=[])
@@ -101,25 +109,26 @@ def compare(rows, chain, used):
             pos = number(log["logIndex"])
             tx = log.get("transactionHash")
             targets = {slots.get((b, pos))}
-            if tx in by_tx and pos == by_tx[tx]["sequence"]:
-                targets.add(tx)
+            if (tx, pos) in payments:
+                targets.add((tx, pos))
             for target in targets - {None}:
                 logs[target].append(log)
-        targets = set(matches) | set(logs) | set(by_height.get(b, []))
+        targets = {key for tx in matches for key in by_tx[tx]} | set(logs) | set(by_height.get(b, []))
         comparisons += len(targets)
         require(comparisons <= 100_000, "too many overlapping observations")
-        for tx in sorted(targets):
-            p, row = by_tx[tx], evidence[tx]
+        for key in sorted(targets):
+            tx = key[0]
+            p, row = payments[key], evidence[key]
             issues = ["occupied transaction index"] if tx in displaced else []
             if any("chainId" in obj and not same_number(obj["chainId"], chain)
-                   for obj in (q, header, *matches[tx], *logs[tx])):
+                   for obj in (q, header, *matches[tx], *logs[key])):
                 issues.append("chain")
             if type(b) is not int or b != p["block"] or header.get("hash") != row["blockHash"]:
                 issues.append("block")
             if (q.get("type") != "evm" or type(q["fromBlock"]) is not int or
                     type(q["toBlock"]) is not int or not q["fromBlock"] <= b <= q["toBlock"]):
                 issues.append("request scope")
-            tops, events = matches[tx], logs[tx]
+            tops, events = matches[tx], logs[key]
             if len(tops) > 1 or len(events) > 1:
                 issues.append("duplicate identity")
             for top in tops:

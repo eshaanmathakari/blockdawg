@@ -57,7 +57,7 @@ def header(tape, n):
     return number(b["timestamp"]), b["hash"]
 
 
-def checked(root, selection, plan, until, marker, before, observations=None):
+def checked(root, selection, plan, until, marker, before, observations=None, *, paired=False):
     """Recompute amounts on the pinned scope. Only export a projection of checked fields."""
     chain = plan["chainId"]
     exact(selection, "evidencePin reportSHA256 references", "selection fields")
@@ -90,7 +90,10 @@ def checked(root, selection, plan, until, marker, before, observations=None):
     require(type(end) is int and end > 0 and len(doc["credits"]) == len(refs), "credit count or cutoff")
     rows = data["history"]
     tape = Tape([r for r in rows if r["provider"] == "dRPC"], chain)
-    index = History(rows, min(c["block"] for c in doc["credits"]), end) if native else Tape(rows, chain)
+    require(not paired or chain == 137, "paired review needs direct Polygon history")
+    credit_blocks = {c["block"] for c in doc["credits"]} if paired else None
+    index = (History(rows, min(c["block"] for c in doc["credits"]), end) if native
+             else Tape(rows, chain, credit_blocks=credit_blocks))
     require(number(tape.rpc("eth_blockNumber")) > end+64, "missing historical depth")
     if before:
         boundary = before["lastBlock"]
@@ -133,8 +136,9 @@ def checked(root, selection, plan, until, marker, before, observations=None):
             all(c["block"] <= end and utc(c["blockTime"]) <= target for c in credits),
             "history does not bracket observation cutoff")
     # The next header brackets the cutoff. No later movements are selected.
-    result = (graph if native else reconcile)(report, data)
-    require(result["status"] == "reconciled", "partial or unsupported accounting")
+    result = graph(report, data) if native else reconcile(report, data, token_evidence=paired)
+    require(result.get("accountingStatus", result["status"]) == "reconciled",
+            "partial or unsupported accounting")
     payments = []
     if native:
         require(result["asset"] == "ETH", "asset mismatch")
@@ -160,12 +164,16 @@ def checked(root, selection, plan, until, marker, before, observations=None):
     require(sum(map(int, endings.values())) + int(totals["fees"]) == int(totals["principal"]),
             "ending balances")
     require(int(totals["labelled"]) == 0, "historical labels unsupported")
-    return dict(evidencePin=digest, reportSHA256=sha(raw), credits=credits, movements=payments,
-                cutoff=iso(target.timestamp()), lastBlock=end, lastBlockHash=block_hash, lastBlockTime=iso(last),
-                asset=result["asset"], totals=totals, counts=result["confidence"],
-                payments=result["payments"], allocations=result["allocations"],
-                coverage="Native graph" if native else "Direct token debits",
-                endings=endings, stops=result.get("endings"), labelledShare=None)
+    accounting = dict(
+        evidencePin=digest, reportSHA256=sha(raw), credits=credits, movements=payments,
+        cutoff=iso(target.timestamp()), lastBlock=end, lastBlockHash=block_hash, lastBlockTime=iso(last),
+        asset=result["asset"], totals=totals, counts=result["confidence"],
+        payments=result["payments"], allocations=result["allocations"],
+        coverage="Native graph" if native else "Direct token debits",
+        endings=endings, stops=result.get("endings"), labelledShare=None)
+    if paired:
+        accounting["tokenEvidence"] = result["tokenEvidence"]
+    return accounting
 
 
 def compare(old, new):
@@ -227,7 +235,7 @@ def render(obj):
     return "\n".join(lines)+"\n"
 
 
-def run(root, pin, out, previous=None, *, observations=None):
+def run(root, pin, out, previous=None, *, observations=None, paired=False):
     directory(root)
     directory(out.parent)
     require(not out.exists() and not out.is_symlink(), "choose a fresh output path")
@@ -246,6 +254,7 @@ def run(root, pin, out, previous=None, *, observations=None):
     require((marker is None and until is None) or (marker and until and until >= marker), "invalid as-of time")
     if separate:
         require(until and utc(p["observeUntil"]) <= until, "ledger boundary after information cutoff")
+    version = "historical-snapshot/2" if paired else "historical-snapshot/1"
     old = None
     if previous is not None:
         directory(previous.parent)
@@ -257,25 +266,27 @@ def run(root, pin, out, previous=None, *, observations=None):
         require(("observeUntil" in old) == separate and
                 (not separate or utc(old["observeUntil"]) < utc(p["observeUntil"])),
                 "incompatible ledger boundaries")
-        require(old["notice"] == WARNING and old["version"] == "historical-snapshot/1" and old["revision"] == 1
+        require(old["notice"] == WARNING and old["version"] == version and old["revision"] == 1
                 and all(old[k] == p[k] for k in ("caseId", "chainId", "marker", "windowSeconds"))
                 and (until is None or utc(old["asOf"]) < until), "incompatible previous revision")
     else:
         require(p["previous"] is None, "previous snapshot required")
     a = None
     if marker and p["selection"] is not None:
-        a = checked(root, p["selection"], p, until, marker, old and old["accounting"], observations)
+        a = checked(root, p["selection"], p, until, marker, old and old["accounting"], observations, paired=paired)
     reason = None if a else ("No reliable UTC public marker." if not marker else
                              "No eligible archived credit and checked history by this cutoff.")
     if observations is not None and not a:
         reason = "No complete reviewed intake by this information cutoff."
-    obj = dict(version="historical-snapshot/1", notice=WARNING, caseId=p["caseId"], chainId=p["chainId"],
+    obj = dict(version=version, notice=WARNING, caseId=p["caseId"], chainId=p["chainId"],
                marker=p["marker"], asOf=p["asOf"], windowSeconds=p["windowSeconds"], previous=p["previous"],
                revision=2 if old else 1, status="reconciled" if a else "held", reason=reason, accounting=a)
     if separate:
         obj["observeUntil"] = p["observeUntil"]
     if observations is not None:
         obj["basis"] = "Reviewed retrieval"
+    if paired:
+        obj["reviewStatus"] = "reconciled" if a and a["tokenEvidence"]["status"] == "matched" else "held"
     obj["change"] = compare(old, obj)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         stage = Path(tmp)/"out"

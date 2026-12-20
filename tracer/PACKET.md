@@ -49,3 +49,20 @@ manifest.json records input pins, statuses and SHA-256 for each generated file e
 ```sh
 python3 -B -m unittest discover -s tracer -p test_packet.py
 ```
+
+## Version 2 direct token review
+
+Use the same approved Polygon scope and historical files. Set the version in packet.json to `historical-packet/2` before approval, then independently review and pin the new bytes. The version is part of the pin. Use a fresh output directory outside any checkout.
+
+```sh
+python3 -B tracer/packet.py --root "$CASE" --pin "$PACKET_PIN" --out "$RESULT"
+```
+
+The command now performs the [two-interface check](CHECK.md#compare-direct-token-payments-with-a-second-source) automatically for each eligible observation. Version 1 still uses its original checks and output. Version 2 accepts Polygon direct token debits only. Supply the approved historical dRPC records and Polygon SQD stream observations in the same frozen history. No extra requests are made.
+
+* Read manifest.json for the overall status and individual observation decisions. The version 2 snapshot records accounting in status and the stronger decision in reviewStatus. The packet decisions, CLI and summary use the stronger decision. Decision files include accountingStatus and tokenReview.
+* See check/snapshot.json under each observation for accounting.tokenEvidence with the gross raw Transfer, state, mismatched fields and capture record numbers. Snapshot and trace Markdown show each event and the observed amount. Trace JSON, its digest and the allocated amounts and confidence retain their original meaning. Shared payments count once.
+* Missing secondary evidence, no payments or a contradiction holds that observation. A contradiction holds the whole packet. An otherwise mixed pair is partial. Held and partial packets exit 2. Invalid primary records, unsupported scopes or broken pins exit 1 without committing output. A successful review exits 0. A withheld source reveals no payment data.
+* When both ledgers reconcile, comparison.json and comparison.md separate new payments from evidence changes to old ones. The comparison uses chain, transaction and log index. Prior canonical identities and allocations must still agree. A missing observation cannot serve as a zero baseline. Service comparisons require both observations to have matched payment evidence.
+
+The event comparator distinguishes multiple logs in a transaction, including equal values. Production direct accounting still rejects multiple qualifying debit logs in the same transaction. A second unrelated log alone does not establish a second debit. Agreement on a Transfer cannot prove coin provenance.
