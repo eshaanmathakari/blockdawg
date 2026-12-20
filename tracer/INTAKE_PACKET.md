@@ -8,7 +8,7 @@ python3 -B tracer/intake_packet.py --root "$CASE" --pin "$INTAKE_PIN" --out "$RE
 
 Use a private case directory and a separate fresh output directory outside Git. Existing matching results are accepted only after a complete rebuild. No missing files are filled in and conflicting outputs are preserved. The output parent must already exist. Reject symlinks and keep all inputs stable during the run.
 
-For new joint reviews use **intake-packet/3** below. Earlier versions remain available for byte replay. Never add separate reports, revisions, assets or coverage percentages.
+For new joint reviews use **intake-packet/4** below. Earlier versions remain available for byte replay. Never add separate reports, revisions, assets or coverage percentages.
 
 ## Freeze the input
 
@@ -67,3 +67,16 @@ For token-to-native execution, [receipt status](https://eips.ethereum.org/EIPS/e
 ### Saved claims without reviewed source intake
 
 For a diagnostic only, place the complete [payment-inputs/1](CAPACITY.md) directory under claims/ and put only intake.json beside it. That file has exactly `version` set to `saved-capacity/1` and `capacityPin` set to the approved digest of claims/review.json. Pin intake.json and use the ordinary command. This mode always exits 2 on valid input. See saved/capacity.json for the payment check. A within-capacity observation cannot grant source approval, verify fees generally, establish terminal coverage or authorize aggregation. Invalid inputs exit 1 without committing a packet.
+
+## Version 4 evidence review
+
+For a newly approved intake plan, use `intake-packet/4` in place of `intake-packet/3` with the same fields, re-pin the plan and choose a fresh output. Use Python 3.12 and pycryptodome==3.23.0 for the public address check. Keep original pins for prior versions. All earlier outputs and the saved-claims diagnostic retain their strict behavior.
+
+Version 4 records an issueReview array for each eligible Ethereum observation. The original trace, issue strings and report digest remain unchanged. Read the decision alongside the original provider issues. Two cases have a precise interpretation in this profile.
+
+* The exact coverage notice emitted only when the tracer recorded no issues is informational. It does not certify complete coverage. Other messages, modified notices and a notice mixed with a failure remain unresolved.
+* A selected internal native credit can share a transaction with a zero-value outer creation. The transaction and receipt have a null destination. An account index may display the resulting address as both recipient and contractAddress. The comparison requires an explicit null RPC and stream destination, a successful creation root, the selected internal path, full transaction position, block, sender, zero outer value, status, matching timestamp, gas and price, and the same sender nonce from both indexes. Both displayed addresses must match the standard last 20 bytes of Keccak-256 of the [RLP](https://ethereum.org/en/developers/docs/data-structures-and-encoding/rlp/) sender and nonce list. See the [public Ethereum address definition](https://ethereum.org/en/developers/docs/accounts/#contract-accounts). This checks a historical field offline. It creates no new payment or destination. The outer transaction cost is a separate observation. Never add it to the later allocated fees.
+
+Inspect capacity.json for the record numbers, block hash, internal location and fee observation. Any missing required field, unavailable hash library, unexplained disagreement or conflicting duplicate keeps the review held or invalid. The versioned comparison applies only to regenerated approved intake. It cannot promote an imported report or override the ordinary receipt, history, payment capacity or independent accounting checks. Polygon keeps the direct token and corroboration requirements from version 3. A reconciled update cannot clear a held earlier observation.
+
+Run the isolated comparisons with `python3 -B -m unittest discover -s tracer -p test_packet_issues.py`.

@@ -1,4 +1,4 @@
-"""Pinned, offline payment review for intake-packet/3 and held archive diagnostics."""
+"""Pinned, offline payment review for guarded intake and held archive diagnostics."""
 import argparse
 
 import capacity
@@ -78,7 +78,7 @@ def compare(checks):
     return dict(newPayments=len(after)-len(before), revisions=revisions)
 
 
-def finish(stage, pin, checks, *, source, base=None):
+def finish(stage, pin, checks, *, source, base=None, review_issues=False):
     """Capacity is a veto only. It cannot approve a missing source or accounting result."""
     manifest = base or dict(notice=WARNING, status="held", observations={k: "held" for k in checks})
     lines = ["", capacity.CAUTION, "Compare windows separately. Never sum revisions or assets.",
@@ -93,6 +93,17 @@ def finish(stage, pin, checks, *, source, base=None):
             continue
         review, binding = item
         summary = summaries[name] = summarize(review)
+        if "issueReview" in binding:
+            summary["issueReview"] = binding["issueReview"]
+            for issue in binding["issueReview"]:
+                if issue["state"] == "creation-alias":
+                    lines += ["The account index displayed the derived creation address as the outer "
+                              "recipient. The outer value was zero. Only the internal credit is selected. "
+                              "Outer gas is shown separately in capacity.json."]
+                elif issue["state"] == "coverage-notice":
+                    lines += ["The trace carries the standard coverage notice. Incident completeness remains unknown."]
+                else:
+                    lines += ["Unresolved provider issue. The payment review remains held."]
         write(folder/"capacity.json", dict(review, binding=binding, summary=summary))
         lines += section(name, summary)
         if base:
@@ -116,7 +127,8 @@ def finish(stage, pin, checks, *, source, base=None):
         f.write("\n".join(lines)+"\n")
     outputs = packet.inventory(stage)
     outputs.pop("manifest.json", None)
-    manifest.update(version="review-manifest/3", intakePin=pin, sourceReview=source,
+    version = "review-manifest/4" if review_issues else "review-manifest/3"
+    manifest.update(version=version, intakePin=pin, sourceReview=source,
                     capacity=summaries, capacityComparison=difference, combinedAmount=None, outputs=outputs)
     write(stage/"manifest.json", manifest)
     return manifest["status"]
@@ -169,8 +181,17 @@ def preflight(root, work, frozen, rows, plan, refs, chain):
         seed_tape = None
         if chain == 1 and any(c["kind"] == "trace" for c in doc["credits"]):
             seed_tape = Tape(target/"history", live=False, chain=1), doc["credits"]
-        result = capacity.review([report], data["history"], proof, packet_chain=chain, seed_tape=seed_tape)
         binding = dict(reportSHA256=digest, evidencePin=key, exchange=approved, cutoff=doc["cutoff"])
+        capacity_input = report
+        if plan["version"] == "intake-packet/4" and chain == 1:
+            from packet_issues import classify
+            decisions = classify(report, data["history"])
+            binding["issueReview"] = decisions
+            unresolved = [issue for issue, check in zip(report["issues"], decisions, strict=True)
+                          if check["state"] not in ("coverage-notice", "creation-alias")]
+            capacity_input = dict(report, issues=unresolved)
+        result = capacity.review([capacity_input], data["history"], proof, packet_chain=chain,
+                                 seed_tape=seed_tape)
         checks[name] = result, binding
         if result["status"] == "held" or (chain == 1 and (
                 any(c["asset"] != "ETH" for c in doc["credits"])

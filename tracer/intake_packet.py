@@ -117,7 +117,8 @@ def build(root, pin, work, stage):
     import capacity_packet
     if plan["version"] == "saved-capacity/1":
         return capacity_packet.archive(root, pin, plan, stage)
-    guarded = plan["version"] == "intake-packet/3"
+    review_issues = plan["version"] == "intake-packet/4"
+    guarded = review_issues or plan["version"] == "intake-packet/3"
     exact(plan, "version reviewPin asOf extensionPin"+(" exchange" if guarded else ""), "intake fields")
     times = plan["asOf"]
     extension = plan["extensionPin"]
@@ -168,7 +169,8 @@ def build(root, pin, work, stage):
         capacity_checks, unsupported = capacity_packet.preflight(root, work, frozen, rows, plan, refs, chain)
         if unsupported:
             return capacity_packet.finish(stage, pin, capacity_checks,
-                source="Reviewed intake. Capacity or asset scope prevents full reconciliation.")
+                source="Reviewed intake. Capacity or asset scope prevents full reconciliation.",
+                review_issues=review_issues)
     seconds = 365*86400
     # After a hold, derive the shared cap using the checked ledger alone.
     if decisions and len(decisions) != len(rows):
@@ -210,7 +212,8 @@ def build(root, pin, work, stage):
     outputs.pop("manifest.json")
     manifest.update(intakePin=pin, outputs=outputs, basis="Reviewed retrieval")
     if guarded:
-        return capacity_packet.finish(stage, pin, capacity_checks, source="Reviewed intake", base=manifest)
+        return capacity_packet.finish(stage, pin, capacity_checks, source="Reviewed intake", base=manifest,
+                                      review_issues=review_issues)
     write(stage/"manifest.json", manifest)
     return status
 

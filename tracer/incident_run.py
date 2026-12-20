@@ -15,6 +15,9 @@ from networks import render
 from reporting import make,write,WARNING,METHOD,txlink,pct
 
 
+COVERAGE_NOTICE = 'Provider coverage can be incomplete. No assertion of incident-wide recovery.'
+
+
 def debit_window(t,seeds,end):
     """Offline direct token diagnostic. Require a contiguous, sender-filtered log tape."""
     pairs={(s['asset'],s['to']) for s in seeds}
@@ -176,6 +179,6 @@ def execute(a, *, use_labels=True):
         report.update(callAccounting=dict(note='Historical incident manifest.'))
         report=render(report,a.chain)
     if not report['issues']:
-        report['issues'].append('Provider coverage can be incomplete. No assertion of incident-wide recovery.')
+        report['issues'].append(COVERAGE_NOTICE)
     emit(a.out,report)
     print(len(seeds),'credits',report['byAsset'])

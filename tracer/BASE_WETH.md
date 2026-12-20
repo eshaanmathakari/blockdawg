@@ -2,7 +2,7 @@
 
 For an offline, operator-reviewed set of Base WETH9 receipts during the Ecotone period, use the existing packet command outside any checkout. This mode only validates saved records. It never fetches data, follows ETH after withdrawal or establishes why WETH was received.
 
-Install pycryptodome==3.23.0 in the review environment for the standard Ethereum Keccak public mapping index. This dependency is local to Base state verification. Use Python 3.11 or later.
+Install pycryptodome==3.23.0 in the review environment for the standard Ethereum Keccak public mapping index. The version 4 Ethereum creation-address comparison also uses this library. Use Python 3.11 or later.
 
     python3 -B tracer/packet.py --root /private/input --pin "$APPROVED_SHA256" --out /private/result
 
