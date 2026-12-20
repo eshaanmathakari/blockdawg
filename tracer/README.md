@@ -2,6 +2,8 @@
 
 Run the read-only Python CLI from the repository root with Python 3.12. No backend, wallet or API key is needed. Use only confirmed historical public records within provider terms and rate limits. Keep all local evidence outside the checkout.
 
+Never add separate reports for the same incident. Check shared payments with the [offline capacity review](CAPACITY.md).
+
 For a single offline command that rebuilds and checks a frozen case, see [Private historical review](PACKET.md).
 For reviewed feed and source projections with receipt-backed credits, see [Intake to packet](INTAKE_PACKET.md).
 

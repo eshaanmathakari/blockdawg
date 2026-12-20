@@ -63,6 +63,19 @@ def combine(seeds,allocations,labels,chain):
     totals=defaultdict(Counter)
     lots=[];movements=[];balances=[]
     used=Counter();capacity={}
+    def consume(row, amount):
+        # Amount and counterparties describe a location, never additional capacity.
+        loc=row.get('sources',{}).get('dRPC',row['location'])
+        if row['kind']=='outer':
+            require(loc==row['location']=='outer','conflicting outer location')
+        if row['kind']=='log' and row['location']!='log:unindexed':
+            require(loc==row['location'],'conflicting log location')
+        slot=chain,row['tx'],loc
+        signature=(row['block'],row['index'],row['kind'],row['from'],row['to'],row['asset'],row['raw'])
+        require(capacity.setdefault(slot,signature)==signature,'conflicting payment identity')
+        used[slot]+=amount
+        require(0<=amount and used[slot]<=row['raw'],'reused payment capacity')
+
     for j,(s,a) in enumerate(zip(seeds,allocations,strict=True),1):
         require(a['fees']+sum(x['basis'] for x in a['left'])==s['raw'],'origin is not balanced')
         unit=s['asset']
@@ -73,9 +86,13 @@ def combine(seeds,allocations,labels,chain):
         lots.append(dict(origin=j,credit=s,feeBasis=a['fees']))
         balances.extend(dict(x,origin=j,basisAsset=unit) for x in a['left'])
         for x in a['flows']:
-            k=x['tx'],x['location'],x['from'],x['to'],x['asset']
-            used[k]+=x['amount']
-            require(0<x['amount'] and used[k]<=capacity.setdefault(k,x['raw'])==x['raw'],'reused debit capacity')
+            require(x['amount']>0,'empty payment')
+            consume(x,x['amount'])
+            if 'swapOutput' in x:
+                y=x['outputEvidence']
+                require((x['tx'],x['block'],x['index'],x['from'],x['swapOutput'])==
+                        (y['tx'],y['block'],y['index'],y['to'],y['asset']),'detached return')
+                consume(y,x['swapRaw'])
             movements.append(dict(x,origin=j,basisAsset=unit))
     for k,v in totals.items():
         require(v['principal']==v['fees']+v['endpointBasis'],'asset conservation')

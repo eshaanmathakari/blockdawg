@@ -33,11 +33,14 @@ def cached_scope(t,root,start,end):
                 if start<=b['header']['number']<=end:yield b
 
 def main():
+    if sys.argv[1:2] == ["--capacity"]:
+        from capacity import main as capacity_review
+        raise SystemExit(capacity_review(sys.argv[2:]))
     if "--capabilities" in sys.argv[1:]:
         from capabilities import main as show_capabilities
         raise SystemExit(show_capabilities(sys.argv[1:]))
     p=argparse.ArgumentParser(description=__doc__,
-        epilog="Offline coverage: --capabilities [--chain ID] [--json]. "
+        epilog="Offline capacity review: --capacity --help. Offline coverage: --capabilities [--chain ID] [--json]. "
                "Add --replay DIR with a chain ID for local method counts.")
     seed=p.add_mutually_exclusive_group(required=True)
     seed.add_argument('--tx',type=str.lower)
@@ -61,6 +64,9 @@ def main():
     a=p.parse_args()
     if a.budget<1 or a.budget>5000 and not a.reason or a.hops<1 or not 0<=a.floor<=1:p.error('invalid budget, hops or floor')
     if a.out.exists():p.error('choose a new output directory')
+    if a.incident or len(a.asset or []) > 1:
+        from capacity import CAUTION
+        print(CAUTION + " See --capacity --help for offline incident checks.", file=sys.stderr)
     if a.incident:
         from incident_run import execute
         return execute(a)
