@@ -1,0 +1,46 @@
+# Historical transfer tracer
+
+Run the read-only Python CLI from the repository root with Python 3.12. No backend, wallet or API key is needed. Use only confirmed historical public records within provider terms and rate limits. Keep all local evidence outside the checkout.
+
+## Prepare Ethereum labels
+
+Create a working directory outside the repository and download the pinned public [eth-labels source](https://github.com/dawsbot/eth-labels/tree/d9b21aefeded56f7fce7208d6fa173d128526c1b). The importer checks the CSV digest and produces an ignored local category map. Its source rows are licensed under LABELS-LICENSE. Retain this local map for consistent replay.
+
+    work=$(mktemp -d)
+    curl --fail --location https://raw.githubusercontent.com/dawsbot/eth-labels/d9b21aefeded56f7fce7208d6fa173d128526c1b/data/csv/accounts.csv -o "$work/accounts.csv"
+    python3 tracer/build_labels.py "$work/accounts.csv"
+
+## Trace and replay
+
+Set TX to the transaction hash and ADDRESS to the receiving address for one selected credit. Supply --asset with a token contract for a standard transfer. The default asset is native. Pick separate working folders per seed and network. Live mode caches attempts including errors. Replay uses the saved responses only.
+
+    python3 tracer/cli.py --tx "$TX" --recipient "$ADDRESS" --days 1 --live "$work/reads" --out "$work/trace"
+    python3 tracer/cli.py --tx "$TX" --recipient "$ADDRESS" --days 1 --replay "$work/reads" --out "$work/replay"
+    cmp "$work/trace/report.json" "$work/replay/report.json"
+
+Alternatively use --address "$ADDRESS" --block "$BLOCK" for a unique incoming credit. Use --through for an inclusive historical block cutoff. The tracer follows outgoing value after receipt, allocating traced units first. Fees are separate. Same-transaction asset changes require a supported pair. This convention does not prove ownership or unique coin provenance. Unresolved contracts, unlabelled services, incomplete history and expansion limits can end a path. Two sources agreeing support a Confirmed transfer. One source or a paired conversion is Probable. Always read the coverage notes.
+
+Ethereum is the default. The other network IDs are 56, 42161, 8453 and 137. Historical data support varies. Service labels are Ethereum-only. Run python3 tracer/cli.py --help for options. The smoke.py entry point is a one-hop historical network check. intake.py screens one public historical incident list and does not choose a seed automatically.
+
+## Viewer and tests
+
+    python3 -B -m unittest discover -s tracer -v
+    python3 -B -m unittest discover -s ethereum -v
+    cd frontend
+    npm ci
+    npm run build
+    npm run start -- -H 127.0.0.1 -p 3489
+
+Open http://127.0.0.1:3489/evidence and select the local report.json. Filter by hop, confidence, address or transaction and expand the selected edge to inspect linked evidence. The file stays in the browser. The viewer also handles earlier evidence reports.
+
+The public suites use synthetic inputs. Historical captures, generated reports and regressions requiring case-specific records are excluded. A fresh checkout can run all included tests without a provider call.
+
+## Multiple credits
+
+Use repeated --asset arguments with one recipient and block, or a single transaction with --recipient. Include the native ticker explicitly when tracing it alongside tokens. Each distinct asset must have a unique successful seed credit. Token names are never inferred. Supply the actual token contract addresses.
+
+    python3 tracer/cli.py --address "$ADDRESS" --block "$BLOCK" --asset "$TOKEN_A" --asset "$TOKEN_B" --days 1 --live "$work/joint-reads" --out "$work/joint"
+    python3 tracer/cli.py --address "$ADDRESS" --block "$BLOCK" --asset "$TOKEN_A" --asset "$TOKEN_B" --days 1 --replay "$work/joint-reads" --out "$work/joint-replay"
+    diff -r "$work/joint" "$work/joint-replay"
+
+Open portfolio.json in /evidence to switch assets. Each asset also has report.json and report.md. The original raw units are different denominators. Shared costs appear once at the portfolio level and are repeated for context in each report. A later debit consumes one FIFO queue per account and asset even when multiple origins converge after conversions. Do not add unlike amounts, percentages or per-report counts. Expansion uses a separate cumulative floor for each origin. A shared address is scanned when one origin qualifies. Reusing a traced balance to seed another origin is rejected.

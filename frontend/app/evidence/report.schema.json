@@ -1,0 +1,966 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "move": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tx",
+        "block",
+        "position",
+        "blockHash",
+        "sources",
+        "link",
+        "id",
+        "location",
+        "asset",
+        "source",
+        "target",
+        "raw",
+        "relation"
+      ],
+      "properties": {
+        "tx": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{64}$"
+        },
+        "block": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "blockHash": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{64}$"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "link": {
+          "type": "string",
+          "pattern": "^https://etherscan\\.io/tx/0x[0-9a-f]{64}$"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^1:0x[0-9a-f]{64}:(outer|log:[0-9]+|trace:[0-9]+(\\.[0-9]+)*)$"
+        },
+        "location": {
+          "type": "string"
+        },
+        "asset": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]{40}$"
+            },
+            {
+              "const": "ETH"
+            }
+          ]
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{40}$"
+        },
+        "target": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{40}$"
+        },
+        "raw": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "relation": {
+          "enum": [
+            "send",
+            "seed credit",
+            "other credit",
+            "context",
+            "self"
+          ]
+        }
+      }
+    },
+    "fee": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tx",
+        "block",
+        "position",
+        "blockHash",
+        "sources",
+        "link",
+        "payer",
+        "wei",
+        "outerWei"
+      ],
+      "properties": {
+        "tx": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{64}$"
+        },
+        "block": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "blockHash": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{64}$"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "link": {
+          "type": "string",
+          "pattern": "^https://etherscan\\.io/tx/0x[0-9a-f]{64}$"
+        },
+        "payer": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{40}$"
+        },
+        "wei": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "outerWei": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "revision",
+    "visibility",
+    "chain",
+    "case",
+    "captureSha256",
+    "scope",
+    "mode",
+    "cutoff",
+    "status",
+    "issues",
+    "boundaries",
+    "pagination",
+    "sources",
+    "finalized",
+    "ledger",
+    "fees",
+    "totals",
+    "balances",
+    "excluded",
+    "rejected",
+    "corrections",
+    "supersedes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "blockdawg.ethereum.v1"
+    },
+    "revision": {
+      "const": 1
+    },
+    "visibility": {
+      "const": "private"
+    },
+    "chain": {
+      "const": 1
+    },
+    "case": {
+      "type": "string"
+    },
+    "captureSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "scope": {
+      "type": "object",
+      "required": [
+        "focus",
+        "tx",
+        "lead",
+        "tokens",
+        "case"
+      ],
+      "properties": {
+        "focus": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{40}$"
+        },
+        "tx": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{64}$"
+        },
+        "lead": {
+          "type": "string"
+        },
+        "tokens": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{40}$"
+          }
+        },
+        "case": {
+          "type": "string"
+        },
+        "tokenTx": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{64}$"
+        }
+      }
+    },
+    "mode": {
+      "enum": [
+        "public-rpc",
+        "saved-bybit",
+        "history",
+        "blocks"
+      ]
+    },
+    "cutoff": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "block",
+            "position"
+          ],
+          "properties": {
+            "block": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "position": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "status": {
+      "enum": [
+        "held",
+        "corroborated subset"
+      ]
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "boundaries": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "pagination": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "finalized": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object"
+        }
+      ]
+    },
+    "ledger": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/move"
+      }
+    },
+    "fees": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/fee"
+      }
+    },
+    "totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seedWei",
+        "otherCreditsWei",
+        "sendsWei",
+        "feeWei"
+      ],
+      "properties": {
+        "seedWei": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "otherCreditsWei": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "sendsWei": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "feeWei": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      }
+    },
+    "balances": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^-?[0-9]+$"
+      }
+    },
+    "excluded": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/move"
+      }
+    },
+    "rejected": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tx",
+          "reason",
+          "link"
+        ],
+        "properties": {
+          "tx": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{64}$"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "link": {
+            "type": "string",
+            "pattern": "^https://etherscan\\.io/tx/0x[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "corrections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revision",
+          "reason",
+          "affectedIds",
+          "before",
+          "after",
+          "evidence"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string"
+          },
+          "affectedIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "before": {
+            "type": "string"
+          },
+          "after": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "supersedes": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "history": {
+      "type": "object",
+      "required": [
+        "start",
+        "afterPosition",
+        "end",
+        "hops",
+        "token",
+        "anchorCaptureSha256",
+        "lastIndexBlock",
+        "lastCompleteBlock",
+        "indexThrough",
+        "candidates",
+        "verifiedTransactions",
+        "priorOrAtSeed",
+        "failedTransactions",
+        "tokenSentRaw",
+        "tokenCreditsRaw",
+        "calls",
+        "maxCalls",
+        "maxPages",
+        "pageSize",
+        "maxTransactions",
+        "uncheckedCreditTransactions",
+        "uncheckedSendTransactions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "afterPosition": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hops": {
+          "const": 1
+        },
+        "token": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]{40}$"
+            }
+          ]
+        },
+        "anchorCaptureSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "lastIndexBlock": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 0
+            }
+          ]
+        },
+        "lastCompleteBlock": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 0
+            }
+          ]
+        },
+        "indexThrough": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        "candidates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "verifiedTransactions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "priorOrAtSeed": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{64}$"
+          }
+        },
+        "failedTransactions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{64}$"
+          }
+        },
+        "tokenSentRaw": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "tokenCreditsRaw": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxCalls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxPages": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pageSize": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxTransactions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uncheckedCreditTransactions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uncheckedSendTransactions": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "token": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{40}$"
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "block": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "blockHash": {
+                "type": "string",
+                "pattern": "^0x[0-9a-f]{64}$"
+              },
+              "transactions": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "receipts": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "logs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "tokenTransfers": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "candidates": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "block",
+              "blockHash",
+              "transactions",
+              "receipts",
+              "logs",
+              "tokenTransfers",
+              "candidates"
+            ]
+          }
+        },
+        "lastEnumeratedBlock": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "boundaryVerified": {
+          "type": "boolean"
+        },
+        "lastCompleteBlock": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "firstUnverified": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxCalls": {
+          "const": 36
+        },
+        "internalEvidence": {
+          "const": false
+        },
+        "anchorCaptureSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "seedHeight": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "openingWei": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "closingWei": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "failed": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{64}$"
+          }
+        },
+        "excludedNative": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{64}$"
+          }
+        },
+        "attribution": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "seedWei": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "grossWei": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "verifiedSendBounds": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "lowerWei": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)$"
+                },
+                "upperWei": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)$"
+                }
+              },
+              "required": [
+                "lowerWei",
+                "upperWei"
+              ]
+            },
+            "transfers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "lowerWei": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
+                  "upperWei": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  }
+                },
+                "required": [
+                  "id",
+                  "lowerWei",
+                  "upperWei"
+                ]
+              }
+            },
+            "openingSeedBounds": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "lowerWei": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)$"
+                },
+                "upperWei": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)$"
+                }
+              },
+              "required": [
+                "lowerWei",
+                "upperWei"
+              ]
+            },
+            "arithmeticEndWei": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reconciled": {
+              "type": "boolean"
+            },
+            "completeExecution": {
+              "const": false
+            },
+            "unexplainedWei": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "scopedWindowIncomplete": {
+              "type": "boolean"
+            },
+            "seedContinuityVerified": {
+              "const": false
+            }
+          },
+          "required": [
+            "seedWei",
+            "grossWei",
+            "verifiedSendBounds",
+            "transfers",
+            "openingSeedBounds",
+            "arithmeticEndWei",
+            "reconciled",
+            "completeExecution",
+            "unexplainedWei",
+            "scopedWindowIncomplete",
+            "seedContinuityVerified"
+          ]
+        },
+        "orderedETH": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "asset": {
+                "const": "ETH"
+              },
+              "kind": {
+                "enum": [
+                  "fee",
+                  "credit",
+                  "send"
+                ]
+              },
+              "raw": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "id": {
+                "type": "string"
+              },
+              "order": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "minItems": 3,
+                "maxItems": 3
+              }
+            },
+            "required": [
+              "asset",
+              "kind",
+              "raw",
+              "id",
+              "order"
+            ]
+          }
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "token",
+        "blocks",
+        "lastCompleteBlock",
+        "firstUnverified",
+        "calls",
+        "maxCalls",
+        "internalEvidence",
+        "anchorCaptureSha256",
+        "seedHeight",
+        "openingWei",
+        "closingWei",
+        "failed",
+        "excludedNative",
+        "attribution",
+        "orderedETH"
+      ]
+    }
+  },
+  "if": {
+    "properties": {
+      "mode": {
+        "const": "history"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "history"
+    ]
+  },
+  "else": {
+    "not": {
+      "required": [
+        "history"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "blocks"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "audit"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "audit"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -2,11 +2,12 @@
 
 import dynamic from 'next/dynamic';
 import { useEffect, useState } from 'react';
+import type { GraphData } from 'react-force-graph-2d';
 
 const ForceGraph2D = dynamic(() => import('react-force-graph-2d'), { ssr: false });
 
 const GraphViz = ({ data }: { data: any }) => {
-    const [graphData, setGraphData] = useState({ nodes: [], links: [] });
+    const [graphData, setGraphData] = useState<GraphData>({ nodes: [], links: [] });
 
     useEffect(() => {
         if (data) {
@@ -56,14 +57,16 @@ const GraphViz = ({ data }: { data: any }) => {
                         if (typeof source !== 'number' || typeof target !== 'number') {
                             return null;
                         }
-                        if (source < 0 || source >= processedNodes.length || 
+                        if (!Number.isInteger(source) || !Number.isInteger(target) ||
+                            source < 0 || source >= processedNodes.length ||
                             target < 0 || target >= processedNodes.length) {
                             return null;
                         }
                         
                         return {
-                            source: source,
-                            target: target,
+                            // ForceGraph resolves links by node ID, not by array position.
+                            source: processedNodes[source].id,
+                            target: processedNodes[target].id,
                             value: link.value || 1,
                             hash: link.hash || "",
                             timestamp: link.timestamp || "",
@@ -85,8 +88,8 @@ const GraphViz = ({ data }: { data: any }) => {
                         { id: 'Mixer', group: 3, label: 'Mixer' }
                     ],
                     links: [
-                        { source: 0, target: 1, value: 5 },
-                        { source: 1, target: 2, value: 4 }
+                        { source: 'Victim', target: 'Attacker', value: 5 },
+                        { source: 'Attacker', target: 'Mixer', value: 4 }
                     ]
                 });
             } else {

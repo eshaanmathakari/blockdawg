@@ -219,6 +219,7 @@ export default function Home() {
               BlockDawg
             </h1>
             <p className="text-slate-400 mt-1">AI-Powered Blockchain Forensics</p>
+            <a href="/evidence" className="inline-block mt-2 text-teal-300 underline">Open private evidence report</a>
           </div>
           <div className="flex gap-4">
             <div className="flex items-center gap-2 px-4 py-2 bg-green-900/30 text-green-400 rounded-full text-sm border border-green-900">
