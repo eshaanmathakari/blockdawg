@@ -5,6 +5,8 @@ Run the read-only Python CLI from the repository root with Python 3.12. No backe
 For a single offline command that rebuilds and checks a frozen case, see [Private historical review](PACKET.md).
 For reviewed feed and source projections with receipt-backed credits, see [Intake to packet](INTAKE_PACKET.md).
 
+For a pinned cross-chain score and separate accounting results, see [Historical backtest](BACKTEST.md).
+
 ## Check historical coverage
 
     python3 -B tracer/cli.py --capabilities
