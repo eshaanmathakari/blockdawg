@@ -15,6 +15,7 @@ from networks import NETWORKS
 from reconcile import parse, require
 from reporting import WARNING, write
 from snapshot import run as snapshot, utc
+from service_registry import resolve
 
 
 def source_time(record):
@@ -103,11 +104,18 @@ def compare(first, last, registry, bps):
             and b["lastBlock"] > a["lastBlock"], "same scope and strictly later block required")
     require(len({c["recipient"] for c in a["credits"]}) == 1, "single seed recipient required")
     first_time = min(utc(c["blockTime"]) for c in a["credits"])
-    labels = eligible(registry, first["chainId"], first_time)
+    intervals = registry.get("version") == "service-intervals/1"
+    if intervals:
+        labels, rejected = resolve(registry, first)
+        later, removed = resolve(registry, last)
+    else:
+        labels = later = eligible(registry, first["chainId"], first_time)
     before, after = payments(a), payments(b)
     require(all(after.get(k) == v for k, v in before.items()), "prior payment changed")
     early = endpoint_view(first, labels, before)
-    update = endpoint_view(last, labels, after)
+    update = endpoint_view(last, later, after)
+    if intervals:
+        early["exclusions"], update["exclusions"] = rejected, removed
     principal = int(a["totals"]["principal"])
     added = []
     for (tx, loc), p in after.items():
@@ -122,7 +130,15 @@ def compare(first, last, registry, bps):
                 feeIncrease=str(int(update["fees"])-int(early["fees"])),
                 seedBalanceDecrease=str(int(early["seedBalance"])-int(update["seedBalance"])),
                 supportedChange=str(int(update["supported"])-int(early["supported"])) if labels else None)
-    return dict(version="dated-endpoints/1", notice=WARNING, caseId=first["caseId"],
+    if intervals:
+        # Revalue the baseline using the update registry. Only then measure flows.
+        baseline = endpoint_view(first, later, before)
+        shift = int(baseline["supported"]) - int(early["supported"])
+        gain = int(update["supported"]) - int(baseline["supported"])
+        diff.update(registryRevaluation=str(shift), movementAtUpdateLabels=str(gain),
+                    supportedChange=str(shift+gain) if labels and later else None)
+    return dict(version="dated-endpoints/2" if intervals else "dated-endpoints/1",
+                notice=WARNING, caseId=first["caseId"],
                 chainId=first["chainId"], asset=a["asset"], principal=str(principal),
                 materialBps=bps, early=early, update=update, delta=diff, newPayments=added)
 
@@ -138,6 +154,10 @@ def markdown(r):
              f'{r["materialBps"]} basis points of principal. Do not add sequential payments as principal.',
              f'Seed balance decrease {d["seedBalanceDecrease"]} raw, fee increase {d["feeIncrease"]} raw.',
              ""]
+    if "registryRevaluation" in d:
+        lines += [f'Dated evidence changes prior supported balances by {d["registryRevaluation"]} raw.',
+                  f'New movement under update labels accounts for {d["movementAtUpdateLabels"]} raw.',
+                  'Unsupported balances are excluded. An unknown share cannot establish zero activity.', ""]
     for name in ("early", "update"):
         o = r[name]
         share = o["supportedShare"] or "unknown"
@@ -145,9 +165,15 @@ def markdown(r):
                   f'Information through {o["knowledgeCutoff"]}. Ledger through {o["observedThrough"]}.',
                   f'{o["confirmed"]} Confirmed and {o["probable"]} Probable payments. Supported share {share}.',
                   f'Unclassified {o["unknown"]} raw. Fees {o["fees"]} raw.', ""]
+        for addr, reasons in o.get("exclusions", {}).items():
+            lines.append(f'- {addr} · unclassified · '+", ".join(reasons))
         for m in o["services"]:
             lines.append(f'- {m["address"]} · {m["category"]} · {m["raw"]} raw · '
                          f'[address]({m["addressSource"]["archive"]}) · [category]({m["categorySource"]["archive"]})')
+            if "validFrom" in m:
+                lines.append(f'  - Review interval from {m["validFrom"]} until {m["validUntil"]} exclusive. '
+                             f'Address observed {m["addressSource"]["observedAt"]}, '
+                             f'category observed {m["categorySource"]["observedAt"]}.')
             for e in m["paymentEvidence"]:
                 lines.append(f'  - [{e["tx"]}](https://{host}/tx/{e["tx"]}) {e["location"]} '
                              f'· {e["raw"]} raw · {e["confidence"]}')

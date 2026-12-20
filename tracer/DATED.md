@@ -34,3 +34,7 @@ python3 -B -m unittest discover -s tracer -p test_dated.py
 The command rebuilds both snapshots, including their accounting checks. A hold, unchanged final block, changed prior payment, crossed service or service seed stops comparison without writing a partial result. Use a fresh output directory. On success inspect comparison.json and comparison.md plus the early and update snapshots. The registry annotates existing stops only. No historical labels are fed into discovery.
 
 Each new payment is grouped by transaction and location. The threshold compares the allocated amount in that payment with the original selected principal. Sequential movements may reuse funds, so their sum cannot measure net coverage. Seed balance changes include fees. The supported share divides eligible ending balances by original principal, with fees shown separately. Unknown represents unclassified balances. The share is null without eligible registry records. Zero with an eligible registry means zero matches within that registry. The reports establish neither use of a service nor ultimate disposition.
+
+## Time-limited registry
+
+To compare both observations under a multi-network registry with validity intervals, conflicts and withdrawals, use [service-intervals/1](SERVICE_REGISTRY.md) as registry.json. Keep the same pair format. The original service-archives/1 inputs retain their original results.
