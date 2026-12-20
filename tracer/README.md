@@ -8,6 +8,8 @@ For bounded public ledger reads followed by a private historical report and offl
 
 To advance a verified historical cutoff without recollecting its covered interval, see [Extend a private review](UPDATE.md).
 
+To compare earlier and later observations in the local browser, see [Compare a revision](VIEW.md).
+
 For a single offline command that rebuilds and checks a frozen case, see [Private historical review](PACKET.md).
 For reviewed feed and source projections with receipt-backed credits, see [Intake to packet](INTAKE_PACKET.md).
 

@@ -1,5 +1,7 @@
 "use client";
 
+import RevisionView from "./RevisionView";
+import {maxRevision} from "./revision";
 import IncidentView from "./IncidentView";
 import {incident, parseLocal, type IncidentReport} from "./incident";
 import FirstPass, {validTrace, type Trace} from "./FirstPass";
@@ -67,6 +69,7 @@ function Rows({ rows }: { rows: Movement[] }) {
 }
 
 export default function Evidence() {
+  const [pair,setPair]=useState<ArrayBuffer|null>(null);
   const [joint,setJoint]=useState<IncidentReport|null>(null);
   const [assets,setAssets] = useState<Trace[]>([]);
   const [trace,setTrace] = useState<Trace|null>(null);
@@ -75,6 +78,7 @@ export default function Evidence() {
   const [loading, setLoading] = useState(false);
 
   async function open(file: File) {
+    setPair(null);
     setJoint(null);
     setData(null);
     setTrace(null);
@@ -83,7 +87,13 @@ export default function Evidence() {
     setLoading(true);
     try {
       if (file.size > 40_000_000) throw Error();
-      const input = parseLocal(await file.text()) as Record<string, unknown>;
+      const bytes=await file.arrayBuffer();
+      const input = parseLocal(new TextDecoder("utf-8",{fatal:true}).decode(bytes)) as Record<string, unknown>;
+      if(input?.version==="revision-view/1"){
+        if(bytes.byteLength>maxRevision)throw Error();
+        setPair(bytes);
+        return;
+      }
       if(input?.version==="incident-credits/1"){
         setJoint(incident(input));
         return;
@@ -133,17 +143,18 @@ export default function Evidence() {
       </header>
       <section className="py-8 flex flex-wrap items-center justify-between gap-5">
         <div>
-          <p className="text-xs font-medium tracking-widest text-teal-300 uppercase">{joint ? "Multi-credit report" : trace ? "Historical trace · First pass" : "Private evidence · EVM"}</p>
-          <h1 className="text-3xl font-semibold mt-2">{joint ? "Incident · "+joint.credits.length+" credits" : trace ? "Fund flow · "+trace.summary.hops+" hops" : data?.case ?? "Review a fund-flow report"}</h1>
-          <p className="mt-2 text-sm text-slate-400">Open incident.json, portfolio.json, report.json or report.v1.json locally. No upload.</p>
+          <p className="text-xs font-medium tracking-widest text-teal-300 uppercase">{pair ? "Pinned historical review" : joint ? "Multi-credit report" : trace ? "Historical trace · First pass" : "Private evidence · EVM"}</p>
+          <h1 className="text-3xl font-semibold mt-2">{pair ? "Compare observations" : joint ? "Incident · "+joint.credits.length+" credits" : trace ? "Fund flow · "+trace.summary.hops+" hops" : data?.case ?? "Review a fund-flow report"}</h1>
+          <p className="mt-2 text-sm text-slate-400">Open a local report or a revision export from revision_view.py. No upload.</p>
         </div>
         <label className="flex gap-2 items-center py-3 px-4 rounded-lg font-semibold bg-teal-300 text-slate-950 cursor-pointer focus-within:ring-2 ring-white">
-          <FileJson size={18}/> {data || trace || joint ? "Change report" : "Open report"}
+          <FileJson size={18}/> {data || trace || joint || pair ? "Change report" : "Open report"}
           <input type="file" accept=".json" className="sr-only" disabled={loading}
             onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void open(file); }}/>
         </label>
       </section>
-      {error && <p role="alert" className="text-amber-300">Unable to read this report. Choose a valid private evidence JSON file under 40 MB.</p>}
+      {error && <p role="alert" className="text-amber-300">Unable to read this report. Choose a valid private evidence JSON file up to 40 MB, or a revision export up to 8 MB.</p>}
+      {pair && <RevisionView bytes={pair}/>}
       {joint && <IncidentView report={joint}/>}
       {assets.length>0 && trace && <section className="mb-6 space-y-3">
         <h2 className="font-semibold">Selected assets · {assets.length}</h2>
