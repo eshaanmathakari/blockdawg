@@ -1,0 +1,192 @@
+"use client";
+
+import {useState, type ReactNode} from "react";
+import {ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Layers, ShieldAlert} from "lucide-react";
+import {decimal, warning, type IncidentReport} from "./incident";
+
+const short=(s:string)=>s.length<18?s:s.slice(0,9)+"…"+s.slice(-6);
+const button="rounded-lg border border-slate-700 px-3 py-2 text-sm hover:border-teal-400 focus-visible:ring-2 focus-visible:ring-teal-300 disabled:opacity-40";
+const muted="text-xs leading-5 text-slate-400";
+const mono="font-mono text-xs leading-5 [overflow-wrap:anywhere]";
+const box="min-w-0 rounded-xl border border-slate-800 bg-slate-900/50";
+const explanations=new Map([
+  ["holding","No traced debit from this lot by the cutoff."],
+  ["residual balance","Part of the credit remained after allocated payments and fees."],
+  ["below aggregate floor","The cumulative amount was below the expansion threshold."],
+  ["history incomplete","The available account history could not be reconciled."],
+  ["hop limit","The path reached the configured depth limit."],
+  ["unresolved contract","Contract activity was outside the supported transfer model."],
+  ["service, unlabelled","Activity exceeded the history threshold."],
+  ["direct scope ends","Review ended after one token transfer. Later activity and service labels were not checked."]
+]);
+
+function Pages<T>({items,render,unit,size=8}:{items:T[];render:(x:T,i:number)=>ReactNode;unit:string;size?:number}){
+  const [page,setPage]=useState(0);
+  const end=Math.max(0,Math.ceil(items.length/size)-1),n=Math.min(page,end);
+  if(!items.length)return <p className="text-sm py-4 text-slate-400">No {unit} in this selection.</p>;
+  return <>
+    {items.length>size && <div className="flex flex-wrap items-center justify-between gap-2 py-3">
+      <span className={muted}>{n*size+1}–{Math.min((n+1)*size,items.length)} of {items.length} {unit}</span>
+      <div className="flex gap-1">
+        <button aria-label={"Previous "+unit} className={button} disabled={!n} onClick={()=>setPage(n-1)}><ChevronLeft size={17}/></button>
+        <button aria-label={"Next "+unit} className={button} disabled={n===end} onClick={()=>setPage(n+1)}><ChevronRight size={17}/></button>
+      </div>
+    </div>}
+    {items.slice(n*size,(n+1)*size).map((item,i)=><div key={n*size+i}>{render(item,n*size+i)}</div>)}
+  </>;
+}
+
+function Tier({value}:{value:string}){
+  return <span className={"text-xs font-medium rounded px-2 py-1 "+(value==="Confirmed"?
+    "text-teal-200 bg-teal-400/10":"text-amber-200 bg-amber-400/10")}>{value}</span>;
+}
+
+type Group=IncidentReport["groups"][number];
+function Payments({group,link,amount}:{group:Group;link:(tx:string)=>ReactNode;amount:(n:string,k:string)=>ReactNode}){
+  const [filter,choose]=useState("All");
+  const [query,search]=useState("");
+  const selected=group.payments.filter(x=>(filter==="All"||filter===x.tier||
+    (filter==="Shared"&&new Set(x.parts.map(p=>p.origin)).size>1)) && x.tx.includes(query.toLowerCase()));
+  return <div className="px-4 pb-3">
+    <div className="flex flex-wrap gap-3 items-center border-t border-slate-800 pt-4">
+      <input aria-label="Find transaction hash" maxLength={66} placeholder="Find transaction hash" value={query}
+        onChange={e=>search(e.target.value.trim())} className={button+" min-w-0 flex-1 bg-slate-950"}/>
+      <select aria-label="Payment filter" value={filter} onChange={e=>choose(e.target.value)} className={button+" bg-slate-950"}>
+        <option value="All">All payments</option><option>Shared</option><option>Confirmed</option><option>Probable</option>
+      </select>
+    </div>
+    <p className={muted+" mt-2"}>One observed movement per transaction location. A shared payment includes several credits.</p>
+    <Pages key={filter+query} items={selected} unit="payments" render={p=>
+      <details className="border-t border-slate-800 py-3">
+        <summary className="cursor-pointer text-sm">
+          <span className={mono+" text-sky-300"}>{short(p.tx)}</span> · {p.location} · <Tier value={p.tier}/>
+          {new Set(p.parts.map(x=>x.origin)).size>1&&<span className="text-violet-300 ml-2">Shared</span>}
+          <span className="block mt-2">{amount(String(p.total),group.asset)}</span>
+        </summary>
+        <div className="mt-3 rounded-lg bg-slate-950 p-3 text-sm space-y-2">
+          {link(p.tx)}
+          <p className={muted}>Block {p.block} · Observed {String(p.capacity)} raw · Unallocated {String(p.capacity-p.total)} raw</p>
+          <Pages items={p.parts} unit="allocations" render={x=><div className="border-t border-slate-800 pt-2">
+            <span className="text-teal-200">Credit {x.origin}</span> · Hop {x.hop} · {x.amount} raw
+            <p className={muted}>Original basis {x.basis} raw {short(x.basisAsset)}</p>
+            {x.swap&&<p className={muted}>Same-transaction output {x.swap}</p>}
+          </div>}/>
+        </div>
+      </details>}/>
+  </div>;
+}
+
+export default function IncidentView({report:r}:{report:IncidentReport}){
+  const [precision,setPrecision]=useState(new Map<string,number>());
+  const [tab,choose]=useState("Payments");
+  const [picked,pick]=useState(0);
+  const [opened,open]=useState(0);
+  const [groupQuery,search]=useState("");
+  const current=r.assets[picked];
+  const groups=r.groups.filter(g=>[g.from,g.to,g.asset].some(s=>s.toLowerCase().includes(groupQuery.toLowerCase())));
+  function link(tx:string){
+    return <a className={mono+" text-sky-300 underline underline-offset-4"} href={"https://"+r.explorer+"/tx/"+tx}
+      rel="noopener noreferrer" target="_blank">{tx}<ArrowUpRight className="inline" size={14}/></a>;
+  }
+  function amount(raw:string,k:string){
+    const digits=k===r.native?18:precision.get(k);
+    return <span className="block">
+      {digits!==undefined&&<span className="block font-semibold tabular-nums">{decimal(raw,digits)} {short(k)}</span>}
+      <span className={mono+" "+(digits===undefined?"text-slate-100":"text-slate-400")}>{raw} raw</span>
+    </span>;
+  }
+  return <article className="space-y-6">
+    <div className="flex flex-wrap gap-2 items-center justify-between text-sm">
+      <span>{r.name} · Through block {r.cutoff} · {r.attempts} recorded requests</span>
+      <span className="flex gap-2 items-center text-amber-200"><ShieldAlert size={16}/>{warning}</span>
+    </div>
+    <section className={box+" p-5 space-y-4"}>
+      <div className="flex flex-wrap items-center gap-3 justify-between">
+        <h2 className="flex items-center gap-2 font-semibold"><Layers size={18} className="text-teal-300"/> Original asset totals</h2>
+        {r.assets.length>1&&<select aria-label="Original asset" value={picked} className={button+" max-w-full bg-slate-950"}
+          onChange={e=>pick(Number(e.target.value))}>{r.assets.map((a,i)=><option key={a.asset} value={i}>{a.asset}</option>)}</select>}
+      </div>
+      <div className={mono+" text-teal-200"}>{current.asset}</div>
+      {current.asset!==r.native&&<div className="flex flex-wrap items-center gap-3">
+        <label className="text-sm">Token decimals <select aria-label="Token decimals" className={button+" bg-slate-950"}
+          value={precision.get(current.asset)??""} onChange={e=>{
+            const next=new Map(precision);
+            if(e.target.value==="")next.delete(current.asset);else next.set(current.asset,Number(e.target.value));
+            setPrecision(next);
+          }}>
+          <option value="">Raw only</option>{Array.from({length:37},(_,n)=><option key={n}>{n}</option>)}
+        </select></label>
+        <span className={muted}>Display setting only. Token precision is absent from the file.</span>
+      </div>}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {([["Principal",current.principal],["Labelled endings",current.labelled],["Other endings",current.other],["Fees",current.fees]]).map(([key,v])=>
+          <div key={key} className="min-w-0 border-t border-slate-700 pt-3">
+            <p className={muted+" mb-1"}>{key}</p>{amount(v,current.asset)}
+          </div>)}
+      </div>
+      <p className="text-sm text-teal-200">{current.share}% of this principal at labelled endings</p>
+      <p className={muted}>Fees and endings reconcile to principal in original units. Activity below includes all assets. Amounts at different hops overlap.</p>
+    </section>
+    <div className="flex flex-wrap items-center gap-3 text-sm">
+      <Tier value="Confirmed"/> {r.confirmed} <Tier value="Probable"/> {r.payments-r.confirmed}
+      <span className="text-slate-300">{r.hashes} payment {r.hashes===1?"hash":"hashes"} · {r.shared} shared {r.shared===1?"payment":"payments"}</span>
+    </div>
+    <p className={muted}>Tiers describe reported movement evidence. Confirmed uses multiple providers. Probable uses one provider or a paired conversion. This viewer checks file consistency locally and does not verify the ledger.</p>
+    <nav aria-label="Incident details" className="flex flex-wrap gap-2">
+      {[["Payments",r.payments],["Credits",r.credits.length],["Endings",r.balances.length],["Coverage",r.issues.length]].map(([title,n])=>
+        <button key={title} className={button+" aria-pressed:bg-teal-300 aria-pressed:text-slate-950 aria-pressed:font-semibold"}
+          aria-pressed={tab===title} onClick={()=>choose(String(title))}>{title} · {n}</button>)}
+    </nav>
+    {tab==="Payments"&&<section className="space-y-3">
+      <div className="flex items-center flex-wrap justify-between gap-2">
+        <h2 className="font-semibold">Grouped transfers · {groups.length}</h2>
+        <input className={button+" min-w-0 max-w-full bg-slate-900"} aria-label="Filter groups" placeholder="Address or asset"
+          maxLength={66} value={groupQuery} onChange={e=>{search(e.target.value.trim());open(0);}}/>
+      </div>
+      <Pages key={groupQuery} items={groups} unit="groups" render={(g,i)=><section className={box}>
+        <button className="w-full p-4 text-left space-y-2 cursor-pointer" aria-expanded={opened===i} onClick={()=>open(opened===i?-1:i)}>
+          <span className="flex flex-wrap gap-2 items-center text-sm">
+            <span className="text-slate-400">Hop {[...g.hops].join(", ")}</span>
+            <span className={mono}>{short(g.from)}</span><ArrowRight size={16} className="text-teal-300"/><span className={mono}>{short(g.to)}</span>
+          </span>
+          <span className="block text-sm">{g.payments.length} {g.payments.length===1?"payment":"payments"} · {g.hashes.size} {g.hashes.size===1?"hash":"hashes"} · {short(g.asset)}</span>
+          {amount(String(g.total),g.asset)}
+          <span className={muted+" block text-teal-300"}>{opened===i?"Hide transactions":"Show transactions"}</span>
+        </button>
+        {opened===i&&<>
+          <div className={mono+" px-4 pb-3 text-slate-300"}>From {g.from}<br/>To {g.to}<br/>Asset {g.asset}</div>
+          <Payments link={link} amount={amount} group={g}/>
+        </>}
+      </section>}/>
+    </section>}
+    {tab==="Credits"&&<section className="space-y-3">
+      <h2 className="font-semibold">Seed transactions</h2>
+      <Pages items={r.credits} unit="credits" render={x=><div className={box+" p-4 space-y-2"}>
+        <h3 className="text-sm text-teal-200">Credit {x.origin} · Block {x.block} · {x.location}</h3>
+        {amount(String(x.raw),x.asset)}
+        {link(x.tx)}
+        <p className={mono}>Asset {x.asset}<br/>From {x.from}<br/>To {x.to}</p>
+        <p className={muted}>Fees {x.fees} raw · RPC {x.location} · Index {x.indexLocation} · {x.support}</p>
+        <p className={muted}>{x.source}</p>
+      </div>}/>
+    </section>}
+    {tab==="Endings"&&<section className="space-y-3">
+      <h2 className="font-semibold">Balances at cutoff</h2>
+      <p className={muted}>Grouped by address, current asset, original asset and stop reason. The report leaves later activity unresolved.</p>
+      <Pages items={r.balances} unit="balances" render={x=><div className={box+" p-4 space-y-2"}>
+        <p className={x.source?"text-teal-200":"text-amber-200"}>{x.reason}</p>
+        <div className={mono}>{x.address}</div>
+        {amount(String(x.raw),x.asset)}
+        <p className={muted}>Asset {x.asset}<br/>Original basis {x.basis} raw {x.basisAsset} · Credits {x.origins.join(", ")}</p>
+        {x.source?<a className="text-sm underline text-sky-300" href={x.source} target="_blank" rel="noopener noreferrer">Label source</a>:
+          <p className="text-sm text-slate-300">{explanations.get(x.reason)}</p>}
+      </div>}/>
+    </section>}
+    {tab==="Coverage"&&<section className={box+" p-4 space-y-3 text-sm"}>
+      <h2 className="font-semibold">Method and limits</h2>
+      <p>{r.scope}</p><p>{r.method}</p>
+      <p className={muted}>Counts cover payment movements only. Supplemental terminal checks and internal pool events are outside these totals.</p>
+      <Pages items={r.issues} unit="recorded issues" render={x=><p className="text-amber-200">{x}</p>}/>
+    </section>}
+  </article>;
+}

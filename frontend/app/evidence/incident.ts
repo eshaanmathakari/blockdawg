@@ -1,0 +1,279 @@
+// Local projection of the CLI's incident-credits/1 output. Never render unvalidated fields.
+type Obj = Record<string, unknown>;
+type Q = [bigint,bigint];
+type Tier = "Confirmed" | "Probable";
+const zero = BigInt(0), one = BigInt(1);
+const networks = new Map<number,string[]>([
+  [1,["Ethereum","ETH","etherscan.io"]],[56,["BNB Chain","BNB","bscscan.com"]],
+  [42161,["Arbitrum","ETH","arbiscan.io"]],[8453,["Base","ETH","basescan.org"]],
+  [137,["Polygon","POL","polygonscan.com"]]
+]);
+export const warning = "First pass, unreviewed, may contain errors.";
+function requireFact(ok: unknown): asserts ok {
+  if (!ok) throw new Error("Invalid or inconsistent incident report");
+}
+function obj(v: unknown): Obj {
+  requireFact(v && typeof v==="object" && !Array.isArray(v) && Object.getPrototypeOf(v)===Object.prototype);
+  return v as Obj;
+}
+function list(v: unknown, max=50000): unknown[] {
+  requireFact(Array.isArray(v) && v.length<=max);
+  return v;
+}
+function text(v: unknown, max=1024) {
+  requireFact(typeof v==="string" && v.length>0 && v.length<=max && !/[\u202a-\u202e\u2066-\u2069]/u.test(v));
+  return v;
+}
+function integer(v: unknown, max=Number.MAX_SAFE_INTEGER) {
+  requireFact(typeof v==="number" && Number.isSafeInteger(v) && v>=0 && v<=max);
+  return v;
+}
+function hex(v: unknown, n=40) {
+  const s=text(v,66);
+  requireFact(s.length===n+2 && /^0x[0-9a-f]+$/.test(s));
+  return s;
+}
+function units(v: unknown, positive=false) {
+  const s=typeof v==="number" ? String(integer(v)) : text(v,100);
+  requireFact(/^(0|[1-9][0-9]*)$/.test(s));
+  const n=BigInt(s);
+  requireFact(!positive || n>zero);
+  return n;
+}
+function rational(v: unknown): Q {
+  if(typeof v==="string" && v.includes("/")){
+    const parts=text(v,201).split("/");
+    requireFact(parts.length===2);
+    return [units(parts[0]),units(parts[1],true)];
+  }
+  return [units(v),one];
+}
+function add([a,b]:Q,[c,d]:Q):Q {
+  const n=a*d+b*c, m=b*d;
+  let x=n<zero?-n:n, y=m;
+  while(y!==zero) [x,y]=[y,x%y];
+  requireFact((m/x).toString().length<=150);
+  return [n/x,m/x];
+}
+function equal([a,b]:Q,[c,d]:Q){return a*d===b*c;}
+const blank = ():Q=>[zero,one];
+function scalar([n,d]:Q){return d===one?String(n):n+"/"+d;}
+export function decimal(raw:string, places:number) {
+  integer(places,36);
+  const [n,d]=rational(raw);
+  const scale=d*BigInt(10)**BigInt(places);
+  let rest=n%scale, digits="";
+  while(rest && digits.length<places+12){
+    rest*=BigInt(10);
+    digits+=String(rest/scale);
+    rest%=scale;
+  }
+  return (n/scale).toLocaleString("en-US")+(digits?"."+digits:"")+(rest?"…":"");
+}
+export function parseLocal(body:string): unknown {
+  return JSON.parse(body,(k,v)=>{
+    requireFact(!["__proto__","constructor","prototype"].includes(k));
+    return v;
+  });
+}
+function proofUrl(v:unknown){
+  const s=text(v,2048);
+  const url=new URL(s);
+  requireFact(url.protocol==="https:" && !url.username && !url.password && !/\s|[<>\\]/.test(s));
+  return s; // Untrusted citations stay as plain text.
+}
+function tier(v:unknown):Tier {
+  requireFact(v==="Probable"||v==="Confirmed");
+  return v;
+}
+function loc(m:Obj) {
+  const s=text(m.location,180);
+  requireFact(!/\s/.test(s));
+  requireFact((m.kind==="outer" && s==="outer") ||
+    (m.kind==="log" && /^log:(0|[1-9]\d*)$/.test(s)) ||
+    (m.kind==="trace" && /^trace:\d+(\.\d+)*$/.test(s)));
+  return s;
+}
+
+type Part={origin:number;hop:number;amount:string;basis:string;basisAsset:string;swap?:string};
+type Payment={tx:string;location:string;block:number;capacity:bigint;total:bigint;tier:Tier;parts:Part[]};
+type Group={from:string;to:string;asset:string;total:bigint;tier:Tier;payments:Payment[];hashes:Set<string>;hops:Set<number>};
+type Ending={address:string;asset:string;basisAsset:string;reason:string;source:string;raw:bigint;basis:Q;origins:Set<number>};
+const reasons=new Set(["holding","residual balance","below aggregate floor","hop limit","history incomplete","unresolved contract","service, unlabelled"]);
+function label(v:unknown) {
+  const l=obj(v), category=text(l.category), source=proofUrl(l.source);
+  requireFact(["mixer","exchange","bridge"].includes(category) &&
+    /^https:\/\/github\.com\/dawsbot\/eth-labels\/blob\/[a-f0-9]{40}\/data\/csv\/accounts\.csv#L\d+$/.test(source));
+  return {category,source};
+}
+
+export function incident(value:unknown) {
+  const d=obj(value),chain=integer(d.chainId),net=networks.get(chain);
+  requireFact(net && d.version==="incident-credits/1" && d.notice===warning);
+  const [name,native,explorer]=net, cutoff=integer(d.cutoff), attempts=integer(d.attempts);
+  const asset=(v:unknown)=>v===native?native:hex(v);
+  const scope=text(d.scope), method=text(d.method), issues=list(d.issues,50000).map(v=>text(v,2048));
+  const details=d.originDetails===undefined?null:list(d.originDetails,2000);
+  const direct=scope==="Direct token debits only. One hop. Receipt and log records share one provider.";
+  requireFact(direct===!details);
+  const creditRows=list(d.credits,2000);
+  requireFact(creditRows.length && (!details || details.length===creditRows.length));
+  const seeds=new Set<string>(), positions=new Map<string,string>(), slots=new Map<string,string>();
+  const accounts=new Map<string,{asset:string;raw:bigint;basis:Q;origin:number}>();
+  function post(origin:number,a:string,k:string,hop:number,raw:bigint,basis:Q,sign:1|-1) {
+    const id=[origin,a,k,hop].join("/");
+    const b=accounts.get(id)??{asset:k,raw:zero,basis:blank(),origin};
+    b.raw+=BigInt(sign)*raw;
+    b.basis=add(b.basis,[BigInt(sign)*basis[0],basis[1]]);
+    requireFact(b.raw>=zero && b.basis[0]>=zero && (b.raw===zero)===(b.basis[0]===zero));
+    accounts.set(id,b);
+  }
+  function record(m:Obj) {
+    const tx=hex(m.tx,64),block=integer(m.block), index=integer(m.index), at=block+"/"+index;
+    const from=hex(m.from),to=hex(m.to),k=asset(m.asset),location=loc(m),raw=units(m.raw,true);
+    requireFact(m.ok===true && from!==to && block>0 && block<=cutoff && (m.kind==="log")===(k!==native));
+    requireFact((!slots.has(at)||slots.get(at)===tx)&&(!positions.has(tx)||positions.get(tx)===at));
+    slots.set(at,tx);positions.set(tx,at);
+    return {tx,block,index,from,to,asset:k,location,raw};
+  }
+  const totals=new Map<string,{principal:bigint;fees:Q;labelled:Q;other:Q}>();
+  const credits=creditRows.map((v,i)=>{
+    const row=obj(v),m=obj(row.credit),proof=obj(m.creditProof),c=record(m),origin=i+1;
+    requireFact(row.origin===origin && !seeds.has(c.tx) && proof.rpcLocation===c.location);
+    hex(proof.blockHash,64);
+    const support=text(proof.support),source=proofUrl(proof.source),indexLocation=text(proof.indexLocation,180);
+    requireFact(["published transaction","published aggregate","ledger only"].includes(support));
+    requireFact(m.kind==="trace"?/^trace:\d+(\.\d+)*$/.test(indexLocation):indexLocation===c.location);
+    seeds.add(c.tx);
+    const fee=rational(row.feeBasis);
+    const t=totals.get(c.asset)??{principal:zero,fees:blank(),labelled:blank(),other:blank()};
+    t.principal+=c.raw;t.fees=add(t.fees,fee);totals.set(c.asset,t);
+    post(origin,c.to,c.asset,0,c.raw,[c.raw,one],1);
+    return {...c,origin,support,source,indexLocation,fees:scalar(fee)};
+  });
+  requireFact(totals.size<=128);
+  const earlier=(a:{block:number;index:number},b:{block:number;index:number})=>
+    a.block<b.block || (a.block===b.block && a.index<b.index);
+  credits.forEach((c,i)=>requireFact(!i||earlier(credits[i-1],c)));
+  if(direct)requireFact(credits.every(c=>c.fees==="0") && totals.size===1&&credits.every(c=>c.asset!==native&&c.to===credits[0].to));
+  const swapOutputs=new Map<string,{capacity:bigint;total:bigint;payment:string}>();
+  const converted=new Set<number>();
+  const groups=new Map<string,Group>(),payments=new Map<string,Payment>(), owners=new Map<string,Group>();
+  const groupKey=(from:string,to:string,k:string)=>[from,to,k].join("/");
+  let prev:ReturnType<typeof record>|undefined;
+  for(const v of list(d.movements)){
+    const m=obj(v),x=record(m),origin=integer(m.origin),hop=integer(m.hop,128),c=credits[origin-1];
+    const amount=units(m.amount,true),basis=rational(m.basis), confidence=tier(m.confidence);
+    requireFact(c && hop && m.basisAsset===c.asset && basis[0]>zero && !seeds.has(x.tx) &&
+      earlier(c,x) && (!prev || !earlier(x,prev)) && (!direct || hop===1));
+    prev=x;
+    const sources=obj(m.sources);
+    const providers=Object.keys(sources);
+    for(const k of providers)text(sources[k],180);
+    requireFact(providers.length>0 && providers.every(k=>["SQD","Routescan","dRPC","PublicNode"].includes(k)) &&
+      (confidence!=="Confirmed" || providers.length>1));
+    const key=groupKey(x.from,x.to,x.asset),id=x.tx+"/"+x.location;
+    requireFact(!swapOutputs.has(id) && (converted.has(origin) || equal(basis,[amount,one])));
+    let g=groups.get(key);
+    if(!g){
+      g={from:x.from,to:x.to,asset:x.asset,total:zero,tier:confidence,payments:[],hashes:new Set(),hops:new Set()};
+      groups.set(key,g);
+    }
+    let p=payments.get(id);
+    if(!p){
+      p={tx:x.tx,block:x.block,location:x.location,capacity:x.raw,total:zero,tier:confidence,parts:[]};
+      payments.set(id,p);owners.set(id,g);g.payments.push(p);
+    }
+    requireFact(owners.get(id)===g && p.capacity===x.raw && p.total+amount<=x.raw);
+    if(confidence==="Probable"){p.tier=confidence;g.tier=confidence;}
+    p.total+=amount;g.total+=amount;g.hashes.add(x.tx);g.hops.add(hop);
+    post(origin,x.from,x.asset,hop-1,amount,basis,-1);
+    const part:Part={origin,hop,amount:String(amount),basis:scalar(basis),basisAsset:c.asset};
+    if(m.swapOutput!==undefined){
+      const output=asset(m.swapOutput),quantity=units(m.swapRaw),y=record(obj(m.outputEvidence));
+      requireFact(!direct && confidence==="Probable" && y.tx===x.tx && y.to===x.from && y.from===x.to &&
+        y.asset===output && output!==x.asset && quantity<=y.raw);
+      const outputId=y.tx+"/"+y.location;
+      const used=swapOutputs.get(outputId)??{capacity:y.raw,total:zero,payment:id};
+      requireFact(!payments.has(outputId) && used.payment===id && used.capacity===y.raw && used.total+quantity<=y.raw);
+      used.total+=quantity;
+      swapOutputs.set(outputId,used);
+      if(quantity){
+        converted.add(origin);
+        post(origin,x.from,output,hop,quantity,basis,1);
+        part.swap=String(quantity)+" raw "+output;
+      }else post(origin,x.to,x.asset,hop,amount,basis,1);
+    }else post(origin,x.to,x.asset,hop,amount,basis,1);
+    p.parts.push(part);
+  }
+  // Reconcile redundant group data. Never use imported links or edge summaries to draw a payment.
+  const checked=new Set<string>();
+  for(const v of list(d.edges)){
+    const e=obj(v),key=groupKey(hex(e.sender),hex(e.receiver),asset(e.asset)),g=groups.get(key);
+    requireFact(g && !checked.has(key) && g.total===units(e.total) && e.count===g.payments.length && e.confidence===g.tier);
+    const hashes=[...g.hashes],hops=[...g.hops];
+    requireFact(e.first===hashes[0] && e.last===hashes.at(-1) && list(e.hashes).length===hashes.length &&
+      hashes.every((h,i)=>(e.hashes as unknown[])[i]===h) && list(e.hops,128).length===hops.length &&
+      hops.every((h,i)=>(e.hops as unknown[])[i]===h));
+    checked.add(key);
+  }
+  requireFact(checked.size===groups.size);
+  const balances=new Map<string,Ending>(),counts=credits.map(()=>0);
+  const allEnds=details?.map(v=>list(obj(v).endpoints));
+  const nodes=obj(d.nodes);
+  for(const v of list(d.endpoints)){
+    const e=obj(v),origin=integer(e.origin),c=credits[origin-1],a=hex(e.address),k=asset(e.asset);
+    const hop=integer(e.hop,128), raw=units(e.raw,true), basis=rational(e.basis);
+    requireFact(c && e.basisAsset===c.asset && basis[0]>zero);
+    requireFact(converted.has(origin) || equal(basis,[raw,one]));
+    post(origin,a,k,hop,raw,basis,-1);
+    let reason="direct scope ends",source="";
+    if(allEnds){
+      const end=obj(allEnds[origin-1][counts[origin-1]++]);
+      requireFact(end.address===a && end.asset===k && end.hop===hop && units(end.raw)===raw && equal(rational(end.basis),basis));
+      reason=text(end.ending,64);
+      if(end.label){
+        const link=label(end.label);
+        requireFact(reason===link.category);
+        source=link.source;
+        if(Object.hasOwn(nodes,a)){
+          const nodeLabel=label(obj(nodes[a]).label);
+          requireFact(nodeLabel.source===source && nodeLabel.category===reason);
+        }
+      }else requireFact(reasons.has(reason)&&!Object.hasOwn(nodes,a));
+    }
+    const t=totals.get(c.asset)!;
+    if(source)t.labelled=add(t.labelled,basis);else t.other=add(t.other,basis);
+    const id=[a,k,c.asset,reason].join("/");
+    const b=balances.get(id)??{address:a,asset:k,basisAsset:c.asset,reason,source,raw:zero,basis:blank(),origins:new Set<number>()};
+    b.raw+=raw;b.basis=add(b.basis,basis);b.origins.add(origin);
+    balances.set(id,b);
+  }
+  const remaining=credits.map(()=>blank());
+  for(const b of accounts.values()){
+    requireFact(b.asset===native || b.raw===zero);
+    remaining[b.origin-1]=add(remaining[b.origin-1],b.basis);
+  }
+  credits.forEach((c,i)=>requireFact(equal(remaining[i],rational(c.fees)) && (!allEnds||counts[i]===allEnds[i].length)));
+  const supplied=obj(d.byAsset);
+  requireFact(Object.keys(supplied).length===totals.size);
+  const assets=Array.from(totals,([key,t])=>{
+    requireFact(Object.hasOwn(supplied,key));
+    const v=obj(supplied[key]),end=add(t.labelled,t.other);
+    requireFact(units(v.principal)===t.principal && equal(t.fees,rational(v.fees)) && equal(t.labelled,rational(v.labelledBasis)) &&
+      equal(end,rational(v.endpointBasis)) && equal(add(t.fees,end),[t.principal,one]));
+    // Compute the percentage from reconciled units, without trusting a formatted share.
+    const denominator=t.labelled[1]*t.principal;
+    const rounded=(t.labelled[0]*BigInt(10000000)+denominator/BigInt(2))/denominator;
+    const digits=String(rounded).padStart(6,"0");
+    const share=digits.slice(0,-5)+"."+digits.slice(-5);
+    return {asset:key,share,principal:String(t.principal),fees:scalar(t.fees),labelled:scalar(t.labelled),other:scalar(t.other)};
+  });
+  const paymentList=[...payments.values()];
+  return {name,native,explorer,cutoff,attempts,scope,method,issues,credits,assets,groups:[...groups.values()],
+    payments:payments.size,hashes:new Set(paymentList.map(p=>p.tx)).size,
+    confirmed:paymentList.filter(p=>p.tier==="Confirmed").length,
+    shared:paymentList.filter(p=>new Set(p.parts.map(x=>x.origin)).size>1).length,
+    balances:[...balances.values()].map(x=>({...x,basis:scalar(x.basis),origins:[...x.origins]}))};
+}
+export type IncidentReport=ReturnType<typeof incident>;

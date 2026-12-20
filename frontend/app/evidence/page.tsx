@@ -1,5 +1,7 @@
 "use client";
 
+import IncidentView from "./IncidentView";
+import {incident, parseLocal, type IncidentReport} from "./incident";
 import FirstPass, {validTrace, type Trace} from "./FirstPass";
 import { useState } from "react";
 import Ajv from "ajv";
@@ -65,6 +67,7 @@ function Rows({ rows }: { rows: Movement[] }) {
 }
 
 export default function Evidence() {
+  const [joint,setJoint]=useState<IncidentReport|null>(null);
   const [assets,setAssets] = useState<Trace[]>([]);
   const [trace,setTrace] = useState<Trace|null>(null);
   const [data, setData] = useState<Report | null>(null);
@@ -72,6 +75,7 @@ export default function Evidence() {
   const [loading, setLoading] = useState(false);
 
   async function open(file: File) {
+    setJoint(null);
     setData(null);
     setTrace(null);
     setAssets([]);
@@ -79,21 +83,26 @@ export default function Evidence() {
     setLoading(true);
     try {
       if (file.size > 40_000_000) throw Error();
-      const input = JSON.parse(await file.text());
+      const input = parseLocal(await file.text()) as Record<string, unknown>;
+      if(input?.version==="incident-credits/1"){
+        setJoint(incident(input));
+        return;
+      }
       if (input?.version==="first-pass-multi-1") {
-        const traces:Trace[]=input.traces;
+        const traces=input.traces as Trace[];
         if(!Array.isArray(traces)||traces.length<2||
           traces.some(t=>!validTrace(t)||t.chainId!==input.chainId||t.cutoff!==input.cutoff||
             t.seed.to!==input.recipient||t.seed.block!==input.block||
-            t.callAccounting.total!==input.callAccounting.total)||
+            t.callAccounting.total!==(input.callAccounting as {total:number}).total)||
           new Set(traces.map(t=>t.seed.asset.toLowerCase())).size!==traces.length) throw Error();
         setAssets(traces);
         setTrace(traces[0]);
         return;
       }
       if (input?.version==="first-pass-1") {
-        if(!validTrace(input)) throw Error();
-        setTrace(input);
+        const single=input as Trace;
+        if(!validTrace(single)) throw Error();
+        setTrace(single);
         return;
       }
       const r = input as Report;
@@ -124,17 +133,18 @@ export default function Evidence() {
       </header>
       <section className="py-8 flex flex-wrap items-center justify-between gap-5">
         <div>
-          <p className="text-xs font-medium tracking-widest text-teal-300 uppercase">{trace ? "Historical trace · First pass" : "Private evidence · EVM"}</p>
-          <h1 className="text-3xl font-semibold mt-2">{trace ? "Fund flow · "+trace.summary.hops+" hops" : data?.case ?? "Review a fund-flow report"}</h1>
-          <p className="mt-2 text-sm text-slate-400">Open portfolio.json, report.json or report.v1.json in this browser. No file is uploaded.</p>
+          <p className="text-xs font-medium tracking-widest text-teal-300 uppercase">{joint ? "Multi-credit report" : trace ? "Historical trace · First pass" : "Private evidence · EVM"}</p>
+          <h1 className="text-3xl font-semibold mt-2">{joint ? "Incident · "+joint.credits.length+" credits" : trace ? "Fund flow · "+trace.summary.hops+" hops" : data?.case ?? "Review a fund-flow report"}</h1>
+          <p className="mt-2 text-sm text-slate-400">Open incident.json, portfolio.json, report.json or report.v1.json locally. No upload.</p>
         </div>
         <label className="flex gap-2 items-center py-3 px-4 rounded-lg font-semibold bg-teal-300 text-slate-950 cursor-pointer focus-within:ring-2 ring-white">
-          <FileJson size={18}/> {data || trace ? "Change report" : "Open report"}
+          <FileJson size={18}/> {data || trace || joint ? "Change report" : "Open report"}
           <input type="file" accept=".json" className="sr-only" disabled={loading}
             onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void open(file); }}/>
         </label>
       </section>
       {error && <p role="alert" className="text-amber-300">Unable to read this report. Choose a valid private evidence JSON file under 40 MB.</p>}
+      {joint && <IncidentView report={joint}/>}
       {assets.length>0 && trace && <section className="mb-6 space-y-3">
         <h2 className="font-semibold">Selected assets · {assets.length}</h2>
         <p className="text-sm text-slate-300">Each percentage uses one original credit. All assets share a single request count.</p>
