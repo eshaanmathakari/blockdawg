@@ -46,3 +46,7 @@ For a supported selection, supply the following files.
 The separate [direct](CHECK.md) or native graph checker reconstructs allocations. Totals and endings cover the selected credits only. Payment counts group shared allocations. Service coverage is unknown even when the internal labelled amount is zero. Ethereum supports external native payments after the seed. Polygon stops at the direct token payment and does not charge native gas against token units. Neither proves provenance, complete incident scope, later disposition, historical provider availability or response speed.
 
 A reconciled update must preserve the original selection and payment prefix. A conflicting earlier allocation, changed evidence for a selected credit, unsupported conversion or missing corroboration requires separate review. The command will not silently replace a checked revision. Keep capture times and processing durations in separate operational logs so repeated runs produce identical report bytes.
+
+## Comparing dated service evidence
+
+Use the [paired comparison](DATED.md) to reproduce both revisions before adding a reviewed historical service registry. For retrospective controls only, snapshot-review/2 adds a separate observeUntil ledger boundary to both reviews. Each must fall within the original observation window and increase on update. Information available at asOf may then be later than the movement being studied. Keep the original review version for contemporaneous reconstructions.

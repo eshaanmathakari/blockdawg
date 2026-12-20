@@ -110,6 +110,10 @@ def checked(root, selection, plan, until, marker, before):
                             secondsFromMarker=int((stamp-marker).total_seconds())))
     start = min(utc(c["blockTime"]) for c in credits)
     target = min(until, start+timedelta(seconds=plan["windowSeconds"]))
+    if "observeUntil" in plan:
+        requested = utc(plan["observeUntil"])
+        require(start <= requested <= target, "requested ledger boundary outside credit window")
+        target = requested
     last, block_hash = header(tape, end)
     after, _ = header(tape, end+1)
     require(start.timestamp() <= last <= target.timestamp() < after and
@@ -176,6 +180,9 @@ def render(obj):
              f'Case {obj["caseId"]} · revision {obj["revision"]} · chain {obj["chainId"]}',
              f'Public marker {obj["marker"] or "unknown"} · as of {obj["asOf"] or "unknown"}',
              obj["change"], ""]
+    if "observeUntil" in obj:
+        lines.append("Retrospective ledger cutoff " + obj["observeUntil"] +
+                     ". The information cutoff can include later disclosures.")
     a = obj["accounting"]
     if not a:
         return "\n".join(lines+["Held. "+obj["reason"], "No coverage estimate.", ""])
@@ -209,20 +216,27 @@ def run(root, pin, out, previous=None):
     raw = read_input(root/"review.json")
     require(sha(raw) == pin, "review pin mismatch")
     p = parse(raw)
-    exact(p, "version caseId chainId marker asOf windowSeconds previous selection", "review fields")
-    require(p["version"] == "snapshot-review/1" and re.fullmatch("[a-z0-9-]{1,64}", p["caseId"])
+    separate = p.get("version") == "snapshot-review/2"
+    exact(p, "version caseId chainId marker asOf windowSeconds previous selection" +
+          (" observeUntil" if separate else ""), "review fields")
+    require((separate or p["version"] == "snapshot-review/1") and re.fullmatch("[a-z0-9-]{1,64}", p["caseId"])
             and type(p["chainId"]) is int and p["chainId"] in (1, 137)
             and type(p["windowSeconds"]) is int and 1 <= p["windowSeconds"] <= 365*86400,
             "unsupported review")
     marker = utc(p["marker"]) if p["marker"] is not None else None
     until = utc(p["asOf"]) if p["asOf"] is not None else None
     require((marker is None and until is None) or (marker and until and until >= marker), "invalid as-of time")
+    if separate:
+        require(until and utc(p["observeUntil"]) <= until, "ledger boundary after information cutoff")
     old = None
     if previous is not None:
         directory(previous.parent)
         prior = read_input(previous, 40_000_000)
         require(sha(prior) == p["previous"], "previous pin mismatch")
         old = parse(prior)
+        require(("observeUntil" in old) == separate and
+                (not separate or utc(old["observeUntil"]) < utc(p["observeUntil"])),
+                "incompatible ledger boundaries")
         require(old["notice"] == WARNING and old["version"] == "historical-snapshot/1" and old["revision"] == 1
                 and all(old[k] == p[k] for k in ("caseId", "chainId", "marker", "windowSeconds"))
                 and (until is None or utc(old["asOf"]) < until), "incompatible previous revision")
@@ -236,6 +250,8 @@ def run(root, pin, out, previous=None):
     obj = dict(version="historical-snapshot/1", notice=WARNING, caseId=p["caseId"], chainId=p["chainId"],
                marker=p["marker"], asOf=p["asOf"], windowSeconds=p["windowSeconds"], previous=p["previous"],
                revision=2 if old else 1, status="reconciled" if a else "held", reason=reason, accounting=a)
+    if separate:
+        obj["observeUntil"] = p["observeUntil"]
     obj["change"] = compare(old, obj)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         stage = Path(tmp)/"out"
