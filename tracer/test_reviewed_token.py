@@ -89,7 +89,9 @@ class TokenSeedWorkflow(unittest.TestCase):
             (source/"plan.json").write_bytes(encode(self.plan))
             mode, doc = "--acquire", "plan.json"
         else:
-            mode, doc = ("--replay" if replay else "--supplement"), "capture.json"
+            checkpoint = (source/"checkpoint.json").exists()
+            mode = "--replay" if replay else ("--resume-history" if checkpoint else "--supplement")
+            doc = "checkpoint.json" if checkpoint else "capture.json"
         out = self.root/name
         args = ["prepare_packet.py", "--token-seed", mode, str(source), "--out", str(out),
                 "--pin", pin or digest((source/doc).read_bytes()), *extra]
@@ -100,6 +102,116 @@ class TokenSeedWorkflow(unittest.TestCase):
             self.assertEqual(prepare_packet.main(), expected, log.getvalue()+errors.getvalue())
         if expected != 1:
             return json.loads(log.getvalue())
+
+    def test_initial_checkpoint_replays_and_continues_once(self):
+        baseline = self.invoke("cold")
+        cold = self.root/"cold"
+        self.calls.clear()
+        first = self.invoke("first", extra=("--history-requests", "11"), expected=3)
+        self.assertEqual((first["reason"], first["traceAttempts"]), ("history-checkpoint", 11))
+        self.assertEqual(list(first["streams"].values()), [self.plan["through"]])
+        prefix = self.root/"first/checkpoint"
+        self.assertFalse((prefix.parent/"capture").exists())
+        self.assertFalse((prefix.parent/"result").exists())
+        again = self.invoke("again", prefix, replay=True, expected=3, pin=first["checkpointPin"])
+        self.assertEqual((again["checkpointPin"], again["newAttempts"]), (first["checkpointPin"], 0))
+        next_step = self.invoke("next", prefix, extra=("--history-requests", "1"), expected=3)
+        self.assertEqual((next_step["reusedAttempts"], next_step["newAttempts"]), (11, 1))
+        result = self.invoke("finish", self.root/"next/checkpoint", pin=next_step["checkpointPin"])
+        self.assertEqual(result["reusedAttempts"], 12)
+        self.assertEqual((len(self.calls), result["traceAttempts"]),
+                         (baseline["newAttempts"], baseline["traceAttempts"]))
+        import gzip
+        def history(root):
+            return [json.loads(gzip.decompress(f.read_bytes()))["key"]
+                    for f in sorted((root/"capture/history").glob("*.gz"))]
+        finished = self.root/"finish"
+        self.assertEqual(history(cold), history(finished))
+        self.assertEqual(len(set(history(finished))), len(history(finished)))
+        self.assertEqual((finished/"capture/plan.json").read_bytes(), (cold/"capture/plan.json").read_bytes())
+
+    def test_corruption_rejected_before_any_provider_access(self):
+        for i, path in enumerate(("evidence/history/00001.gz", "journal/00002.seal",
+                                  "journal/00003.intent", "evidence/plan.json")):
+            name = "pause"+str(i)
+            before = self.invoke(name, extra=("--history-requests", "3"), expected=3)
+            prefix = self.root/name/"checkpoint"
+            bad = prefix/path
+            bad.write_bytes(bad.read_bytes()+b"x")
+            self.invoke("refuse"+str(i), prefix, pin=before["checkpointPin"], expected=1)
+        self.assertEqual(len(self.calls), 12)
+
+    def test_cursor_and_cutoff_binding(self):
+        first = self.invoke("first", extra=("--history-requests", "8"), expected=3)
+        prefix = self.root/"first/checkpoint"
+        doc = prefix/"checkpoint.json"
+        obj = json.loads(doc.read_bytes())
+        for i, change in enumerate((dict(nextRequest="0"*64), dict(through=100), dict(attempts=5),
+                                    dict(order="unknown"), dict(streams={"stale": 1}))):
+            doc.write_bytes(encode(obj | change))
+            self.invoke("bad"+str(i), prefix, expected=1)
+        self.invoke("badpin", prefix, pin=first["checkpointPin"], expected=1)
+        self.assertEqual(len(self.calls), 8)
+
+    def test_index_conflict_on_resumed_frontier(self):
+        self.invoke("first", extra=("--history-requests", "11"), expected=3)
+        # The next wallet overlaps block 11. Never accept a different hash on the same height.
+        self.blocks[11]["header"]["hash"] = word(9999)
+        result = self.invoke("resume", self.root/"first/checkpoint", expected=3)
+        self.assertEqual(result["reason"], "history-conflict")
+        self.assertFalse((self.root/"resume/result").exists())
+        replay = self.invoke("copy", self.root/"resume/capture", replay=True, expected=3)
+        self.assertEqual(replay["reason"], result["reason"])
+
+    def test_refusal_after_resume_does_not_become_a_checkpoint(self):
+        self.invoke("first", extra=("--history-requests", "2"), expected=3)
+        self.refuse = True
+        hold = self.invoke("denied", self.root/"first/checkpoint", expected=3)
+        self.assertEqual((hold["reason"], hold["newAttempts"], len(self.calls)), ("provider-refusal", 1, 3))
+        self.assertNotIn("checkpointPin", hold)
+        self.invoke("bad", self.root/"denied/capture", expected=3)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_bad_history_modes(self):
+        for i, args in enumerate((("--history-requests", "0"), ("--history-requests", "999"),
+                                  ("--history-requests", "1", "--bnb-token"))):
+            self.invoke("bad"+str(i), expected=1, extra=args)
+        self.assertFalse(self.calls)
+
+
+    def test_changed_log_after_restart_holds(self):
+        self.invoke("first", extra=("--history-requests", "11"), expected=3)
+        self.blocks[11]["logs"][0]["data"] = word(99)
+        hold = self.invoke("resume", self.root/"first/checkpoint", expected=3)
+        self.assertEqual(hold["reason"], "history-conflict")
+        self.assertFalse((self.root/"resume/result").exists())
+
+    def test_restart_does_not_reset_attempt_budget(self):
+        self.plan["traceBudget"] = 4
+        self.invoke("small", extra=("--history-requests", "3"), expected=3)
+        limited = self.invoke("last", self.root/"small/checkpoint", expected=3)
+        self.assertEqual((limited["reason"], limited["newAttempts"], len(self.calls)),
+                         ("attempt-budget", 1, 4))
+
+    def test_interrupt_in_last_request(self):
+        import signal
+        baseline = self.invoke("cold")
+        self.calls.clear()
+        original = self.response
+
+        def interrupted(req, **kwargs):
+            result = original(req, **kwargs)
+            if len(self.calls) == baseline["traceAttempts"]:
+                signal.raise_signal(signal.SIGINT)
+            return result
+
+        self.response = interrupted
+        first = self.invoke("interrupted", expected=3)
+        self.assertEqual(first["reason"], "history-checkpoint")
+        self.assertEqual(len(self.calls), baseline["traceAttempts"])
+        resumed = self.invoke("continued", self.root/"interrupted/checkpoint")
+        self.assertEqual(resumed["reusedAttempts"], baseline["traceAttempts"])
+        self.assertEqual(len(self.calls), baseline["newAttempts"])
 
     def test_one_command(self):
         data = self.invoke("run")

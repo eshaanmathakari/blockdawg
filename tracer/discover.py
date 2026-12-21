@@ -28,7 +28,8 @@ def read_index(t,book,addrs,start,end):
         except (Missing,KeyError,TypeError,ValueError) as exc:
             return [],f'{a} {action} {exc}'
     req=[(a,k) for a in sorted(addrs) for k in ('txlist','txlistinternal','tokentx')]
-    for rows,issue in (map(query,req) if getattr(t,"graph",None) else parallel(query,req)):
+    serial = getattr(t, "graph", None) or getattr(t, "serial_history", False)
+    for rows,issue in (map(query,req) if serial else parallel(query,req)):
         if issue:book.issues.add(issue)
         book.add(rows,'Routescan')
 def from_sqd(t,book,addrs,start,end):

@@ -19,6 +19,8 @@ def corroborate(t,flows,seed):
         except (Missing,KeyError,TypeError,ValueError):return h,[]
     if getattr(t,"graph",None):
         return dict(map(query,t.graph.payment_order(picks,t.captured_order)))
+    if getattr(t, "serial_history", False):
+        return dict(map(query, sorted(picks)))
     return dict(parallel(query,sorted(picks)))
 
 def annotate(t,seed,book,allocation):

@@ -208,6 +208,8 @@ def main():
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--acquire", type=Path)
     mode.add_argument("--replay", type=Path)
+    mode.add_argument("--resume-history", type=Path, help="Resume a pinned Ethereum token history checkpoint")
+    cli.add_argument("--history-requests", type=int, help="Pause before the next uncached history request")
     cli.add_argument("--token-seed", action="store_true", help="Reviewed Ethereum or BNB token seed to checked packet")
     cli.add_argument("--token-continuation", action="store_true", help="Prepare a pinned second-wallet review")
     cli.add_argument("--bnb-token", action="store_true", help="pinned reviewed BNB token credit")
@@ -224,6 +226,7 @@ def main():
             outcome = reviewed_token.run(a)
             print(json.dumps(outcome))
             return 2 if outcome["status"] == "partial" else 3
+        require(not a.resume_history and a.history_requests is None, "token seed option required")
         active = lc.enabled(a)
         require(a.bnb or not (a.bnb_cache or a.bnb_cache_pin), "BNB option required")
         if a.token_continuation:

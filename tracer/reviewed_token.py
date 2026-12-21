@@ -8,7 +8,7 @@ import re
 import tempfile
 import time
 
-from acquire_history import PublicTape, Stop
+import token_history
 import cli
 from fetch import Tape, encode
 from handoff import exact, instant, read_input, sha
@@ -60,7 +60,7 @@ def base(source, pin, online, bundle):
         meta = parse(raw)
         failed = meta.get("traceHold")
         require(failed is None or failed in ("provider-refusal", "attempt-budget", "trace-unavailable",
-                                             "seed-or-history-unverified"), "invalid failure")
+                                             "seed-or-history-unverified", "history-conflict"), "invalid failure")
         exact(meta, "version planPin history ledgerPin"+(" traceHold" if failed else ""), "capture fields")
         require(meta["version"] == "token-seed-capture/1", "version")
         plan_pin, prior = meta["planPin"], meta["ledgerPin"]
@@ -175,45 +175,50 @@ def run(a):
     require(not (a.bnb or a.bnb_cache or a.bnb_cache_pin or a.token_continuation or a.packet
                  or a.compare_indexes or a.collect_ledger is not None or a.ledger_from or a.ledger_pin)
             and re.fullmatch("[a-f0-9]{64}", a.pin), "standalone seed profile")
-    source, out = (a.acquire or a.supplement or a.replay).absolute(), a.out.absolute()
+    source, out = (a.acquire or a.resume_history or a.supplement or a.replay).absolute(), a.out.absolute()
+    require(a.history_requests is None or (not a.bnb_token and (a.acquire or a.resume_history)
+            and 1 <= a.history_requests <= 500), "invalid history request limit")
     packet.private(source)
     packet.private(out.parent)
     require(not out.exists() and not out.is_symlink() and out.name != ".git" and
             not out.is_relative_to(source), "fresh private output")
     if a.bnb_token:
+        require(not a.resume_history, "Ethereum only")
         return bnb_review(a, source, out)
     started = time.monotonic()
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         work = Path(tmp)
         bundle = work/"capture"
         bundle.mkdir()
-        plan, plan_pin, prior, failed = base(source, a.pin, bool(a.acquire), bundle)
+        resume = None
+        if a.resume_history or (a.replay and (source/"checkpoint.json").is_file()):
+            plan, raw, pins, state = token_history.load_checkpoint(source, a.pin)
+            plan_pin, prior, failed = state["planPin"], None, None
+            resume = raw, pins, state
+        else:
+            plan, plan_pin, prior, failed = base(source, a.pin, bool(a.acquire), bundle)
         limit = plan["traceBudget"]
         require(a.ledger_calls is None or (not a.replay and
                 1 <= a.ledger_calls <= plan["maxAttempts"]-limit), "supplement slice")
         out.mkdir(mode=0o700)
-        bundle = bundle.rename(out/"capture")
-        acquisition = 0
-        hold = failed
+        acquisition = fresh = 0
         review = {}
-        if a.acquire:
-            tape = PublicTape(bundle/"history", dict(chainId=1, credits=[plan], cutoff=plan["through"]), limit)
-            before = time.monotonic()
-            try:
-                trace(tape, plan)
-            except Stop as exc:
-                hold = str(exc) if str(exc) in ("provider-refusal", "attempt-budget") else "trace-unavailable"
-            except pp.INVALID:
-                hold = "seed-or-history-unverified"
-            failed = hold
-            acquisition = int(1000*(time.monotonic()-before))
+        if a.acquire or resume:
+            bundle, failed, acquisition, fresh, paused = token_history.acquire(
+                a, source, out, plan, plan_pin, trace, resume)
+            if paused:
+                return dict(paused, newAttempts=fresh, reusedAttempts=len(pins) if resume else 0,
+                            acquisitionMs=acquisition, offlineMs=int(1000*(time.monotonic()-started))-acquisition)
+        else:
+            bundle = bundle.rename(out/"capture")
+        hold = failed
         history = pp.index(bundle/"history", limit)
         try:
             # Live calls cannot contribute unless the recorded responses reproduce the trace.
             tape = offline_tape(bundle, limit)
             rendered = trace(tape, plan)
             if any(row["through"] != plan["through"] for row in rendered["coverage"]):
-                hold = "incomplete-index"
+                hold = hold or "incomplete-index"
         except pp.INVALID:
             hold = hold or "seed-or-history-unverified"
         if not hold:
@@ -247,5 +252,6 @@ def run(a):
                     pendingBatches=review.get("pendingBatches"), terminalShare=None)
         write(out/"status.json", info)
         elapsed = int(1000*(time.monotonic()-started))
-        return dict(info, newAttempts=(len(history) if a.acquire else 0)+review.get("newAttempts", 0),
+        return dict(info, newAttempts=fresh+review.get("newAttempts", 0),
+                    reusedAttempts=len(history)-fresh+review.get("resumedAttempts", 0),
                     acquisitionMs=acquisition, offlineMs=elapsed-acquisition)

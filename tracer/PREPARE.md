@@ -55,8 +55,41 @@ python3 tracer/prepare_packet.py --token-seed --supplement "$RUN/capture" --pin 
 
 Only the second command permits further public reads. It resumes a sealed
 supplemental checkpoint within the original budget. It cannot extend
-the interval, restart an interrupted initial trace or remedy a missing
-index. A refusal ends acquisition. Do not start another run around it.
+the interval or remedy a missing index. A refusal ends acquisition. Do not start another run around it.
+
+### Pause or resume initial Ethereum history
+
+Add `--history-requests N` to `--token-seed --acquire` or to a history
+restart to pause before the next uncached request after N request groups
+(1–500). An HTTP retry belongs to its original group. Every actual attempt
+still consumes the reviewed trace budget across restarts. A single Ctrl-C
+or SIGTERM during history asks the CLI to finish the current group and
+seal the prefix. Wait for exit 3 and `reason=history-checkpoint`. Save
+the printed `checkpointPin` independently. An interrupted, unsealed
+directory has no trusted restart point.
+
+```sh
+python3 tracer/prepare_packet.py --token-seed --acquire "$PLAN_DIR" --pin "$PLAN_SHA" --history-requests 20 --out "$FIRST"
+# Only for a history-checkpoint result. Use a fresh directory each time.
+python3 tracer/prepare_packet.py --token-seed --replay "$FIRST/checkpoint" --pin "$CHECKPOINT_PIN" --out "$OFFLINE"
+python3 tracer/prepare_packet.py --token-seed --resume-history "$FIRST/checkpoint" --pin "$CHECKPOINT_PIN" --out "$NEXT"
+```
+
+Replay is offline. Restart allows bounded public reads after reproducing
+the original request sequence, journal, cutoff and pending request.
+Use only the latest trusted checkpoint, once, with the same code. Do not
+fork it into concurrent runs. `streams` lists the last returned block by
+address filter. It cannot establish complete coverage. The CLI reports
+new and reused attempts separately. A changed plan, damaged page, missing
+seal or mismatched cursor cannot authorize new reads. Conflicts and
+provider refusals are holds, not resumable checkpoints.
+
+If history finishes before the requested pause, the regular continuation
+checks run. Use `--ledger-calls` separately to slice those requests.
+When a capture pin is returned, replay or supplement the capture as
+described above. Neither resume mode applies to the BNB profile.
+
+### BNB review
 
 For the existing BNB Chain `bnb-token-review/2` input, add `--bnb-token`
 to acquisition or replay. Keep the original plan schema including the
