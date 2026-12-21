@@ -49,6 +49,7 @@ def main():
     seed.add_argument('--tx',type=str.lower)
     seed.add_argument('--incident',type=Path,help='historical incident credit manifest')
     p.add_argument('--paired-debits',action='store_true',help='one Base token credit, direct debits with two historical indexes and successful receipts')
+    p.add_argument('--bnb-token',action='store_true',help='BNB single token, SQD and official BSC, requires --hops 1')
     p.add_argument('--token-debits',action='store_true',help='direct, single-token historical log replay')
     seed.add_argument('--address',type=str.lower)
     p.add_argument('--block',type=int);p.add_argument('--recipient',type=str.lower)
@@ -70,6 +71,9 @@ def main():
     if a.routescan_first:p.error("spell --routescan-first in full")
     if a.budget<1 or a.budget>5000 and not a.reason or a.hops<1 or not 0<=a.floor<=1:p.error('invalid budget, hops or floor')
     if a.out.exists():p.error('choose a new output directory')
+    if a.bnb_token:
+        from bnb_token import execute as direct_token
+        raise SystemExit(direct_token(a))
     if a.incident or len(a.asset or []) > 1:
         from capacity import CAUTION
         print(CAUTION + " See --capacity --help for offline incident checks.", file=sys.stderr)

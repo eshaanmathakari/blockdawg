@@ -240,3 +240,33 @@ or a conflicting final header reject recovery. Use the same replay command and p
 new packet.json. The optional `linkedSourcePages` count is included in `reusedResponses`.
 These checks bind page boundaries. They cannot detect every omitted event within a response.
 The original acquisition remains held.
+
+## BNB Chain direct standard token review
+
+Use this explicit one-hop profile for an independently reviewed historical transfer to one
+recipient. It handles missing general RPC receipts by requesting the official BSC receipt
+directly. Set TX to the seed hash, WALLET to the receiving address, TOKEN to the contract
+address and END to the fixed inclusive height. Use lowercase hex. Keep all paths private
+and outside Git. Use new directories. This command takes no API keys.
+
+    python3 -B tracer/cli.py --bnb-token --chain 56 --tx "$TX" --recipient "$WALLET" --asset "$TOKEN" --through "$END" --hops 1 --budget 150 --live "$TAPE" --out "$OUT"
+    python3 -B tracer/cli.py --bnb-token --chain 56 --tx "$TX" --recipient "$WALLET" --asset "$TOKEN" --through "$END" --hops 1 --budget 150 --replay "$TAPE" --out "$REPLAY"
+
+Exit 2 is intentional in both cases. Inspect the new output directory.
+
+* A partial report.json and report.md require a single positive selected credit,
+  an SQD wallet stream through END, and exact BSC transaction, receipt and header
+  agreement for the seed and each subsequent observed positive debit. The cutoff
+  must be at least seven days old, over 64 blocks deep and within 100,000 blocks
+  of the seed. dRPC supplies chain and height checks. Save the tape privately.
+* A held.json means missing or contradictory evidence prevented this report.
+  Inspect the reason and preserve the original tape. Never retry around a refusal.
+
+The directToken section separates raw selected, assigned, unallocated and excess
+units. Other indexed credits never increase principal. BNB network fees cover
+only checked debit transactions sent by this wallet. A single index can omit
+entire transactions. Empty results imply no holding claim. Token mechanics,
+opening balances, onward hops, service labels, recovery and cross-chain settlement
+are outside this review. Use only for standard Transfer semantics. A matching
+event establishes observed movement only. The usual prepared BNB native-credit
+packet is a separate command.
