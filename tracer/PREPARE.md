@@ -350,3 +350,64 @@ Other deposits add no capacity. `unextendedRaw` is selected principal
 without a supported second allocation, including any first-hop residual.
 It cannot be interpreted as a holding. All units are raw token integers
 except BNB fees in wei. No third hop, destination label or settlement is inferred.
+
+## Prepare a second-wallet token review
+
+Use a reviewed historical Ethereum trace with a fixed numeric cutoff.
+Keep the original two-hop CLI outputs together outside Git. Use
+`--live "$CASE/history" --out "$CASE/result"` on the original trace
+with `--hops 2 --floor 1/1000` and a single token selection.
+The standard CLI writes the JSON and Markdown under `result/`.
+The existing flat `report.json` and `history/` layout also works.
+The checkpoint covers the JSON report and numbered evidence, including
+an existing `support/` tape when present. Markdown is never evidence.
+
+Record this digest at handoff. Verify the selected credit, cutoff and
+digest independently before permitting any new calls.
+
+```sh
+python3 tracer/packet.py --token-continuation --root "$CASE" --digest
+python3 tracer/prepare_packet.py --token-continuation --supplement "$CASE" \
+  --pin "$PIN" --collect-ledger 24 --out "$DEST"
+```
+
+The example permits 24 additional HTTP attempts including retries. Use at
+most 500 minus the number of previous support records. This budget is
+separate from the original trace and counts against the incident budget.
+Limit one invocation further with `--ledger-calls N`. Resume into a fresh
+destination with the same input, pin and budget, adding
+`--ledger-from "$DEST/ledger" --ledger-pin "$LEDGER_PIN"` using the last
+sealed ledgerPin. A refusal or interrupted retry cannot be resumed as a
+fresh request. Do not restart a denied acquisition.
+
+The source must already contain the successful seed, cutoff header, nonce
+observations and both SQD and Routescan histories for the root and selected
+wallets. The window can span at most 100,000 block increments, ending at
+least seven days ago. Initial direct receipts must already establish which
+wallets qualify. Preparation checks up to four largest eligible recipients.
+It requests only missing historical headers, transaction records,
+receipts and code flags from dRPC in batches of up to three. It never
+requests a balance from a token contract. Incomplete indexes or conflicting
+records can hold the check. No report or address label alone authorizes a
+new lookup.
+
+Reproduce the assembled review offline using packetPin from stdout.
+Alternatively replay the original base and sealed journal with
+`--replay "$CASE" --pin "$PIN" --ledger-from "$DEST/ledger" --ledger-pin "$LEDGER_PIN"`.
+For BNB use the version 2 token preparation's evidence directory and
+capturePin. It stays observation-only with one index.
+
+```sh
+python3 tracer/prepare_packet.py --token-continuation --replay "$DEST/evidence" \
+  --pin "$PACKET_PIN" --out "$REPLAY"
+python3 tracer/prepare_packet.py --token-continuation --bnb-token \
+  --replay "$BNB/evidence" --pin "$CAPTURE_PIN" --out "$CONTROL"
+```
+
+Exit 2 indicates a partial or held review. Inspect stdout for the stop
+reason, pending batches, new attempts and timings. Acquisition includes
+pacing and journal writes. Offline processing excludes that stage. Neither
+measures alert latency. Exit 1 rejects input or paths. Keep the original
+checkpoint. If a summary was produced, load `review/summary.json` on
+local `/evidence` with summaryPin. See [per-credit limits](PACKET.md#review-direct-token-continuations-offline).
+No observation establishes a holding or actual coin provenance.

@@ -15,6 +15,10 @@ class MissingRecord(ValueError):
     pass
 
 
+def report_path(root):
+    return root/"result/report.json" if (root/"result").exists() else root/"report.json"
+
+
 def inputs(root):
     """Pin private inputs, never arbitrary paths from JSON."""
     from packet import children, private
@@ -26,8 +30,14 @@ def inputs(root):
         folders = ["evidence/history"]
         files = ["evidence/plan.json", "evidence/capture.json"]
     else:
-        children(root, {"report.json", "history", "support"})
-        folders, files = ["history", "support"], []
+        folders = ["history", "support"] if (root/"support").exists() else ["history"]
+        if (root/"result").exists():
+            children(root, {"result", *folders})
+            children(root/"result", {"report.json", "report.md"})
+            read_input(root/"result/report.md", LIMIT)  # layout only, never evidence
+        else:
+            children(root, {"report.json", *folders})
+        files = []
     for name in folders:
         folder = root/name
         private(folder)
@@ -39,7 +49,7 @@ def inputs(root):
     h = sha256()
     total = 0
     for name in ["report.json"]+files:
-        raw = read_input(root/name, LIMIT)
+        raw = read_input(report_path(root) if name == "report.json" else root/name, LIMIT)
         total += len(raw)
         require(total <= 64_000_000, "packet too large")
         h.update(name.encode()+b"\0"+sha256(raw).digest())
@@ -158,7 +168,7 @@ def routes(rows, w, method, start, end):
     return result
 
 
-def compare(rows, rpc, w, asset, start, end, first, cutoff):
+def indexed(rows, rpc, w, asset, start, end, cutoff):
     logs, nonces, blocks = index_pages(rows, w, asset, start, end)
     require(blocks[end] == cutoff, "cutoff disagreement")
     require(len(logs) <= 4000, "history size")
@@ -171,6 +181,11 @@ def compare(rows, rpc, w, asset, start, end, first, cutoff):
     a, b = (number(rpc("eth_getTransactionCount", w, hex(n))) for n in (start-1, end))
     require(len(ext) == len(nonces) == b-a <= 5000 and dict(ext) == nonces
             and sorted(nonces.values()) == list(range(a, b)), "external history disagreement")
+    return logs
+
+
+def compare(rows, rpc, w, asset, start, end, first, cutoff):
+    logs = indexed(rows, rpc, w, asset, start, end, cutoff)
     require(all(rpc("eth_getCode", w, hex(n)) is False for n in (first-1, end)), "unsupported account")
     return logs
 
@@ -181,6 +196,11 @@ def receipt(tape, rpc, l, asset):
     require(number(header["number"]) == n and header["hash"] == bh, "header conflict")
     for m in ("eth_getTransactionReceipt", "eth_getTransactionByHash"):
         rpc(m, h)
+    return event_receipt(tape, l, asset)
+
+
+def event_receipt(tape, l, asset):
+    n, i, h, a, dest, x, j, bh = l
     tx, rec = tape.transaction(h, n, i, bh)
     matching = [e for e in rec["logs"] if number(e["logIndex"]) == j]
     require(len(matching) == 1 and token(matching[0]) == (asset, a, dest, x), "receipt conflict")
@@ -210,7 +230,14 @@ def branch(w, credits, payments, other, excluded, state):
                 excluded=excluded, state=state)
 
 
-def ethereum(root, files, r, seed, asset, end):
+def recipients(carriers, seed, r):
+    return sorted((a for a, x in carriers.items() if 1000*x >= int(seed["raw"])
+                      and r["nodes"][a]["label"] is None
+                      and (r["nodes"][a]["checks"] or {}).get("code") is False),
+                     key=lambda a: (-carriers[a], a))[:4]
+
+
+def records(root, files):
     rows, size = [], 0
     for name in files:
         row = capture(read_input(root/name, 16_000_000))
@@ -232,6 +259,11 @@ def ethereum(root, files, r, seed, asset, end):
             raise MissingRecord(m)
         return tape.rpc(m, *args)
 
+    return rows, tape, rpc
+
+
+def ethereum(root, files, r, seed, asset, end):
+    rows, tape, rpc = records(root, files)
     start, wallet = seed["block"], seed["recipient"]
     header = rpc("eth_getBlockByNumber", hex(end), False)
     cutoff = identifier(header["hash"], 64)
@@ -278,10 +310,7 @@ def ethereum(root, files, r, seed, asset, end):
             assigned[dest].append(c)
             carriers[dest] += int(c["assigned"])
     require({k for k, m in reported.items() if m["from"] == wallet} == seen, "extra root debit")
-    choices = sorted((a for a, x in carriers.items() if 1000*x >= int(seed["raw"])
-                      and r["nodes"][a]["label"] is None
-                      and (r["nodes"][a]["checks"] or {}).get("code") is False),
-                     key=lambda a: (-carriers[a], a))[:4]
+    choices = recipients(carriers, seed, r)
     branches = []
     for w in choices:
         lots = assigned[w]
@@ -379,7 +408,7 @@ def review(root, files, work, r, bsc, report_pin):
 def build(root, pin, work, stage):
     actual, bsc, files = inputs(root)
     require(actual == pin, "checkpoint mismatch")
-    raw = read_input(root/"report.json", LIMIT)
+    raw = read_input(report_path(root), LIMIT)
     report_pin = sha(raw)
     try:
         result = review(root, files, work, parse(raw), bsc, report_pin)
