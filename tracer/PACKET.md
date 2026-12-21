@@ -122,3 +122,50 @@ Review the following inputs before pinning. The command reads locally only.
 
 Only successful native sends and observed gas enter the arithmetic. One selected lot leaves first,
 payment before fee. Hop amounts overlap. Do not sum them or combine this result with separate seed runs.
+
+## Review direct token continuations offline
+
+Use the optional `--token-continuation` profile for a reviewed single-token
+`first-pass-1` report. Make a new private input directory outside Git.
+Copy the original `report.json` and exactly one of the following layouts.
+
+* **Ethereum** — `history/` and `support/` numbered gzip tapes. The two-hop
+  report must use the 1/1000 aggregate floor. Supply the original SQD and
+  Routescan histories for the seed wallet and up to four largest eligible
+  direct recipients, ordered by assigned amount then address. Include
+  dRPC chain and cutoff headers, relevant payment headers, transactions,
+  receipts, boundary nonces and code checks before first credit and at
+  cutoff. Supplementary records must use the same capture format. A
+  standalone CLI trace may lack these checks.
+* **BNB Chain** — the complete `evidence/` folder from
+  [reviewed token preparation](PREPARE.md) with a version 2 plan and its
+  matching `review/report.json` copied to the input root. The packet
+  replays the original plan and requires byte agreement. Single-index
+  activity stays observation-only in this profile even when the original
+  tracer proposed an allocation.
+
+```sh
+python3 tracer/packet.py --token-continuation --root "$INPUT" --digest
+# Check that digest against the trusted private snapshot before use.
+python3 tracer/packet.py --token-continuation --root "$INPUT" --pin "$CHECKPOINT" --out "$DEST"
+```
+
+Record the input digest independently at capture handoff. Recomputing it
+from an untrusted folder cannot authenticate that folder. Each tape folder
+starts at one, uses five-digit sequential filenames and allows 500 entries.
+The packet binds filenames and file digests, with a 64 MB total input cap.
+On localhost open `/evidence`, choose the resulting `summary.json` and
+enter the printed `summaryPin`. The viewer checks integrity and per-credit
+arithmetic. Use the CLI to recheck the underlying records.
+
+Exit 2 includes partial reviews and holds. Missing and inconsistent evidence
+can suppress all amounts. Invalid layouts, changed pins or occupied paths
+return 1 without replacing a packet. Amounts use raw token units. The
+native fee subtotal covers only the direct second-hop transactions shown.
+Never add first and second hops. A payment can be Confirmed while its
+allocation remains provisional. Credits leave first in chronological order
+and other deposits add no capacity. Routed, shared or unsupported debits
+block allocation through that branch. Unknown opening balances and terminal
+share remain unknown. Neither two matching indexes nor a nonce match proves
+complete token history. No conversion, coin provenance or recipient identity
+is inferred.

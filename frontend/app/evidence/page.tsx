@@ -71,7 +71,7 @@ function Rows({ rows }: { rows: Movement[] }) {
 }
 
 export default function Evidence() {
-  const [summary,setSummary]=useState<{bytes:ArrayBuffer;isReturn:boolean}|null>(null);
+  const [summary,setSummary]=useState<{bytes:ArrayBuffer;isReturn:boolean;continuation?:boolean}|null>(null);
   const [checks,setChecks]=useState<Ledger|null>(null);
   const [pair,setPair]=useState<{bytes:ArrayBuffer; demo:boolean}|null>(null);
   const [joint,setJoint]=useState<IncidentReport|null>(null);
@@ -95,6 +95,7 @@ export default function Evidence() {
       if (file.size > 40_000_000) throw Error();
       const bytes=await file.arrayBuffer();
       const input = parseLocal(new TextDecoder("utf-8",{fatal:true}).decode(bytes)) as Record<string, unknown>;
+      if(input?.version==="continuation-summary/1"){setSummary({bytes,isReturn:false,continuation:true});return;}
       if(input?.version==="trace-summary/1" || input?.version==="return-summary/1"){setSummary({bytes,isReturn:input.version==="return-summary/1"});return;}
       if(input?.version==="ethereum-ledger/1"){
         setChecks(ledger(input));

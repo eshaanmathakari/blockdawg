@@ -436,3 +436,92 @@ export async function returnSummary(bytes:ArrayBuffer,pin:string){
     overage:doc?String(gross-allocated):null,fees:String(fees),dest,citations,asset,
     review,observation,asOf,through,block,payments};
 }
+
+// Project only bound values, never arbitrary labels or links from a local file.
+export async function continuationSummary(bytes:ArrayBuffer,pin:string){
+  requireFact(bytes.byteLength<=8_000_000);
+  const r=await verifiedObject(bytes,pin);
+  requireFact(r.version==="continuation-summary/1" && r.notice===warning);
+  function digest(v:unknown){
+    const s=text(v,64);
+    requireFact(/^[a-f0-9]{64}$/.test(s));
+    return s;
+  }
+  const checkpoint={packet:digest(r.packetPin), report:digest(r.reportPin)};
+  if(r.reason!==null){
+    requireFact(r.status==="held" && (r.reason==="missing" || r.reason==="conflict"));
+    return {checkpoint,reason:String(r.reason),data:null};
+  }
+  const chain=integer(r.chainId), cutoff=integer(r.cutoff);
+  requireFact((chain===1 || chain===56) && r.openingRaw===null && r.terminalRaw===null);
+  const [network,native,host]=networks.get(chain)!;
+  const seen=new Set<string>();
+  function amount(v:unknown,positive=false){return units(text(v,100),positive);}
+  function evidence(x:Obj){
+    const tx=hex(x.tx,64),log=integer(x.log),key=tx+":"+log;
+    requireFact(!seen.has(key)&&seen.size<4000);
+    seen.add(key);
+    return {tx,log,key,raw:amount(x.raw,true),href:"https://"+host+"/tx/"+tx};
+  }
+  function move(x:Obj){
+    const block=integer(x.block),index=integer(x.index);
+    requireFact(block<=cutoff);
+    return {...evidence(x),block,index,sender:hex(x.sender),recipient:hex(x.recipient)};
+  }
+  type Move=ReturnType<typeof move>;
+  function before(a:Move,b:Move){
+    return a.block<b.block || (a.block===b.block && a.index<b.index);
+  }
+  const seed=move(obj(r.seed)), wallets=new Set<string>();
+  let allocated=zero,observed=zero,reviewed=zero,fees=zero;
+  const branches=list(r.branches,64).map(item=>{
+    const b=obj(item),wallet=hex(b.wallet),state=text(b.state);
+    requireFact(!wallets.has(wallet) && wallet!==seed.recipient);
+    wallets.add(wallet);
+    requireFact(chain===56 ? ["reviewed-stop","single-index","unsupported"].includes(state)
+                           : ["checked","unsupported"].includes(state));
+    const credits=list(b.credits,4000).map(row=>{
+      const c=obj(row),e=move(c),assigned=amount(c.assigned,true);
+      requireFact(e.sender===seed.recipient && e.recipient===wallet && before(seed,e) && assigned<=e.raw);
+      reviewed+=assigned;
+      return {...e,tier:tier(c.tier),assigned,left:assigned,remaining:amount(c.remaining)};
+    });
+    requireFact(credits.length && credits.every((c,i)=>!i || before(credits[i-1],c) ||
+      (credits[i-1].tx===c.tx && credits[i-1].log<c.log)));
+    const excluded=list(b.excluded,4000).map(x=>evidence(obj(x)));
+    requireFact(state!=="checked" || !excluded.length);
+    const payments=list(b.payments,4000).map(row=>{
+      const p=obj(row),e=move(p),fee=amount(p.feeWei);
+      requireFact(e.sender===wallet && before(credits[0],e) && e.recipient!==wallet);
+      const claims=list(p.claims,credits.length);
+      let left=e.raw,i=0;
+      for(const c of credits){
+        if(state!=="checked" || !before(c,e) || !left)break;
+        if(!c.left)continue;
+        const v=obj(claims[i++]),use=c.left<left?c.left:left;
+        requireFact(v.tx===c.tx && v.log===c.log && amount(v.amount,true)===use);
+        c.left-=use;
+        left-=use;
+      }
+      const used=amount(p.allocated);
+      requireFact(i===claims.length && used===e.raw-left);
+      allocated+=used;
+      observed+=e.raw;
+      fees+=fee;
+      return {...e,tier:tier(p.tier),fee,used,claims:claims.map(x=>{
+        const c=obj(x);
+        return {key:hex(c.tx,64)+":"+integer(c.log),amount:amount(c.amount,true)};
+      })};
+    });
+    requireFact(payments.every((p,i)=>!i || before(payments[i-1],p)));
+    requireFact(credits.every(c=>c.left===c.remaining));
+    return {wallet,state,credits,excluded,payments,other:amount(b.otherRaw)};
+  });
+  const gross=amount(r.rootGross),status=branches.some(b=>b.state==="checked")?"partial":"held";
+  requireFact(r.status===status && reviewed<=gross && reviewed<=seed.raw && amount(r.reviewed)===reviewed &&
+    allocated===amount(r.allocated) && amount(r.unextended)===seed.raw-allocated &&
+    amount(r.observed)===observed && amount(r.feesWei)===fees);
+  return {checkpoint,reason:null,data:{network,native,seed,seedTier:tier(r.seedTier),cutoff,asset:hex(r.asset),
+    asOf:new Date(integer(r.timestamp,253402300799)*1000).toISOString(),blockHash:hex(r.blockHash,64),
+    gross,other:amount(r.otherRaw),allocated,observed,reviewed,fees,status,branches}};
+}

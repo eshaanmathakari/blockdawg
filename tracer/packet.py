@@ -323,8 +323,10 @@ def run(root, pin, out, *, builder=build):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--pin", required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--pin")
+    parser.add_argument("--token-continuation", action="store_true", help="Inspect same-token second-wallet evidence")
+    parser.add_argument("--digest", action="store_true", help="Print the token continuation input checkpoint")
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--base-pair", action="store_true",
                         help="Compare pinned Base WETH9 cutoffs with optional ETH and token settlement evidence")
     import return_summary
@@ -332,7 +334,22 @@ def main():
     args = parser.parse_args()
     try:
         from functools import partial
-        status = run(args.root, args.pin, args.out, builder=return_summary.wrap(partial(build, base_pair=args.base_pair), args))
+        if args.token_continuation:
+            import token_review
+            require(not (args.base_pair or args.return_summary or args.return_source or args.return_pin),
+                    "standalone token review")
+            if args.digest:
+                require(args.pin is args.out is None, "digest takes only root")
+                print(token_review.inputs(args.root.absolute())[0])
+                return 0
+            builder = token_review.build
+        else:
+            require(not args.digest, "digest requires token continuation")
+            builder = return_summary.wrap(partial(build, base_pair=args.base_pair), args)
+        require(args.pin and args.out, "pin and out required")
+        status = run(args.root, args.pin, args.out, builder=builder)
+        if args.token_continuation:
+            print("summaryPin", sha(read_input(args.out/"summary.json", LIMIT)))
     except (ValueError, TypeError, LookupError, OSError, EOFError, ArithmeticError, Missing,
             AttributeError, RecursionError, zlib.error, AssertionError) as exc:
         print("No packet committed.", type(exc).__name__, ascii(str(exc))[:200], file=sys.stderr)

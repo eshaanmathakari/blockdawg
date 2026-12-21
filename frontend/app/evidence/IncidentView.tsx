@@ -2,7 +2,7 @@
 
 import {useState, type ReactNode} from "react";
 import {ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Layers, ShieldAlert} from "lucide-react";
-import {decimal, warning, traceSummary, returnSummary, type DatedSummary, type IncidentReport} from "./incident";
+import {decimal, warning, traceSummary, returnSummary, continuationSummary, type DatedSummary, type IncidentReport} from "./incident";
 
 const short=(s:string)=>s.length<18?s:s.slice(0,9)+"…"+s.slice(-6);
 const button="rounded-lg border border-slate-700 px-3 py-2 text-sm hover:border-teal-400 focus-visible:ring-2 focus-visible:ring-teal-300 disabled:opacity-40";
@@ -192,12 +192,14 @@ export default function IncidentView({report:r,summary}:{report:IncidentReport;s
   </article>;
 }
 
-export function SummaryFile({bytes,isReturn}:{bytes:ArrayBuffer;isReturn:boolean}){
+export function SummaryFile({bytes,isReturn,continuation}:{bytes:ArrayBuffer;isReturn:boolean;continuation?:boolean}){
   const [pin,setPin]=useState("");
   const [error,setError]=useState(false);
   const [busy,setBusy]=useState(false);
   const [value,setValue]=useState<Awaited<ReturnType<typeof traceSummary>>|null>(null);
   const [returns,setReturns]=useState<Awaited<ReturnType<typeof returnSummary>>|null>(null);
+  const [review,setReview]=useState<Continuation|null>(null);
+  if(review)return <ContinuationPanel result={review}/>;
   if(returns)return <ReturnPanel data={returns}/>;
   if(value)return <IncidentView {...value}/>;
   return <form className={box+" p-6 space-y-4"} onSubmit={async e=>{
@@ -205,7 +207,8 @@ export function SummaryFile({bytes,isReturn}:{bytes:ArrayBuffer;isReturn:boolean
     if(busy)return;
     setBusy(true);setError(false);
     try{
-      if(isReturn)setReturns(await returnSummary(bytes,pin.trim()));
+      if(continuation)setReview(await continuationSummary(bytes,pin.trim()));
+      else if(isReturn)setReturns(await returnSummary(bytes,pin.trim()));
       else setValue(await traceSummary(bytes,pin.trim()));
     }
     catch{setError(true);}
@@ -292,5 +295,75 @@ function ReturnPanel({data:d}:{data:Awaited<ReturnType<typeof returnSummary>>}){
     </div>}
     <p className={muted}>Traced funds leave first. Return credit stays separate from service coverage. Native fees are outside this token selection.
       A documented destination does not establish control, coin provenance or actual recovery.</p>
+  </section>;
+}
+
+type Continuation=Awaited<ReturnType<typeof continuationSummary>>;
+function ContinuationPanel({result}:{result:Continuation}){
+  const d=result.data;
+  const link=(e:{href:string;tx:string;log:number})=>
+    <a className={mono+" text-teal-300 underline underline-offset-4"} title={e.tx}
+       href={e.href} rel="noreferrer noopener" target="_blank">{short(e.tx)} · log {e.log} ↗</a>;
+  const metric=(name:string,value:bigint)=><div className={box+" p-4"}>
+    <dt className={muted}>{name}</dt><dd className={mono+" mt-1 text-sm"}>{String(value)}</dd></div>;
+  return <section data-testid="continuation-panel" className="space-y-5 [overflow-wrap:anywhere]">
+    <header className={box+" p-5 space-y-2"}>
+      <div className="text-amber-200 text-sm">{warning}</div>
+      <h2 className="text-xl font-semibold">Token continuation · {d?.status??"held"}</h2>
+      {d?<><p>{d.network} · Blocks {d.seed.block}–{d.cutoff} · {d.asOf}</p>
+        <p className={mono}>Token · {d.asset}</p>
+        <p className="text-sm">Seed · {link(d.seed)} · {d.seedTier} movement</p></>:
+        <p className="text-amber-200">{result.reason==="missing"?"Missing evidence":"Conflicting or invalid evidence"}. Amounts unavailable.</p>}
+      <details className={muted}><summary className="cursor-pointer">Checkpoint and source report</summary>
+        <p className={mono}>Input SHA-256 · {result.checkpoint.packet}</p>
+        <p className={mono}>Report SHA-256 · {result.checkpoint.report}</p>
+        {d&&<p className={mono}>Cutoff hash · {d.blockHash}</p>}
+      </details>
+    </header>
+    {d&&<>
+      <div>
+        <h3 className="font-semibold">Selected principal · raw token units</h3>
+        <dl className="grid gap-2 mt-3 lg:grid-cols-3">
+          {metric("Seed credit",d.seed.raw)}{metric("Allocated through hop 2",d.allocated)}
+          {metric("No checked continuation",d.seed.raw-d.allocated)}
+        </dl>
+        <p className="mt-3 text-sm text-slate-300">Opening balances and terminal share unknown. Traced credits leave first in order.
+          Allocations are provisional even for Confirmed payments. Unallocated amounts can include unsupported paths.</p>
+      </div>
+      <div>
+        <h3 className="font-semibold">Observed activity · overlapping totals</h3>
+        <dl className="grid gap-2 mt-3 sm:grid-cols-2 lg:grid-cols-3">
+          {metric("Gross seed-wallet debits",d.gross)}{metric("Other seed-wallet credits",d.other)}
+          {metric("Principal in reviewed branches",d.reviewed)}
+          {metric("Direct sends at hop 2 · gross",d.observed)}
+          {metric("Seed outside reviewed branches",d.seed.raw-d.reviewed)}
+          {metric("Direct hop 2 fees · "+d.native+" wei",d.fees)}
+        </dl>
+        <p className={muted+" mt-3"}>{d.network==="Ethereum"?"Two history indexes compared for selected wallets.":"One history index. Onward allocations withheld."} Receipts support individual movements. History may be incomplete. Excluded debits are outside direct-send totals.</p>
+      </div>
+      <h3 className="font-semibold">Credits and later payments · {d.branches.length} branches</h3>
+      {d.branches.map(b=><article className={box+" p-5 space-y-3 text-sm"} key={b.wallet}>
+        <div className="flex items-start gap-3 flex-wrap justify-between">
+          <h4 className={mono}>{b.wallet}</h4>
+          <span className={b.state==="checked"?"text-teal-300":"text-amber-200"}>
+            {b.state==="reviewed-stop"?"Review stop":b.state==="checked"?"Allocation checked":
+              b.state==="single-index"?"Single index":"Unsupported branch"}</span>
+        </div>
+        <p>Other indexed credits excluded · <span className={mono}>{String(b.other)}</span></p>
+        {b.credits.map((c,i)=><div key={c.key} className="border-t border-slate-800 pt-3">
+          Credit {i+1} · {link(c)} · {c.tier} movement
+          <p className={mono}>Gross {String(c.raw)} · Assigned {String(c.assigned)} · Unextended {String(c.remaining)}</p>
+        </div>)}
+        {b.payments.map(p=><div key={p.key} className="border-t border-slate-800 pt-3">
+          Direct payment · {link(p)} · {p.tier} movement
+          <p className={mono}>To {p.recipient}</p>
+          <p className={mono}>Gross {String(p.raw)} · Allocated {String(p.used)} · Fee {String(p.fee)} {d.native} wei</p>
+          {p.claims.map(c=><p className={muted} key={c.key}>Credit {1+b.credits.findIndex(x=>x.key===c.key)} contributed {String(c.amount)} under FIFO</p>)}
+        </div>)}
+        {b.excluded.length>0&&<details><summary className="cursor-pointer text-amber-200">Excluded debits · {b.excluded.length}</summary>
+          {b.excluded.map(e=><p key={e.key} className={mono}>{link(e)} · {String(e.raw)}</p>)}
+        </details>}
+      </article>)}
+    </>}
   </section>;
 }
