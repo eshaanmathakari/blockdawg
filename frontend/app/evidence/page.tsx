@@ -4,7 +4,7 @@ import LedgerView from "./LedgerView";
 import {ledger, type Ledger} from "./ledger";
 import RevisionView from "./RevisionView";
 import {maxRevision} from "./revision";
-import IncidentView from "./IncidentView";
+import IncidentView, {SummaryFile} from "./IncidentView";
 import {incident, parseLocal, type IncidentReport} from "./incident";
 import FirstPass, {validTrace, type Trace} from "./FirstPass";
 import { useState } from "react";
@@ -71,6 +71,7 @@ function Rows({ rows }: { rows: Movement[] }) {
 }
 
 export default function Evidence() {
+  const [summary,setSummary]=useState<ArrayBuffer|null>(null);
   const [checks,setChecks]=useState<Ledger|null>(null);
   const [pair,setPair]=useState<{bytes:ArrayBuffer; demo:boolean}|null>(null);
   const [joint,setJoint]=useState<IncidentReport|null>(null);
@@ -81,6 +82,7 @@ export default function Evidence() {
   const [loading, setLoading] = useState(false);
 
   async function open(file: File) {
+    setSummary(null);
     setChecks(null);
     setPair(null);
     setJoint(null);
@@ -93,6 +95,7 @@ export default function Evidence() {
       if (file.size > 40_000_000) throw Error();
       const bytes=await file.arrayBuffer();
       const input = parseLocal(new TextDecoder("utf-8",{fatal:true}).decode(bytes)) as Record<string, unknown>;
+      if(input?.version==="trace-summary/1"){setSummary(bytes);return;}
       if(input?.version==="ethereum-ledger/1"){
         setChecks(ledger(input));
         return;
@@ -152,16 +155,17 @@ export default function Evidence() {
       <section className="py-8 flex flex-wrap items-center justify-between gap-5">
         <div>
           <p className="text-xs font-medium tracking-widest text-teal-300 uppercase">{pair ? "Pinned historical review" : joint ? "Multi-credit report" : trace ? "Historical trace · First pass" : "Private evidence · EVM"}</p>
-          <h1 className="text-3xl font-semibold mt-2">{checks ? "Historical ledger checks" : pair ? "Compare observations" : joint ? "Incident · "+joint.credits.length+" credits" : trace ? "Fund flow · "+trace.summary.hops+" hops" : data?.case ?? "Review a fund-flow report"}</h1>
+          <h1 className="text-3xl font-semibold mt-2">{summary ? "Historical trace summary" : checks ? "Historical ledger checks" : pair ? "Compare observations" : joint ? "Incident · "+joint.credits.length+" credits" : trace ? "Fund flow · "+trace.summary.hops+" hops" : data?.case ?? "Review a fund-flow report"}</h1>
           <p className="mt-2 text-sm text-slate-400">Open a local report, ledger check, revision or synthetic demo. No upload.</p>
         </div>
         <label className="flex gap-2 items-center py-3 px-4 rounded-lg font-semibold bg-teal-300 text-slate-950 cursor-pointer focus-within:ring-2 ring-white">
-          <FileJson size={18}/> {data || trace || joint || pair || checks ? "Change report" : "Open report"}
+          <FileJson size={18}/> {data || trace || joint || pair || checks || summary ? "Change report" : "Open report"}
           <input type="file" accept=".json" className="sr-only" disabled={loading}
             onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void open(file); }}/>
         </label>
       </section>
       {error && <p role="alert" className="text-amber-300">Unable to read this report. Choose a valid private evidence JSON file up to 40 MB, or a revision export up to 8 MB.</p>}
+      {summary && <SummaryFile bytes={summary}/>}
       {checks && <LedgerView review={checks}/>}
       {pair && <RevisionView {...pair}/>}
       {joint && <IncidentView report={joint}/>}

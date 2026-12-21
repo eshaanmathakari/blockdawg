@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {incident,decimal,parseLocal,warning} from "../app/evidence/incident.ts";
+import {incident,decimal,parseLocal,warning,traceSummary} from "../app/evidence/incident.ts";
 
 const id=(n,size=64)=>"0x"+n.toString(16).padStart(size,"0");
 const a=id(1,40),b=id(2,40),c=id(3,40),token=id(4,40);
@@ -144,4 +144,56 @@ test("large payments can be grouped without expanding their allocation rows in t
   const result=incident(r);
   assert.equal(result.payments,count);
   assert.equal(result.groups.length,1);
+});
+
+// Fictional native payments, one payment consumes two credits.
+function reviewed(){
+  const hint="2024-01-01T00:00:00Z",source="https://example.org/category";
+  const proof={source,observedAt:hint,collectedAt:hint,pageSHA256:"f".repeat(64),
+    archive:"https://web.archive.org/web/20240101000000/"+source};
+  return {version:"trace-summary/1",notice:warning,trace:fixture(),registryPin:"c".repeat(64),
+    packetPin:"a".repeat(64),ledgerPin:"b".repeat(64),maxAgeDays:90,
+    summary:{block:9,first:hint,through:"2024-01-03T00:00:00Z",asOf:"2024-01-04T00:00:00Z",
+      indexes:"partial",review:"partial",state:"eligible",categories:{bridge:"10"},excluded:0,
+      mixed:true,unrelated:true,conflicts:0,principal:"11",fees:"0",unclassified:"1",credited:"10",
+      confirmed:"10",share:"90.90909%"},
+    destinations:[{address:c,category:"bridge",chainId:1,raw:"10",confirmed:"10",validFrom:hint,
+      validUntil:"2024-02-01T00:00:00Z",addressSource:proof,categorySource:{...proof}}]};
+}
+async function openSummary(doc,pin){
+  const bytes=new TextEncoder().encode(JSON.stringify(doc)).buffer;
+  return traceSummary(bytes,pin??Buffer.from(await crypto.subtle.digest("SHA-256",bytes)).toString("hex"));
+}
+test("summary binds both credit lots to one dated payment and preserves the warning",async()=>{
+  const {summary:s}=await openSummary(reviewed());
+  assert.equal(s.byAddress.get(c),"bridge");
+  assert.equal(s.credited,"10");
+  assert.equal(s.review,"partial");
+  assert.ok(s.mixed && s.unrelated);
+});
+test("untrusted or malformed summaries never supply categories",async()=>{
+  await assert.rejects(openSummary(reviewed(),"f".repeat(64)));
+  for(const change of [
+    d=>delete d.destinations,d=>d.destinations.push({...d.destinations[0],category:"exchange"}),
+    d=>d.destinations[0].address=b,d=>d.destinations[0].chainId=137,d=>d.summary.block++,
+    d=>d.destinations[0].categorySource.source="javascript:invalid",
+    d=>d.destinations[0].validUntil=d.summary.through,d=>d.maxAgeDays=1,
+    d=>d.destinations[0].addressSource.observedAt=d.summary.asOf,
+    d=>d.summary.review="held",d=>d.summary.conflicts=1,d=>d.summary.unclassified="0",
+    d=>d.summary.credited="11",d=>d.summary.share="100%",d=>d.destinations[0].confirmed="0",
+    d=>d.registryPin=null,d=>d.summary.categories.bridge="12",d=>d.trace.movements[0].amount=8
+  ]){
+    const doc=reviewed();change(doc);await assert.rejects(openSummary(doc));
+  }
+});
+test("absence, zero eligible destinations and held evidence remain distinct",async()=>{
+  for(const state of ["unavailable","no-eligible","withheld"]){
+    const doc=reviewed();
+    Object.assign(doc.summary,{state,credited:"0",confirmed:"0",unclassified:"11",categories:{},share:"0.00000%"});
+    doc.destinations=[];
+    if(state==="unavailable")Object.assign(doc,{registryPin:null,maxAgeDays:null});
+    if(state==="withheld")Object.assign(doc.summary,{review:"held",indexes:"held",conflicts:1});
+    const {summary}=await openSummary(doc);
+    assert.equal(summary.state,state);assert.equal(summary.claims.length,0);
+  }
 });

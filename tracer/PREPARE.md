@@ -151,3 +151,17 @@ For a prepared capture use `--replay "$EVIDENCE" --pin "$CAPTURE_PIN"` instead. 
 * The range is the full inclusive observation for each expanded Ethereum wallet with plain code and matching nonce checks. SQD address and topic streams are compared with Routescan account pages (tokentx and txlistinternal, ascending, 10,000 rows per page to a short page). Only three-topic Transfer records and positive non-root CALL values are in scope. Other balance changes and token mechanics remain unknown.
 * Check both range boundaries before interpreting counts. Missing filters, unfinished pages and unsupported ranges leave coverage unknown. Matching rows alone cannot establish absence of other events. A self-transfer contributes to both directions. Counts of comparison groups can differ from counts of raw rows.
 * Exact matches require the same transaction hash, block, transaction position, log index or execution path, parties, asset and raw amount. When an account row lacks a position, a unique corresponding receipt log or successful trace credit can supply it. An explorer trace ID is never an execution path. Duplicate and unresolved groups retain their observations and stay partial. An observation on just one covered side or a conflict holds the supplemental review. Partial and held results exit 2. Review the accounting and index statuses separately. Agreement does not establish independent upstreams, allocation or provenance.
+
+## Open the latest reviewed Ethereum trace
+
+For a private version 1 packet, run this offline command with its separately trusted input digest.
+
+```sh
+python3 -B tracer/prepare_packet.py --packet "$CASE" --pin "$PACKET_PIN" --out "$NEW_DIRECTORY"
+```
+
+This is equivalent to adding `--compare-indexes`. For preparation or updates with other ledger options, explicitly include `--compare-indexes` to request the same summary. A held base review stops before export. Exit 2 can still produce a partial or held supplemental review. Disregard incomplete output on exit 1.
+
+Read `SUMMARY.md` or open `summary.json` in the local `/evidence` page and enter the **summaryPin** printed by the trusted CLI. Keep the pin separately. A checksum binds the file to that run. The browser does not authenticate the operator or query the chain. The export is limited to 40 MB. For an oversized export the terminal still returns `traceSummary`.
+
+Selected principal includes allocated fees. Dated credit and unclassified principal exclude those fees. The percentage uses the full selected principal. A category requires a reviewed registry and evidence covering the observation. Late, expired, revoked or contradictory records cannot add credit. A held review withholds service credit. Missing required evidence rejects the packet. An absent optional registry means unavailable, and zero credited never establishes zero actual service exposure. A standalone `incident.json` retains its original trace stops and excludes this dated overlay.

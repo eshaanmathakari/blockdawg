@@ -47,6 +47,9 @@ def enabled(a):
     if a.ledger_from:
         packet.private(a.ledger_from.absolute())
         require(not a.out.absolute().is_relative_to(a.ledger_from.absolute()), "separate output")
+    if getattr(a, "packet", None) and not live and not a.ledger_from:
+        # Bare packet review is offline. Keep legacy collection and journal profiles unchanged.
+        a.compare_indexes = True
     active = live or bool(a.ledger_from) or a.compare_indexes
     require(active or not (prior or getattr(a, "packet", None)), "ledger mode required")
     if active and hasattr(a, "prior"):
@@ -354,6 +357,9 @@ def integrate(args, output, history, *, update=False, prior_rows=(), allowance=5
         manifest = folder/"packet"/name/"scope.json"
         binding = sha(read_input(folder/"result.json"))
     review = collect(args, folder/"packet"/name, manifest, history, binding, prior_rows, allowance)
+    if args.compare_indexes:
+        from service_summary import export
+        review.update(export(args.out.absolute(), name, packet_source, review))
     base = output["newAttempts"]
     return dict(output, accountingStatus=output["status"], newBaseAttempts=base,
                 newAttempts=base+review["newLedgerAttempts"], **review)

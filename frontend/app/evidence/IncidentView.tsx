@@ -2,7 +2,7 @@
 
 import {useState, type ReactNode} from "react";
 import {ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Layers, ShieldAlert} from "lucide-react";
-import {decimal, warning, type IncidentReport} from "./incident";
+import {decimal, warning, traceSummary, type DatedSummary, type IncidentReport} from "./incident";
 
 const short=(s:string)=>s.length<18?s:s.slice(0,9)+"…"+s.slice(-6);
 const button="rounded-lg border border-slate-700 px-3 py-2 text-sm hover:border-teal-400 focus-visible:ring-2 focus-visible:ring-teal-300 disabled:opacity-40";
@@ -76,7 +76,7 @@ function Payments({group,link,amount}:{group:Group;link:(tx:string)=>ReactNode;a
   </div>;
 }
 
-export default function IncidentView({report:r}:{report:IncidentReport}){
+export default function IncidentView({report:r,summary}:{report:IncidentReport;summary?:DatedSummary}){
   const [precision,setPrecision]=useState(new Map<string,number>());
   const [tab,choose]=useState("Payments");
   const [picked,pick]=useState(0);
@@ -100,7 +100,7 @@ export default function IncidentView({report:r}:{report:IncidentReport}){
       <span>{r.name} · Through block {r.cutoff} · {r.attempts} recorded requests</span>
       <span className="flex gap-2 items-center text-amber-200"><ShieldAlert size={16}/>{warning}</span>
     </div>
-    <section className={box+" p-5 space-y-4"}>
+    {summary?<ServicePanel s={summary} asset={current}/>:<section className={box+" p-5 space-y-4"}>
       <div className="flex flex-wrap items-center gap-3 justify-between">
         <h2 className="flex items-center gap-2 font-semibold"><Layers size={18} className="text-teal-300"/> Original asset totals</h2>
         {r.assets.length>1&&<select aria-label="Original asset" value={picked} className={button+" max-w-full bg-slate-950"}
@@ -124,9 +124,9 @@ export default function IncidentView({report:r}:{report:IncidentReport}){
             <p className={muted+" mb-1"}>{key}</p>{amount(v,current.asset)}
           </div>)}
       </div>
-      <p className="text-sm text-teal-200">{current.share}% of this principal at labelled endings</p>
-      <p className={muted}>Fees and endings reconcile to principal in original units. Activity below includes all assets. Amounts at different hops overlap.</p>
-    </section>
+      <p className="text-sm text-teal-200">{current.share}% of this principal at trace-labelled endings</p>
+      <p className={muted}>Fees and endings reconcile to principal in original units. Dated service evidence is unavailable in this standalone trace. Open summary.json for reviewed destinations. Activity below includes all assets. Amounts at different hops overlap.</p>
+    </section>}
     <div className="flex flex-wrap items-center gap-3 text-sm">
       <Tier value="Confirmed"/> {r.confirmed} <Tier value="Probable"/> {r.payments-r.confirmed}
       <span className="text-slate-300">{r.hashes} payment {r.hashes===1?"hash":"hashes"} · {r.shared} shared {r.shared===1?"payment":"payments"}</span>
@@ -174,7 +174,8 @@ export default function IncidentView({report:r}:{report:IncidentReport}){
       <h2 className="font-semibold">Balances at cutoff</h2>
       <p className={muted}>Grouped by address, current asset, original asset and stop reason. The report leaves later activity unresolved.</p>
       <Pages items={r.balances} unit="balances" render={x=><div className={box+" p-4 space-y-2"}>
-        <p className={x.source?"text-teal-200":"text-amber-200"}>{x.reason}</p>
+        {summary?.byAddress.has(x.address)&&<p className="text-teal-200">Dated category · {summary.byAddress.get(x.address)}</p>}
+        <p className={x.source?"text-teal-200":"text-amber-200"}>{summary?"Trace stop · ":""}{x.reason}</p>
         <div className={mono}>{x.address}</div>
         {amount(String(x.raw),x.asset)}
         <p className={muted}>Asset {x.asset}<br/>Original basis {x.basis} raw {x.basisAsset} · Credits {x.origins.join(", ")}</p>
@@ -189,4 +190,64 @@ export default function IncidentView({report:r}:{report:IncidentReport}){
       <Pages items={r.issues} unit="recorded issues" render={x=><p className="text-amber-200">{x}</p>}/>
     </section>}
   </article>;
+}
+
+export function SummaryFile({bytes}:{bytes:ArrayBuffer}){
+  const [pin,setPin]=useState("");
+  const [error,setError]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [value,setValue]=useState<Awaited<ReturnType<typeof traceSummary>>|null>(null);
+  if(value)return <IncidentView {...value}/>;
+  return <form className={box+" p-6 space-y-4"} onSubmit={async e=>{
+    e.preventDefault();
+    if(busy)return;
+    setBusy(true);setError(false);
+    try{setValue(await traceSummary(bytes,pin.trim()));}
+    catch{setError(true);}
+    finally{setBusy(false);}
+  }}>
+    <label className="font-semibold" htmlFor="summary-pin">Summary SHA-256</label>
+    <p className="text-sm text-slate-300">Enter the summaryPin from the trusted CLI run. The check stays on this device.</p>
+    <input id="summary-pin" disabled={busy} maxLength={66} autoComplete="off" spellCheck={false} autoCapitalize="none"
+      className={button+" block bg-slate-950 font-mono w-full"} value={pin} onChange={e=>setPin(e.target.value)}/>
+    <button disabled={busy||!pin.trim()} className={button+" bg-teal-300 text-slate-950 font-semibold"}>Verify summary</button>
+    {error&&<p role="alert" className="text-amber-300">Checksum mismatch or inconsistent summary. Check the file and pin on localhost or HTTPS.</p>}
+  </form>;
+}
+
+function ServicePanel({s,asset}:{s:DatedSummary;asset:IncidentReport["assets"][number]}){
+  const title=s.state==="eligible"?"Dated service destinations":s.state==="withheld"?"Service credit withheld":
+    s.state==="unavailable"?"Dated evidence unavailable":"No eligible dated destinations";
+  const fmt=(v:string)=>decimal(v,18)+" ETH";
+  return <section className={box+" p-5 space-y-4 [overflow-wrap:anywhere]"} data-testid="service-panel">
+    <div className="flex flex-wrap gap-3 items-center justify-between">
+      <h2 className="text-lg font-semibold">{title}</h2>
+      <span className={"rounded-md px-3 py-1 text-sm font-semibold "+(s.review==="reconciled"?"bg-teal-300/10 text-teal-200":"bg-amber-300/10 text-amber-200")}>
+        Review · {s.review}</span>
+    </div>
+    <div className="text-sm text-slate-300 space-y-1">
+      <p>Information as of {s.asOf} · Ledger through {s.through}</p>
+      <p>Accounting reconciled · Indexes {s.indexes} · {s.conflicts} conflicts · {s.excluded} excluded destinations</p>
+      {(s.mixed||s.unrelated)&&<p className="text-amber-200">{s.mixed?"Mixed balances flagged. ":""}{s.unrelated?"Unrelated credits observed.":""}</p>}
+    </div>
+    <p className="text-sm"><strong className="text-2xl text-teal-200 tabular-nums">{s.share}</strong> credited to sourced categories</p>
+    <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {([["Selected principal",asset.principal],["Allocated fees",asset.fees],["Credited",s.credited],["Unclassified",s.unclassified]]).map(([key,v])=>
+        <div key={key} className="min-w-0 border-t border-slate-700 pt-3">
+          <dt className={muted}>{key}</dt><dd className="font-semibold tabular-nums">{fmt(v)}</dd><dd className={mono+" text-slate-400"}>{v} wei</dd>
+        </div>)}
+    </dl>
+    {s.claims.length>0&&<>
+      <div className="flex flex-wrap gap-3">{[...s.categories].map(([k,v])=>
+        <span className="text-sm text-teal-200 bg-teal-300/10 rounded-md px-3 py-2" key={k}>{k} · {fmt(String(v))}</span>)}</div>
+      <p className="text-sm">{fmt(s.confirmed)} on Confirmed final payments. Any remaining credit uses Probable payments.</p>
+      <details><summary className="cursor-pointer text-sm">Dated sources · {s.claims.length}</summary>
+        <Pages items={s.claims} unit="destinations" render={c=><div className="border-t border-slate-800 py-3 space-y-1">
+          <p>{c.kind} · {fmt(c.amount)}</p><p className={mono}>{c.address}</p>
+          {c.sources.map((v,i)=><p key={i} className={muted}>{i?"Category":"Address"} observed {v.seen} · {v.url}</p>)}
+        </div>}/>
+      </details>
+    </>}
+    <p className={muted}>Fees consume principal separately. Traced funds leave first. Actual service coverage is unknown, even with zero credited. Destination categories do not prove service use, identity or coin provenance.</p>
+  </section>;
 }

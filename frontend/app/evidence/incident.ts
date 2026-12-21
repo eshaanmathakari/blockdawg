@@ -277,3 +277,88 @@ export function incident(value:unknown) {
     balances:[...balances.values()].map(x=>({...x,basis:scalar(x.basis),origins:[...x.origins]}))};
 }
 export type IncidentReport=ReturnType<typeof incident>;
+
+// A trusted external pin binds the packet review, including its exclusions, to these exact bytes.
+// Independently recompute displayed totals and match each accepted terminal to its payment lots.
+export async function traceSummary(bytes:ArrayBuffer,pin:string){
+  requireFact(bytes.byteLength<=40_000_000 && /^[a-f0-9]{64}$/.test(pin));
+  const hash=await crypto.subtle.digest("SHA-256",bytes);
+  requireFact(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join("")===pin);
+  const d=obj(parseLocal(new TextDecoder("utf-8",{fatal:true}).decode(bytes)));
+  const digest=(v:unknown)=>requireFact(/^[a-f0-9]{64}$/.test(text(v,64)));
+  const stamp=(v:unknown)=>{
+    const s=text(v,20);
+    requireFact(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(s) &&
+      new Date(s).toISOString()===s.slice(0,-1)+".000Z");
+    return s;
+  };
+  requireFact(d.version==="trace-summary/1" && d.notice===warning);
+  digest(d.packetPin);digest(d.ledgerPin);
+  const trace=obj(d.trace),r=incident(trace),s=obj(d.summary),asset=r.assets[0];
+  requireFact(trace.chainId===1 && r.assets.length===1 && asset.asset==="ETH" &&
+    asset.labelled==="0" && asset.principal===s.principal && asset.fees===s.fees && s.block===r.cutoff);
+  const review=text(s.review), indexes=text(s.indexes), conflicts=integer(s.conflicts),excluded=integer(s.excluded);
+  requireFact(["held","partial","reconciled"].includes(review) &&
+    ["held","partial","compared","not-checked"].includes(indexes) &&
+    (!conflicts || indexes==="held") && (indexes!=="held" || review==="held") &&
+    (indexes!=="partial" || review!=="reconciled"));
+  const first=stamp(s.first),through=stamp(s.through),asOf=stamp(s.asOf);
+  requireFact(first<=through && through<=asOf && typeof s.mixed==="boolean" && typeof s.unrelated==="boolean");
+  const rows=list(d.destinations,5000);
+  const available=d.registryPin!==null;
+  if(available)digest(d.registryPin);
+  const days=available?integer(d.maxAgeDays,365):0;
+  requireFact(available?days>0:d.maxAgeDays===null && !excluded);
+  const state=!available?"unavailable":review==="held"?"withheld":rows.length?"eligible":"no-eligible";
+  requireFact(state===s.state && (state==="eligible" || rows.length===0));
+  const source=(v:unknown)=>{
+    const a=obj(v),url=text(a.source,512),seen=stamp(a.observedAt);
+    requireFact(/^https:\/\/(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,63}\/[A-Za-z0-9/_-]+$/.test(url) &&
+      a.archive==="https://web.archive.org/web/"+seen.replace(/\D/g,"")+"/"+url &&
+      seen<=first && seen<=stamp(a.collectedAt));
+    digest(a.pageSHA256);
+    return {url,seen};
+  };
+  const spent=new Set(r.credits.map(c=>c.to)),funded=new Map<string,bigint>();
+  const confirmed=new Map<string,bigint>(),ending=new Map<string,bigint>();
+  const addTo=(m:Map<string,bigint>,k:string,v:bigint)=>m.set(k,(m.get(k)??zero)+v);
+  for(const g of r.groups){
+    requireFact(g.asset==="ETH");
+    spent.add(g.from);
+    for(const p of g.payments){
+      requireFact(p.parts.every(x=>!x.swap));
+      addTo(funded,g.to,p.total);
+      if(p.tier==="Confirmed")addTo(confirmed,g.to,p.total);
+    }
+  }
+  for(const b of r.balances)addTo(ending,b.address,units(b.basis));
+  const categories=new Map<string,bigint>(),byAddress=new Map<string,string>();
+  let credited=zero,direct=zero;
+  const claims=rows.map(value=>{
+    const c=obj(value),address=hex(c.address),kind=text(c.category);
+    const a=source(c.addressSource),b=source(c.categorySource);
+    const latest=a.seen>b.seen?a.seen:b.seen;
+    requireFact(c.chainId===1 && ["exchange","bridge","mixer"].includes(kind) &&
+      !byAddress.has(address) && !spent.has(address) && stamp(c.validFrom)<=first &&
+      stamp(c.validUntil)>through && Date.parse(through)-Date.parse(latest)<days*86400000);
+    const raw=units(c.raw,true), verified=units(c.confirmed);
+    requireFact(ending.get(address)===raw && funded.get(address)===raw &&
+      (confirmed.get(address)??zero)===verified);
+    byAddress.set(address,kind);
+    addTo(categories,kind,raw);
+    credited+=raw;direct+=verified;
+    return {address,kind,amount:String(raw),sources:[a,b]};
+  });
+  const totals=obj(s.categories);
+  requireFact(Object.keys(totals).length===categories.size &&
+    [...categories].every(([k,v])=>Object.hasOwn(totals,k)&&totals[k]===String(v)));
+  const principal=units(asset.principal,true),other=principal-credited-units(asset.fees);
+  const rounded=String((credited*BigInt(10000000)+principal/BigInt(2))/principal).padStart(6,"0");
+  const share=rounded.slice(0,-5)+"."+rounded.slice(-5)+"%";
+  requireFact(other>=zero && s.credited===String(credited) && s.confirmed===String(direct) &&
+    s.unclassified===String(other) && share===s.share);
+  return {report:r,summary:{asOf,through,review,indexes,conflicts,state,share,claims,categories,
+    excluded,byAddress,credited:String(credited),unclassified:String(other),confirmed:String(direct),
+    mixed:s.mixed,unrelated:s.unrelated}};
+}
+export type DatedSummary=Awaited<ReturnType<typeof traceSummary>>["summary"];
