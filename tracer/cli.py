@@ -32,6 +32,31 @@ def cached_scope(t,root,start,end):
             for b in r['value']:
                 if start<=b['header']['number']<=end:yield b
 
+def single_report(t,seed,seedrows,end,a,prior=(),*,use_labels=True):
+    """Shared traversal, disagreement handling and rendering for a single historical seed."""
+    if use_labels:
+        data=run(t,seed,seedrows,end,a.hops,a.floor,a.index_fallback,prior)
+    else:
+        credits=[(seed,seedrows,t.seed_source,{})]
+        data=run_many(t,credits,end,a.hops,a.floor,a.index_fallback,prior,use_labels=False)[0]
+    book,alloc=data[:2]
+    probes=annotate(t,seed,book,alloc)
+    if any(x['confidence']=='Disputed' for x in alloc['flows']):
+        conflict={x['tx'] for x in alloc['flows'] if x['confidence']=='Disputed'}
+        data=list(data)
+        data[1]=allocate(seed,[e for e in book.events() if e['tx'] not in conflict],data[5],
+            set(data[3])|set(data[4]),a.hops,book.external.values())
+        annotate(t,seed,book,data[1])
+    note=('SQD capacity interruptions. Used Routescan history with partial SQD cross-checks.'
+          if a.index_fallback else 'SQD stream and Routescan index. See issues for gaps.')
+    if a.index_fallback and not prior:
+        note="Routescan history. No cached SQD history was used. See issues for gaps."
+    statement=dict(total=t.calls,byProvider=t.counts,reason=a.reason,budget=a.budget,checkedTransactions=probes,
+        note=note+' Cached attempts include prior source checks and retries.',
+        sqdThrough=max((b['header']['number'] for b in prior),default=None))
+    return render(make(seed,end,a.hops,a.floor,data,statement),a.chain)
+
+
 def main():
     if "--routescan-first" in sys.argv[1:]:
         from route_review import main as review
@@ -116,23 +141,7 @@ def main():
         write(a.out/'history.json',obj)
         print(info)
         return
-    data=run(t,seed,seedrows,end,a.hops,a.floor,a.index_fallback,prior)
-    book,alloc=data[:2]
-    probes=annotate(t,seed,book,alloc)
-    if any(x['confidence']=='Disputed' for x in alloc['flows']):
-        conflict={x['tx'] for x in alloc['flows'] if x['confidence']=='Disputed'}
-        data=list(data)
-        data[1]=allocate(seed,[e for e in book.events() if e['tx'] not in conflict],data[5],
-            set(data[3])|set(data[4]),a.hops,book.external.values())
-        annotate(t,seed,book,data[1])
-    note=('SQD capacity interruptions. Used Routescan history with partial SQD cross-checks.'
-          if a.index_fallback else 'SQD stream and Routescan index. See issues for gaps.')
-    if a.index_fallback and not prior:
-        note="Routescan history. No cached SQD history was used. See issues for gaps."
-    statement=dict(total=t.calls,byProvider=t.counts,reason=a.reason,budget=a.budget,checkedTransactions=probes,
-        note=note+' Cached attempts include prior source checks and retries.',
-        sqdThrough=max((b['header']['number'] for b in prior),default=None))
-    report=render(make(seed,end,a.hops,a.floor,data,statement),a.chain)
+    report=single_report(t,seed,seedrows,end,a,prior)
     a.out.mkdir(parents=True)
     if a.bridge:
         from bridge import review

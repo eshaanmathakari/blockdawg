@@ -2,6 +2,73 @@
 
 Use Python 3.12 and pycryptodome==3.23.0. This command reads bounded public ledger records once or replays saved evidence offline. It never downloads the feed or source links, follows redirects, polls for new incidents, opens a wallet, runs contract calls or publishes. Keep inputs and results on private storage outside Git in separate directories without symlinks. Choose a fresh destination under an existing parent for each run.
 
+## One reviewed token seed
+
+For a confirmed historical Ethereum token incident, use a private folder
+containing only an operator-reviewed `plan.json`. Keep the plan SHA-256
+from that review. The source link is a citation and is never fetched.
+There is no separate label file or list of onward transactions.
+
+```sh
+python3 tracer/prepare_packet.py --token-seed --acquire "$PLAN_DIR" --pin "$PLAN_SHA" --out "$RUN"
+```
+
+The Ethereum plan is a single JSON object with the following exact keys.
+Use lower-case 0x hex for addresses and hashes.
+
+| Keys | Meaning |
+|---|---|
+| `version`, `chainId` | `ethereum-token-review/1`, integer 1 |
+| `incident`, `source` | Short incident title and reviewed public HTTPS citation without query or fragment |
+| `publishedDay`, `reviewedAt` | Publication day YYYY-MM-DD and UTC review timestamp, including seconds and Z |
+| `tx`, `block`, `blockHash`, `index`, `logIndex` | Seed transaction hash, integer block, block hash, integer transaction position and integer block-wide Transfer log position |
+| `asset`, `sender`, `recipient`, `raw` | Token contract, exact log sender and recipient, positive raw quantity as a decimal string |
+| `through`, `throughHash` | Inclusive block and hash, at most 100,000 blocks after the seed and at least seven days before review |
+| `traceBudget`, `maxAttempts` | Integer HTTP attempt caps including retries. Reserve part of the overall cap for checks. Require 1 ≤ traceBudget < maxAttempts ≤ 500. |
+
+The command checks the unique seed receipt against the approval, acquires
+bounded history, rebuilds the trace offline and checks selected direct
+continuations against the evidence. It uses two hops and the 0.1% address
+floor. See [second-wallet review](#prepare-a-second-wallet-token-review)
+for required indexes, supplementary methods and branch limits. Unsupported
+or ambiguous records can stop the run. There is no service registry in this
+profile. Unchecked amounts do not establish holdings, terminal credit or
+coin provenance.
+
+Read `status.json` and the JSON line on stdout. This profile uses **2**
+for a partial report, **3** for a hold and **1** for rejected input or
+an invalid run. Invalid command syntax is a parser error. Always inspect
+the saved status before using an output. A partial report includes
+`result/report.md`, `result/report.json` and the checked subset in
+`review/summary.json`. Open the graph or summary locally on `/evidence`.
+Enter the printed summaryPin for the summary. A hold can have a review
+without a usable graph. Never add the graph amounts to the checked amounts.
+
+Pass `--ledger-calls N` to pause after N supplemental attempts. Retain
+the printed capturePin from the trusted run. Use a fresh output path for
+each command. Replay requires only the capture, with no existing report.
+
+```sh
+python3 tracer/prepare_packet.py --token-seed --replay "$RUN/capture" --pin "$CAPTURE_PIN" --out "$COPY"
+python3 tracer/prepare_packet.py --token-seed --supplement "$RUN/capture" --pin "$CAPTURE_PIN" --out "$NEXT"
+```
+
+Only the second command permits further public reads. It resumes a sealed
+supplemental checkpoint within the original budget. It cannot extend
+the interval, restart an interrupted initial trace or remedy a missing
+index. A refusal ends acquisition. Do not start another run around it.
+
+For the existing BNB Chain `bnb-token-review/2` input, add `--bnb-token`
+to acquisition or replay. Keep the original plan schema including the
+explicit `observeOnly` list. The original report stays in
+`observation/review/`. The separate continuation review stays held with
+one history index. BNB supports replay only after acquisition.
+
+For a network-isolated synthetic acquisition, resume and replay exercise,
+run `python3 -B -S -m unittest discover -s tracer -p test_reviewed_token.py -v`.
+It uses generated responses in temporary storage. No provider or credentials
+are needed.
+
 ## Approve the scope
 
 Create a directory with exactly three files. Use unchanged feed.gz and links.json from the [reviewed source format](MULTI_HANDOFF.md). Verify the historical incident, eligible feed row, source dates and explicit initial credits independently. Put these exact fields in plan.json.

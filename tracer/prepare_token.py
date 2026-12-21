@@ -20,16 +20,26 @@ from reporting import WARNING, write
 def approve(raw, pin):
     require(sha(raw) == pin, "plan pin")
     p = parse(raw)
-    extended = p.get("version") == "bnb-token-review/2" if type(p) is dict else False
+    return validate_plan(p)
+
+
+def validate_plan(p, *, ethereum=False):
+    require(type(p) is dict, "plan object")
+    extended = not ethereum and p.get("version") == "bnb-token-review/2"
     if extended:
         stops = p.get("observeOnly")
         require(type(stops) is list and len(stops) <= 64 and
                 all(re.fullmatch(ADDRESS, w) for w in stops) and
                 stops == sorted(set(stops)), "invalid stops")
+    extra = " traceBudget" if ethereum else (" observeOnly" if extended else "")
     exact(p, "version incident source publishedDay reviewedAt chainId tx block blockHash index "
-          "logIndex asset sender recipient raw through throughHash maxAttempts"+(" observeOnly" if extended else ""), "review fields")
-    require((extended or p["version"] == "bnb-token-review/1") and p["chainId"] == 56
-            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,95}", p["incident"])
+          "logIndex asset sender recipient raw through throughHash maxAttempts"+extra, "review fields")
+    if ethereum:
+        require(p["version"] == "ethereum-token-review/1" and p["chainId"] == 1
+                and type(p["traceBudget"]) is int and 1 <= p["traceBudget"] < p["maxAttempts"], "trace budget")
+    else:
+        require((extended or p["version"] == "bnb-token-review/1") and p["chainId"] == 56, "BNB review")
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,95}", p["incident"])
             and len(p["source"]) <= 512
             and re.fullmatch(r"https://(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,63}/[A-Za-z0-9/_-]+", p["source"])
             and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", p["publishedDay"])
@@ -37,7 +47,8 @@ def approve(raw, pin):
             "review scope")
     for field, pattern in (("tx", HASH), ("blockHash", HASH), ("throughHash", HASH),
                            ("sender", ADDRESS), ("recipient", ADDRESS), ("asset", ADDRESS)):
-        require(re.fullmatch(pattern, p[field]) and int(p[field], 16), "invalid identifier")
+        require(re.fullmatch(pattern, p[field]) and
+                (int(p[field], 16) or (ethereum and field == "sender")), "invalid identifier")
     require(all(type(p[k]) is int and 0 <= p[k] < 2**63
                 for k in ("block", "through", "index", "logIndex", "maxAttempts"))
             and 0 < p["block"] <= p["through"] <= p["block"]+100000

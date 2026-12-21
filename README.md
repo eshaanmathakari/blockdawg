@@ -2,6 +2,22 @@
 
 Trace historical public transfers from reviewed credits, check the accounting against saved records and compare two cutoffs locally. Every allocation uses a stated first-out convention. It cannot establish ownership, guilt or which coins moved.
 
+## From a reviewed token seed
+
+Use the [one-command historical review](tracer/PREPARE.md#one-reviewed-token-seed)
+with a pinned private plan and a fixed cutoff.
+
+```sh
+python3 tracer/prepare_packet.py --token-seed --acquire "$PLAN_DIR" --pin "$PLAN_SHA" --out "$RUN"
+```
+
+Ethereum checks a bounded subset of direct second-hop payments.
+BNB Chain uses the additional `--bnb-token` flag and withholds onward
+allocation with one history index. Inspect `status.json` for partial
+(exit 2) or held (exit 3) results. The guide covers offline replay and
+resuming the Ethereum supplement. No closing balance or service classification
+is assumed.
+
 ## Try it offline
 
 From the repository root, use Python 3.12. The demo uses only the standard library and writes no persistent files by default. It runs the preparation, trace, independent accounting and revision code on generated inputs. No wallet, keys, services, Node installation or network access required.
