@@ -55,7 +55,7 @@ At most five retries follow transient transport errors, HTTP 429 or 5xx. Retry-A
 
 ## Pause and resume Polygon sender logs
 
-Use the same reviewed plan, private directories, quotas and historical cutoffs as above. The serial checkpoint reader supports Polygon direct token payments only. Ethereum graph runs and horizon extensions continue to use their existing commands. Use a single writer and a fresh directory per invocation on a local filesystem supporting directory fsync. Keep all checkpoint and source files outside Git.
+Use the same reviewed plan, private directories, quotas and historical cutoffs as above. The serial checkpoint reader supports Polygon direct token payments and Ethereum internal ETH selections. Use the same commands below for both. Horizon extensions remain separate. Use a single writer and a fresh directory per invocation on a local filesystem supporting directory fsync. Keep all checkpoint and source files outside Git.
 
 From the repository root, start a bounded request slice. Keep its printed checkpointPin separately. For a pause, copy that value into CHECKPOINT_PIN and run the second command with a new destination.
 
@@ -86,3 +86,18 @@ python3 -B tracer/resume_packet.py --start "$SOURCE" --pin "$PLAN_PIN" --history
 ```
 
 This reserves one extra budget slot for a possible interrupted legacy attempt. The operator must supply a trusted complete prefix. No tool can detect an omitted tail from an untrusted inventory. A held or unverified generation cannot authorize new requests. Keep unsuccessful attempts as evidence.
+
+### Ethereum address frontiers
+
+For an approved Ethereum source folder use the start and resume commands above. The output profile is `ethereum-checkpoint/1`. Use the original plan pin at start and the previous checkpoint pin on each resume. Use a fresh output folder even when replaying offline. Keep every input generation read-only.
+
+* The saved plan pins selected credits, block and time bounds, source inputs and total budget. The cursor binds the request journal and policy (eight hops, 0.1% aggregate floor, no labels). Each run rebuilds the queue from evidence. New state, index and payment requests are serial. Existing payment order can be accepted within the same recomputed batch. Other historical parallel orders may be incompatible.
+* Inspect `cursor.graph.waves` for planned and active accounts, the last SQD block accepted per wave (`through`), Routescan pages by account and action, and completion flags. A null boundary means no accepted page for that wave. Stream queries include both directions of transactions, internal calls and Transfer topics. A complete expansion requires the cutoff, closed index pages, agreeing outgoing external transaction sets and the expected nonce difference. These checks cannot establish full internal history. The service cutoff can leave a large index incomplete.
+* Check `expanded`, `stops`, `notes` and `finishedChecks` against `plannedChecks`. The checks count selected transaction lookups under the existing grouping policy. The event digest includes provider-specific index locations for consistency checks. Do not count those observations as separate payments. Duplicate pages, conflicting positive movements and unfinished branches cannot reconcile. A zero-value outer destination disagreement can remain in notes without allocating any value.
+* `traversalFinished` only covers acquisition. Require a reconciled packet separately. The cursor records provider attempts, RPC methods and remaining budget after any legacy uncertainty reserve. A pause has no completed packet. Never infer ownership or uninterrupted future inactivity from a stop.
+
+To extend an Ethereum pause offline with separately verified archived evidence, supply a longer **full prefix**. Both the old prefix and the next request must match. Use the independent archive digest procedure above. This import reserves one uncertain attempt and cannot be combined with fresh calls.
+
+```sh
+python3 -B tracer/resume_packet.py --resume "$FIRST" --pin "$CHECKPOINT_PIN" --history "$LONGER_HISTORY" --history-pin "$LONGER_PIN" --out "$SECOND"
+```

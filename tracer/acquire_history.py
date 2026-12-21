@@ -281,3 +281,5 @@ def collect(t, plan, doc, audit):
                            incident=True, use_labels=False)
         t.stage = "payments"
         check_allocations(t, [r[0] for r in credits], [list(r) for r in results], 8, incident=True)
+        if getattr(t, "graph", None):
+            t.graph.complete(results)

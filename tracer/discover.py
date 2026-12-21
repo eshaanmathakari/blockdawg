@@ -22,7 +22,7 @@ def read_index(t,book,addrs,start,end):
         except (Missing,KeyError,TypeError,ValueError) as exc:
             return [],f'{a} {action} {exc}'
     req=[(a,k) for a in sorted(addrs) for k in ('txlist','txlistinternal','tokentx')]
-    for rows,issue in parallel(query,req):
+    for rows,issue in (map(query,req) if getattr(t,"graph",None) else parallel(query,req)):
         if issue:book.issues.add(issue)
         book.add(rows,'Routescan')
 def from_sqd(t,book,addrs,start,end):
@@ -120,6 +120,8 @@ def run_many(t,credits,end,hops,floor,secondary=False,prior=(),incident=False,*,
         print('WAVE',len(expanded),'expand',len(todo),'edges',sum(len(r['flows']) for r in allocations),
               'calls',t.calls,flush=True)
         if not todo:break
+        graph=getattr(t,"graph",None)
+        if graph:graph.begin(todo)
         first={a:min(r['first'][a][0] for r in allocations if a in r['first']) for a in todo}
         fresh=state(t,[(a,first[a],start,end) for a in todo])
         states.update(fresh)
@@ -130,6 +132,7 @@ def run_many(t,credits,end,hops,floor,secondary=False,prior=(),incident=False,*,
                 book.issues.add(a+' downstream code unavailable. Stopped before history expansion.')
             elif s['nonceStart'] is not None and s['nonceEnd'] is not None and s['nonceEnd']-s['nonceStart']>5000:skip[a]='service, unlabelled'
         active=sorted(set(todo)-set(skip))
+        if graph:graph.active(active,skip)
         if active:
             if not secondary:
                 through=from_sqd(t,book,active,start,end)
@@ -140,6 +143,7 @@ def run_many(t,credits,end,hops,floor,secondary=False,prior=(),incident=False,*,
                 states[a].update(completeness(book,a,states[a]))
                 if len(book.accounts[a])>5000:skip[a]='service, unlabelled'
                 else:expanded.add(a)
+        if graph:graph.finish(expanded,skip,states,book)
         stops.update(skip)
     results=[]
     for allocation in allocations:

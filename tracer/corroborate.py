@@ -17,6 +17,8 @@ def corroborate(t,flows,seed):
             if not isinstance(res,list) or res[0]['hash']!=h:return h,[]
             return h,list(rpc_rows(res[0],res[1],res[2] if len(res)>2 else []))
         except (Missing,KeyError,TypeError,ValueError):return h,[]
+    if getattr(t,"graph",None):
+        return dict(map(query,t.graph.payment_order(picks,t.captured_order)))
     return dict(parallel(query,sorted(picks)))
 
 def annotate(t,seed,book,allocation):

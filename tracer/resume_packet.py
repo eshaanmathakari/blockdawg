@@ -1,4 +1,4 @@
-"""Append-only checkpoints for reviewed historical Polygon sender logs."""
+"""Append-only checkpoints for reviewed historical Polygon logs and Ethereum graphs."""
 import argparse
 import gzip
 import io
@@ -9,11 +9,14 @@ import re
 import signal
 import sys
 import time
+import tempfile
+from contextlib import redirect_stdout
 
 import packet
 import prepare_packet as pp
 from acquire_history import INTERVAL, PublicTape, Stop, collect, now
 from fetch import encode, number
+from graph_checkpoint import Graph, GraphError
 from handoff import instant, read_input, sha
 from reconcile import LIMIT, parse, require
 from reporting import WARNING, write
@@ -82,6 +85,22 @@ class Cursor(PublicTape):
         self.seen = set()
         self.start_live = None
         self.not_before = 0
+        self.graph = None
+        self.captured_order = {}
+        if self.chain == 1:
+            for i in range(1, len(pins)+1):
+                q = unpack(read_input(prior/f"{i:05d}.gz", LIMIT))["payload"]
+                if type(q) is list and q and q[0]["method"] == "eth_getTransactionByHash":
+                    self.captured_order.setdefault(q[0]["params"][0], i)
+
+    def ask(self, host, suffix="", payload=None):
+        value = super().ask(host, suffix, payload)
+        if self.graph:
+            try:
+                self.graph.observe(host, self.hosts[host]+suffix, payload, value)
+            except pp.INVALID as exc:
+                raise GraphError("malformed-graph-observation") from exc
+        return value
 
     def intent(self, slot, key):
         self.pending = encode([self.last_pin, slot, key])
@@ -171,19 +190,48 @@ class Cursor(PublicTape):
 
 
 def progress(t):
-    return dict(stage=t.stage, senderPagesThrough=t.through, nextRequest=t.next_request,
-                attempts=t.calls, journalPin=t.last_pin)
+    data = dict(stage=t.stage, nextRequest=t.next_request, attempts=t.calls, journalPin=t.last_pin)
+    if t.graph:
+        data.update(graph=t.graph.view(), providers=t.counts, rpcMethods=t.rpc_units,
+                    budgetRemaining=t.budget-t.calls)
+    else:
+        data["senderPagesThrough"] = t.through
+    return data
 
 
 def consume(t, plan, doc, audit):
     try:
-        collect(t, plan, doc, audit)
+        if t.chain == 1:
+            t.graph = Graph(t)
+        with redirect_stdout(io.StringIO()):
+            collect(t, plan, doc, audit)
         t.next_request = None
         return None
-    except Stop as exc:
+    except (Stop, GraphError) as exc:
         return str(exc)
     except pp.INVALID:
         return "invalid-evidence"
+
+
+def append_saved(source, out, pin, longer, longer_pin):
+    """Rebuild an old paused Ethereum cursor before accepting a longer archive offline."""
+    packet.private(longer)
+    require(not out.is_relative_to(longer) and longer_pin, "need independent longer pin")
+    raw = read_input(source/"state.json", 4_000_000)
+    require(sha(raw) == pin, "checkpoint pin")
+    state = parse(raw)
+    require(state["version"] == "ethereum-checkpoint/1" and state["status"] == "paused",
+            "only paused Ethereum checkpoints accept an archived continuation")
+    with tempfile.TemporaryDirectory(dir=out.parent) as work:
+        check = run(source, Path(work)/"verify", pin, resume=True)
+        require(check["checkpointPin"] == pin, "old cursor changed")
+    pins = pp.index(longer, 5000)
+    n = state["cursor"]["attempts"]
+    require(len(pins) > n and sha(encode(pins)) == longer_pin
+            and sha(encode(pins[:n])) == state["historyPin"], "not an exact extension")
+    first = unpack(read_input(longer/f"{n+1:05d}.gz", LIMIT))
+    require(first["key"] == state["cursor"]["nextRequest"], "wrong continuation")
+    return run(source/"evidence/source", out, state["planPin"], prior=longer, history_pin=longer_pin)
 
 
 def run(source, out, pin, calls=0, *, prior=None, history_pin=None, resume=False, stopping=None):
@@ -195,12 +243,15 @@ def run(source, out, pin, calls=0, *, prior=None, history_pin=None, resume=False
             and out.name != ".git", "use a fresh private destination")
     old = None
     if resume:
-        require(prior is None and history_pin is None, "mixed checkpoint inputs")
+        if prior is not None:
+            require(calls == 0, "archived continuation is offline only")
+            return append_saved(source, out, pin, prior.absolute(), history_pin)
+        require(history_pin is None, "mixed checkpoint inputs")
         raw = read_input(source/"state.json", 4_000_000)
         require(sha(raw) == pin, "checkpoint pin")
         old = parse(raw)
         completed = old["capturePin"] is not None
-        require(old["version"] == "polygon-checkpoint/1" and
+        require(old["version"] in ("polygon-checkpoint/1", "ethereum-checkpoint/1") and
                 (old["status"] == "paused" and not completed or
                  completed and old["status"] in ("held", "reconciled")), "held checkpoint")
         require(not completed or old["status"] == "reconciled" or calls == 0,
@@ -229,8 +280,10 @@ def run(source, out, pin, calls=0, *, prior=None, history_pin=None, resume=False
         for name, field in (("links.json", "corpusSHA256"), ("feed.gz", "feedSHA256")):
             require(sha(read_input(source/name, 8_000_000)) == approved[field], "source changed")
     plan, doc, audit, available = pp.authorize(source, pin)
-    require(available and doc["chainId"] == 137, "requires eligible Polygon plan")
+    require(available and doc["chainId"] in (1, 137), "requires eligible historical plan")
+    version = "ethereum-checkpoint/1" if doc["chainId"] == 1 else "polygon-checkpoint/1"
     if old:
+        require(old["version"] == version, "wrong checkpoint profile")
         require(old["chainId"] == doc["chainId"] and old["startBlock"] == plan["startBlock"]
                 and old["cutoff"] == doc["cutoff"] and old["asset"] == doc["credits"][0]["asset"]
                 and old["sender"] == doc["credits"][0]["recipient"]
@@ -266,7 +319,7 @@ def run(source, out, pin, calls=0, *, prior=None, history_pin=None, resume=False
     cap = outputs = None
     offline = 0
     if reason is None:
-        meta = dict(version="historical-capture/1", notice=WARNING, planPin=pin, chainId=137,
+        meta = dict(version="historical-capture/1", notice=WARNING, planPin=pin, chainId=doc["chainId"],
                     started=started if elapsed else None, finished=now() if elapsed else None,
                     stage=t.stage, hold=None, byProvider=t.counts,
                     rpcMethods=t.rpc_units, elapsedMs=elapsed, records=records)
@@ -281,7 +334,7 @@ def run(source, out, pin, calls=0, *, prior=None, history_pin=None, resume=False
         if old and completed:
             require(outputs == old["outputs"] and status == old["status"] and reason == old["reason"],
                     "replay changed")
-    state = dict(version="polygon-checkpoint/1", notice=WARNING, planPin=pin, chainId=137,
+    state = dict(version=version, notice=WARNING, planPin=pin, chainId=doc["chainId"],
                  startBlock=t.start, cutoff=t.end, asset=doc["credits"][0]["asset"],
                  sender=doc["credits"][0]["recipient"], uncertainAttempts=reserve,
                  historyPin=sha(encode(records)), cursor=progress(t), outputs=outputs,
