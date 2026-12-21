@@ -1,6 +1,6 @@
 # One-command private historical review
 
-Use Python 3.12 from a clean checkout. Start with a frozen, independently reviewed case directory and its separately trusted packet.json SHA-256. Use only permitted historical public records. This command never contacts a provider. It needs neither a current label map nor an existing report. Keep inputs and output in separate private directories outside all Git checkouts. Supply an existing output parent.
+Use Python 3.12 from a clean checkout. Start with a frozen, independently reviewed case directory and its separately trusted packet.json SHA-256. Use only permitted historical public records. This command never contacts a provider. The standard profile needs neither a current label map nor an existing report. For the [Arbitrum One source comparison](ARBITRUM.md#compare-two-source-observations-in-a-private-packet), include the approved first-pass report and original labels file. Keep inputs and output in separate private directories outside all Git checkouts. Supply an existing output parent.
 
 ```sh
 python3 -B tracer/packet.py --root "$CASE" --pin "$PACKET_PIN" --out "$RESULT"

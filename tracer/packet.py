@@ -155,6 +155,10 @@ def build(root, pin, work, stage, *, observations=None, history_split=None, base
         from base_pair import review
         require(observations is None and history_split is None, "only pinned Base captures supported")
         return review(root, stage, spec, pin, children, inventory)
+    if isinstance(spec, dict) and spec.get("version") == "arb-source-pair/1":
+        require(observations is None and history_split is None, "only pinned Arbitrum captures supported")
+        import arb_pair
+        return arb_pair.build(root, stage, spec, pin, children, inventory)
     if isinstance(spec, dict) and spec.get("version") == "base-native/1":
         require(observations is None, "Base native review requires a standalone packet")
         import base_native
