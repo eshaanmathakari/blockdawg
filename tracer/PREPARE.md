@@ -270,3 +270,53 @@ opening balances, onward hops, service labels, recovery and cross-chain settleme
 are outside this review. Use only for standard Transfer semantics. A matching
 event establishes observed movement only. The usual prepared BNB native-credit
 packet is a separate command.
+
+## Prepare a reviewed BNB token seed
+
+After a human has reviewed the disclosure and selected a specific historical
+standard Transfer, create a private folder containing only plan.json. Use this
+profile for a BNB Chain token, separate from the native --bnb mode. No feed
+file, downstream transactions, account or API key is required. The citation
+is local review metadata. The command never opens it or interprets its text.
+
+| Key | Exact format |
+|---|---|
+| version | bnb-token-review/1 |
+| incident | Short project or incident identifier, no personal labels |
+| source | HTTPS disclosure URL with a plain path, no query or fragment |
+| publishedDay, reviewedAt | Publication date YYYY-MM-DD and review instant with UTC offset |
+| chainId | Integer 56 |
+| tx, block, blockHash, index, logIndex | Seed transaction hash, height, block hash, transaction position and block-wide log position. Positions are zero-based integers |
+| asset, sender, recipient | Token contract and exact Transfer sender and recipient |
+| raw | Positive base-10 string in token base units |
+| through, throughHash | Inclusive end height and its exact header hash |
+| maxAttempts | Integer 1–500, all HTTP attempts including retries |
+
+Use lowercase 0x identifiers. Review the plan independently before trusting
+its SHA-256. Pass that digest as PLAN_PIN. Choose new private output paths
+outside all repositories. Use Python 3.12 from the repository root.
+
+    python3 -B tracer/prepare_packet.py --bnb-token --acquire "$SOURCE" --pin "$PLAN_PIN" --out "$RUN"
+    python3 -B tracer/prepare_packet.py --bnb-token --replay "$RUN/evidence" --pin "$CAPTURE_PIN" --out "$REPLAY"
+
+Keep the printed capturePin separately for the second command. It commits to
+the plan, ordered historical records and collection status. Offline replay
+checks those records against the same requests. It never fills missing data.
+Acquisition time includes online validation. offlineMs measures the local
+recheck. No timing measures first-alert latency.
+
+* Exit 1 rejects invalid inputs, damaged captures or unsafe paths. Disregard
+  incomplete directories. Preserve the previous evidence.
+* Exit 2 with held in review/summary.json records the reason, operation, last
+  indexed page boundary and number of matched debit transactions. No payment
+  report is issued. A refusal stops collection.
+* Exit 2 with partial includes review/report.json and review/report.md.
+  As in the direct profile above, dRPC checks chain and depth. Official BSC
+  receipts and headers must agree with the selected event and observed
+  debits. SQD enumerates the wallet history through the fixed cutoff.
+  The index can miss transactions. Service share stays unknown. No further
+  hops, verified token balances, proof of recovery or incident-wide claim.
+
+The same age, depth and range limits as the direct profile apply. The citation
+URL never determines a provider or causes a request. All approval data
+stays in the private plan and summary.

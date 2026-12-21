@@ -74,13 +74,23 @@ def receipt(t, h, n):
                              for i, (k, p) in enumerate(requests, 1)])
 
 
-def review(t, h, wallet, asset, end):
+def review(t, h, wallet, asset, end, *, approved=None):
     def rpc(method, *params):
         return t.rpc(method, *params, host="BSC")
 
     require(qty(t.rpc("eth_chainId")) == qty(rpc("eth_chainId")) == 56
             and qty(t.rpc("eth_blockNumber")) > end+64, "chain or depth mismatch")
-    tx, rec = rpc("eth_getTransactionByHash", h), rpc("eth_getTransactionReceipt", h)
+    if approved is not None:
+        boundary = rpc("eth_getBlockByNumber", hex(end), False)
+        require(qty(boundary["number"]) == end and boundary["hash"] == approved["throughHash"]
+                and 0 < qty(boundary["timestamp"]) <= t.as_of - 7*86400, "cutoff mismatch")
+        t.stage = "seed"
+    tx = rpc("eth_getTransactionByHash", h)
+    if approved is not None:
+        require(tx["hash"] == h and qty(tx["blockNumber"]) == approved["block"]
+                and qty(tx["transactionIndex"]) == approved["index"]
+                and tx["blockHash"] == approved["blockHash"], "seed position mismatch")
+    rec = rpc("eth_getTransactionReceipt", h)
     # A prior general lookup can have a null receipt. Never discard a positive
     # observation that disagrees with the official receipt or transaction.
     for method, value in (("eth_getTransactionByHash", tx), ("eth_getTransactionReceipt", rec)):
@@ -99,12 +109,23 @@ def review(t, h, wallet, asset, end):
             and 0 < qty(first["timestamp"]) <= qty(last["timestamp"])
             <= datetime.now(timezone.utc).timestamp()-7*86400, "historical cutoff required")
     seed_rows = transfers(rec["logs"], asset, wallet, h, n, i)
+    if approved is not None:
+        require(seed_rows, "selected asset or recipient missing")
     require(len(seed_rows) == 1 and seed_rows[0]["to"] == wallet, "ambiguous seed")
     seed = seed_rows[0]
+    if approved is not None:
+        require(seed["location"] == "log:"+str(approved["logIndex"]), "seed log mismatch")
+        require(seed["from"] == approved["sender"] and str(seed["raw"]) == approved["raw"],
+                "seed transfer mismatch")
+        require(datetime.fromtimestamp(qty(first["timestamp"]), timezone.utc).date().isoformat()
+                <= approved["publishedDay"], "publication predates credit")
+        t.stage = "history"
     headers = {n: first["hash"]}
     require(headers.setdefault(end, last["hash"]) == last["hash"], "header conflict")
     records = observed(t, wallet, asset, n, end, headers)
     require(records.get(h) == seed_rows, "indexed credit mismatch")
+    if approved is not None:
+        t.stage = "payments"
     verified, book = [seed], Book()
     checked, fees, incoming = 0, 0, []
     for key, rows in records.items():
@@ -123,6 +144,8 @@ def review(t, h, wallet, asset, end):
         require(transfers(result["logs"], asset, wallet, key, *pos) == rows,
                 "payment log disagreement")
         checked += 1
+        if approved is not None:
+            t.checked = checked
         if payment["from"] == wallet:
             fees += qty(result["gasUsed"]) * qty(result["effectiveGasPrice"])
         verified.extend(r for r in rows if r["from"] == wallet)
@@ -180,11 +203,16 @@ def execute(a):
         print("Held", reason)
         return 2
     a.out.mkdir(parents=True)
-    write(a.out/"report.json", report)
     d = report["directToken"]
-    (a.out/"report.md").write_text(markdown(report) + "\n## Partial direct token coverage\n\n"
+    export(a.out, report)
+    print({k: v for k, v in d.items() if k != "unverifiedIncoming"})
+    return 2
+
+
+def export(out, report):
+    write(out/"report.json", report)
+    d = report["directToken"]
+    (out/"report.md").write_text(markdown(report) + "\n## Partial direct token coverage\n\n"
         f"Gross {d['grossDebitRaw']} raw units. Allocated {d['allocatedRaw']}. "
         f"Outside principal {d['outsidePrincipalRaw']}. Unallocated {d['unallocatedRaw']}. "
         f"Other indexed credits {d['otherIndexedRaw']}. Network fees {d['paidBNBWei']} BNB wei.\n")
-    print({k: v for k, v in d.items() if k != "unverifiedIncoming"})
-    return 2

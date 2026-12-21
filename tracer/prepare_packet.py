@@ -208,6 +208,7 @@ def main():
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--acquire", type=Path)
     mode.add_argument("--replay", type=Path)
+    cli.add_argument("--bnb-token", action="store_true", help="pinned reviewed BNB token credit")
     cli.add_argument("--bnb", action="store_true", help="approved BNB native seed and historical cutoff")
     cli.add_argument("--bnb-cache", type=Path, help="prior pinned BNB packet for offline recovery")
     cli.add_argument("--bnb-cache-pin")
@@ -218,7 +219,11 @@ def main():
     try:
         active = lc.enabled(a)
         require(a.bnb or not (a.bnb_cache or a.bnb_cache_pin), "BNB option required")
-        if a.bnb:
+        if a.bnb_token:
+            import prepare_token
+            require(not (a.bnb or active) and (a.acquire or a.replay), "standalone BNB token review")
+            outcome = prepare_token.run(a.acquire or a.replay, a.out, a.pin, a.acquire is not None)
+        elif a.bnb:
             import prepare_bnb
             require(not active and (a.acquire or a.replay), "standalone BNB preparation required")
             outcome = prepare_bnb.run(a.acquire or a.replay, a.out, a.pin, a.acquire is not None,
