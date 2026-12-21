@@ -36,4 +36,5 @@ def state(t,items):
         code,balance,x,y=values
         return a,dict(code=code,priorWei=number(balance) if balance is not None else None,
             nonceStart=number(x) if x is not None else None,nonceEnd=number(y) if y is not None else None,firstBlock=first)
-    return dict(map(get,items) if getattr(t,"graph",None) else parallel(get,items))
+    serial = getattr(t,"graph",None) or getattr(t,"route_review",False)
+    return dict(map(get,items) if serial else parallel(get,items))

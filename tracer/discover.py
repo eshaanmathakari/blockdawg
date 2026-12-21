@@ -144,7 +144,10 @@ def run_many(t,credits,end,hops,floor,secondary=False,prior=(),incident=False,*,
                 through=from_sqd(t,book,active,start,end)
                 covered.append(dict(frontier=active,through=through))
                 if through!=end:secondary=True
-            read_index(t,book,active,start,end)
+            if getattr(t, "route_review", False):
+                t.review_history(book, active, states, start, end)
+            else:
+                read_index(t,book,active,start,end)
             for a in active:
                 states[a].update(completeness(book,a,states[a]))
                 if len(book.accounts[a])>5000:skip[a]='service, unlabelled'

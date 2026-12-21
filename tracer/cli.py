@@ -33,6 +33,9 @@ def cached_scope(t,root,start,end):
                 if start<=b['header']['number']<=end:yield b
 
 def main():
+    if "--routescan-first" in sys.argv[1:]:
+        from route_review import main as review
+        raise SystemExit(review())
     if sys.argv[1:2] == ["--capacity"]:
         from capacity import main as capacity_review
         raise SystemExit(capacity_review(sys.argv[2:]))
@@ -55,6 +58,7 @@ def main():
     p.add_argument('--through',type=int,help='inclusive historical cutoff instead of days')
     p.add_argument('--out',type=Path,required=True)
     p.add_argument('--history-only',action='store_true')
+    p.add_argument('--routescan-first',action='store_true',help='strict historical ETH review, use --routescan-first --help')
     p.add_argument('--index-fallback',action='store_true',help='continue using Routescan after SQD capacity failure')
     p.add_argument("--pools", nargs=2, metavar=("REGISTRY","EXECUTION_TAPE"), help="offline pool-entry evidence")
     p.add_argument("--bridge",nargs=2,metavar=("REGISTRY","EVENT_TAPE"),help="read optional offline ETH entry evidence")
@@ -62,6 +66,7 @@ def main():
     mode=p.add_mutually_exclusive_group(required=True)
     mode.add_argument('--live',type=Path);mode.add_argument('--replay',type=Path)
     a=p.parse_args()
+    if a.routescan_first:p.error("spell --routescan-first in full")
     if a.budget<1 or a.budget>5000 and not a.reason or a.hops<1 or not 0<=a.floor<=1:p.error('invalid budget, hops or floor')
     if a.out.exists():p.error('choose a new output directory')
     if a.incident or len(a.asset or []) > 1:
@@ -115,6 +120,8 @@ def main():
         annotate(t,seed,book,data[1])
     note=('SQD capacity interruptions. Used Routescan history with partial SQD cross-checks.'
           if a.index_fallback else 'SQD stream and Routescan index. See issues for gaps.')
+    if a.index_fallback and not prior:
+        note="Routescan history. No cached SQD history was used. See issues for gaps."
     statement=dict(total=t.calls,byProvider=t.counts,reason=a.reason,budget=a.budget,checkedTransactions=probes,
         note=note+' Cached attempts include prior source checks and retries.',
         sqdThrough=max((b['header']['number'] for b in prior),default=None))

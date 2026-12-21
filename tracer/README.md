@@ -92,3 +92,22 @@ For a single reviewed DefiLlama candidate, dated local source excerpts and recor
 For explicit transaction lists, pinned review inputs and a built-in offline accounting check, see [reviewed historical credits](MULTI_HANDOFF.md).
 
 See [Historical observation and update](SNAPSHOT.md) for private offline revisions with as-of cutoffs.
+
+## Routescan first for historical Ethereum payments
+
+Use this explicit route for a reviewed ETH credit to a plain wallet. Set TX, RECIPIENT and END to the historical transaction hash, receiving address and inclusive last block. END must be over 64 blocks deep and at least seven days old, within one million blocks of the seed. Use a fresh private directory outside Git.
+
+```bash
+D=$(mktemp -d)
+args=(--routescan-first --chain 1 --tx "$TX" --recipient "$RECIPIENT" --through "$END" --budget 150)
+python3 tracer/cli.py "${args[@]}" --live "$D/tape" --out "$D/review"
+PIN=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["routeReview"]["historyPin"])' "$D/review/report.json")
+python3 tracer/cli.py "${args[@]}" --replay "$D/tape" --pin "$PIN" --out "$D/replay"
+diff -r "$D/review" "$D/replay"
+```
+
+- [Routescan accounts](https://docs.routescan.io/api/etherscan/accounts) enumerate normal, internal and token rows per expanded wallet. Each request uses the full 10,000-row account window. A full page holds the review. Only a short normal page plus exact ordered nonces between historical RPC boundaries supports external coverage. Internal and token history remain unverified even on short pages.
+- [dRPC](https://drpc.org/docs/howitworks/ratelimiting) supplies chain, headers, state, transactions, receipts and internal seed execution when needed. The seed needs a unique matching indexed credit. An index ordinal is separate from a trace path. Each outgoing external transaction requires matching position, status, parties, amount and gas, including zero-value and failed transactions. Confirmed applies to agreement on the movement. Allocation remains a convention. Gas for the entire window differs from fees charged to traced principal.
+- No service labels or conversion support. Internal outflows and possible token returns on successful ETH sends hold the review. Other unverified inbound internal candidates are listed separately. No allocated payment at a wallet does not establish custody. A hold writes held.json and exits 2. Invalid paths or capture pins fail before review.
+- Budget counts HTTP attempts including retries and reused tape entries, up to 5,000. Respect [shared limits](https://docs.routescan.io/plans-and-limits/rate-limits) across runs. The keyless client spaces Routescan calls by at least 505 ms and uses at most three RPC reads per batch. Denials stop acquisition. Do not restart around provider refusal. Use --pin with --live only to supplement an approved compatible prefix. Preserve a separate copy first. Pins cover saved projections, not original provider authenticity.
+- The older --index-fallback continues a partial discovery run with sampled checks. Its reports are unsuitable for a strict external-history review.
