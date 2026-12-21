@@ -100,6 +100,9 @@ class PublicTape(Tape):
         self.stage = "boundary"
         self.opener = build_opener(Redirect)
 
+    def accepted(self, batch):
+        """Checkpoint readers advance only after validating all page records."""
+
     def permit(self, host, suffix, payload):
         if host == "SQD":
             if not suffix:
@@ -247,6 +250,7 @@ def direct(t, credit):
                 _, _, header, _ = canonical(t, dict(tx=tx, block=n, index=i, kind="log"))
                 require(header["hash"] == log["blockHash"], "inconsistent historical block")
                 blocks.add(n)
+        t.accepted(batch)
     for n in sorted(blocks):
         list(stream(t, [owner], n, n))
 

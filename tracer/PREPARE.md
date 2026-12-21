@@ -52,3 +52,37 @@ Use only where the services permit this evaluation. Budget for other activity on
 * [Routescan](https://docs.routescan.io/plans-and-limits/rate-limits) provides Ethereum account history only, up to 10,000 rows per page. Both index adapters space starts by at least 505 ms.
 
 At most five retries follow transient transport errors, HTTP 429 or 5xx. Retry-After and exponential backoff apply. Delays above 120 seconds stop the run. HTTP 401/403 stop new reservations immediately. Already dispatched requests may finish. Responses are limited to 16 MB compressed and decoded with a 115 MB projected-data threshold. No claim about independent upstream operation follows from matching interfaces.
+
+## Pause and resume Polygon sender logs
+
+Use the same reviewed plan, private directories, quotas and historical cutoffs as above. The serial checkpoint reader supports Polygon direct token payments only. Ethereum graph runs and horizon extensions continue to use their existing commands. Use a single writer and a fresh directory per invocation on a local filesystem supporting directory fsync. Keep all checkpoint and source files outside Git.
+
+From the repository root, start a bounded request slice. Keep its printed checkpointPin separately. For a pause, copy that value into CHECKPOINT_PIN and run the second command with a new destination.
+
+```sh
+python3 -B tracer/resume_packet.py --start "$SOURCE" --pin "$PLAN_PIN" --calls 30 --out "$FIRST"
+python3 -B tracer/resume_packet.py --resume "$FIRST" --pin "$CHECKPOINT_PIN" --calls 30 --out "$SECOND"
+```
+
+* Omit --calls for offline verification. It defaults to zero. Positive values explicitly permit fresh HTTP attempts within the original plan budget, including retries. Never fork the same checkpoint into multiple live runs or restart against a refusal.
+* Exit 3 means paused. Each generation contains the entire prefix. Previous files remain unchanged. The request cursor is reconstructed from exact ordered provider requests, block boundaries, receipt checks and filters before any new read. senderPagesThrough describes the accepted sender log range only. A pending receipt or index check may remain. The next request is bound by its digest.
+* Exit 0 means the scoped checker reconciled. Exit 2 is a hold, including provider refusal, retry exhaustion and reports without matched payment evidence. Inspect state.json and, if present, checked/review/packet/REVIEW.md. A no-payment window can reconcile the ledger while the packet remains held. No inference follows about other assets or later activity.
+* Exit 1 rejects invalid inputs or storage. Keep any interrupted folder isolated. Never edit the journal or use a partially written response. SIGINT and SIGTERM request a pause after the current logical read, including bounded retries. Allow time for that read and finalization. A slice ending partway through retries holds to prevent resetting a provider limit.
+* To replay a completed report, omit --calls, use its final checkpointPin, and write a new destination. Alternatively use prepare_packet.py --replay on evidence with the separately saved capturePin. Reused and fresh counts cover HTTP attempts. acquisitionMs covers fresh acquisition in this invocation. offlineMs measures the final packet calculation only. The capture records span all generations.
+
+### Interrupted generation or older approved capture
+
+For a hard interruption without state.json, require every attempt to have a durable intent, response and seal. Recompute the history digest offline and verify it against the trusted private inventory and original plan before accepting it. A digest computed from suspect files cannot establish their origin.
+
+```sh
+PYTHONPATH=tracer python3 -B -c 'import sys; from pathlib import Path; from resume_packet import fingerprint; print(fingerprint(Path(sys.argv[1]).absolute()))' "$INTERRUPTED/evidence/history"
+python3 -B tracer/resume_packet.py --recover "$INTERRUPTED" --pin "$PLAN_PIN" --history-pin "$HISTORY_PIN" --out "$INSPECTED"
+```
+
+Missing seals, pending requests, ambiguous order and unresolved refusals block recovery. Use --resume only on a newly checked paused generation. For a separately preserved legacy prefix without a journal, first verify all original archive hashes, the immutable plan, request history and absence of a refusal. The same digest command takes the legacy history directory. Import it offline with
+
+```sh
+python3 -B tracer/resume_packet.py --start "$SOURCE" --pin "$PLAN_PIN" --history "$HISTORY" --history-pin "$HISTORY_PIN" --out "$INSPECTED"
+```
+
+This reserves one extra budget slot for a possible interrupted legacy attempt. The operator must supply a trusted complete prefix. No tool can detect an omitted tail from an untrusted inventory. A held or unverified generation cannot authorize new requests. Keep unsuccessful attempts as evidence.
