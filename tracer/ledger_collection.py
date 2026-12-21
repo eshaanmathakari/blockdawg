@@ -27,6 +27,8 @@ def options(cli, mode, *, update=False):
     else:
         cli.add_argument("--prior-ledger-pin", help="Trust the original preparation's ledger journal")
     cli.add_argument("--collect-ledger", type=int, metavar="BUDGET", help="Allow bounded public Ethereum reads")
+    cli.add_argument("--compare-indexes", action="store_true",
+                     help="Compare captured Ethereum token and internal history in both directions")
     cli.add_argument("--ledger-calls", type=int, help="Pause after this many additional HTTP attempts")
     cli.add_argument("--ledger-from", type=Path, help="Existing sealed ledger directory to resume or replay")
     cli.add_argument("--ledger-pin", help="Trusted ledger journal digest")
@@ -45,7 +47,7 @@ def enabled(a):
     if a.ledger_from:
         packet.private(a.ledger_from.absolute())
         require(not a.out.absolute().is_relative_to(a.ledger_from.absolute()), "separate output")
-    active = live or bool(a.ledger_from)
+    active = live or bool(a.ledger_from) or a.compare_indexes
     require(active or not (prior or getattr(a, "packet", None)), "ledger mode required")
     if active and hasattr(a, "prior"):
         require((a.prior.absolute().parent/"ledger").exists() == bool(prior), "prior ledger pin required")
@@ -280,7 +282,7 @@ def collect(args, observation, manifest, history, result_pin, prior_rows, allowa
     previous_status = assessment(h, rows, report, checked)
     budget = args.collect_ledger
     if budget is None:
-        budget = read(args.ledger_from/"plan.json")["budget"]
+        budget = read(args.ledger_from/"plan.json")["budget"] if args.ledger_from else 0
     remaining = min(2000, 5000-len(rows)-len(prior_rows), allowance)
     if args.collect_ledger is not None:
         budget = min(remaining, budget)
@@ -321,14 +323,20 @@ def collect(args, observation, manifest, history, result_pin, prior_rows, allowa
                   after=result["counts"])
     write(root/"ledger.json", result)
     detail["ledgerSHA256"] = sha(read_input(root/"ledger.json", LIMIT))
+    comparison = ""
+    if args.compare_indexes:
+        from index_compare import attach
+        comparison = attach(root, rows, h, starts, detail)
+        status, reason = detail["status"], detail["stop"]
     write(root/"result.json", detail)
     (root/"REVIEW.md").write_text("# Supplemental historical ledger review\n\n"+WARNING+
         "\n\nStatus **"+status+"**. Stop reason "+(reason or "none")+".\n\n"+
-        ledger.summary(result).replace("check/ledger.json", "ledger.json"))
+        ledger.summary(result).replace("check/ledger.json", "ledger.json")+comparison)
     return dict(status=status, ledgerPin=pin, ledgerReason=reason, ledgerAttempts=len(attempts),
                 reusedMethods=reused, priorLedgerAttempts=len(prior_rows), resumedAttempts=before,
                 pendingBatches=detail["pendingBatches"], newLedgerAttempts=len(attempts)-before,
-                ledgerWallMs=elapsed, counts=result["counts"])
+                ledgerWallMs=elapsed, counts=result["counts"],
+                **({"indexes": detail["indexes"]} if comparison else {}))
 
 
 def integrate(args, output, history, *, update=False, prior_rows=(), allowance=5000, packet_source=None):

@@ -53,3 +53,5 @@ python3 -B tracer/update_packet.py --prior "$PRIOR" --prior-ledger-pin "$PRIOR_L
 ```
 
 If the delta has already been acquired, replace `--acquire "$PLAN" --pin "$PLAN_PIN"` with `--supplement "$DELTA" --pin "$DELTA_PIN"`. For a paused run add the later ledger-from and ledger-pin options to that supplement command. Use a new output path every time. The original and extension evidence are verified before supplemental reads. Prior exact reads remain available, but an earlier closing block cannot supply the new closing balance. A prior refusal or ledger conflict blocks continuation. Compare both ledger results separately from the original payment and fee comparison. The ledger option does not change earlier accounting.
+
+Add [`--compare-indexes`](PREPARE.md#compare-captured-ethereum-indexes) to both the update and replay commands to compare the combined historical window. Inspect the new ledger/indexes.json for directional coverage and disagreements. The flag adds no acquisition, changes no earlier packet and cannot fill gaps in the original evidence.
