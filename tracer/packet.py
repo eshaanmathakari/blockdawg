@@ -167,13 +167,16 @@ def build(root, pin, work, stage, *, observations=None, history_split=None, base
         require(observations is None, "Base review only supports standalone frozen credits")
         import base_packet
         return base_packet.build(root, stage, spec, pin, children, inventory)
-    exact(spec, "version caseId chainId marker windowSeconds observations registryPin materialBps",
+    ledger = spec.get("version") == "historical-packet/3"
+    exact(spec, "version caseId chainId marker windowSeconds observations registryPin materialBps"
+          + (" ledger" if ledger else ""),
           "packet fields")
     rows = spec["observations"]
     chain = spec["chainId"]
     paired = spec["version"] == "historical-packet/2"
     require(not paired or chain == 137, "version 2 requires Polygon")
-    require((paired or spec["version"] == "historical-packet/1") and type(chain) is int and chain in (1, 137)
+    require(not ledger or chain == 1, "version 3 requires Ethereum")
+    require((ledger or paired or spec["version"] == "historical-packet/1") and type(chain) is int and chain in (1, 137)
             and type(rows) is list and 1 <= len(rows) <= 2 and type(spec["materialBps"]) is int
             and 1 <= spec["materialBps"] <= 10000, "unsupported packet")
     if spec["marker"] is not None:
@@ -181,6 +184,10 @@ def build(root, pin, work, stage, *, observations=None, history_split=None, base
         require(all(snapshot.utc(r["asOf"]) >= marker for r in rows), "invalid observation time")
     names = ("early", "update")[:len(rows)]
     inputs = {"packet.json"} | {n for n, r in zip(names, rows) if r["selection"] is not None}
+    if ledger:
+        import ledger_review
+        exact(spec["ledger"], " ".join(names), "ledger observations")
+        inputs.update(n+"-rpc" for n in names if spec["ledger"][n]["pins"])
     reg = None
     if spec["registryPin"] is not None:
         inputs.add("registry.json")
@@ -203,6 +210,14 @@ def build(root, pin, work, stage, *, observations=None, history_split=None, base
         obj, decision = observation(spec, row, root/name, work/name, stage/name, previous, observations, history_split=history_split)
         previous = stage/name/"check"/"snapshot.json"
         objects.append(obj)
+        evidence = None
+        if ledger:
+            decision.update(accountingStatus=decision["status"], ledgerReview=None)
+            if obj["accounting"]:
+                evidence = ledger_review.review(root/(name+"-rpc"), work/name, spec["ledger"][name], children)
+                decision.update(status=evidence["status"], ledgerReview=evidence["counts"])
+                write(stage/name/"check"/"ledger.json", evidence)
+            write(stage/name/"decision.json", decision)
         states.append(decision["status"])
         lines += [f'## {name.title()} · {decision["status"]}',
                   f'Information cutoff {obj["asOf"] or "unknown"} · {decision["decision"]}.']
@@ -210,6 +225,8 @@ def build(root, pin, work, stage, *, observations=None, history_split=None, base
         if not a:
             lines += [obj["reason"], "No trace or coverage estimate.", ""]
             continue
+        if evidence:
+            lines.append(ledger_review.summary(evidence))
         view = None
         if paired:
             lines += ["Accounting reconciled. " + packet_tokens.summary(a["tokenEvidence"]),
@@ -236,6 +253,9 @@ def build(root, pin, work, stage, *, observations=None, history_split=None, base
                   f'See {name}/decision.json for sources and provider limitations, '
                   f'{name}/check/snapshot.json for balances and {name}/trace/incident.json for the trace.', ""]
     status = "held" if all(x == "held" for x in states) else "partial" if "held" in states else "reconciled"
+    if ledger:
+        status = "held" if "held" in states else "partial" if "partial" in states else "reconciled"
+        lines.append(f"Ledger review · {status}. Snapshot accounting is reported separately.")
     if paired:
         # A contradiction is never cleared by an unrelated successful revision.
         if any(o["accounting"] and o["accounting"]["tokenEvidence"]["status"] == "conflict"
@@ -265,6 +285,8 @@ def build(root, pin, work, stage, *, observations=None, history_split=None, base
                     registryPin=spec["registryPin"], outputs=inventory(stage))
     if paired:
         manifest.update(version="review-manifest/2", accounting={n: o["status"] for n, o in zip(names, objects)})
+    if ledger:
+        manifest.update(version="review-manifest/3", accounting={n: o["status"] for n, o in zip(names, objects)})
     write(stage/"manifest.json", manifest)
     return status
 

@@ -66,3 +66,19 @@ The command now performs the [two-interface check](CHECK.md#compare-direct-token
 * When both ledgers reconcile, comparison.json and comparison.md separate new payments from evidence changes to old ones. The comparison uses chain, transaction and log index. Prior canonical identities and allocations must still agree. A missing observation cannot serve as a zero baseline. Service comparisons require both observations to have matched payment evidence.
 
 The event comparator distinguishes multiple logs in a transaction, including equal values. Production direct accounting still rejects multiple qualifying debit logs in the same transaction. A second unrelated log alone does not establish a second debit. Agreement on a Transfer cannot prove coin provenance.
+
+## Ethereum balances and direct events
+
+For an offline Ethereum graph review, keep the version 1 observation and history format above. Change the version to `historical-packet/3` and add this top-level field for a single observation.
+
+```json
+"ledger": {"early": {"pins": [], "requested": []}}
+```
+
+For two observations also include an `update` entry inside `ledger` with its own two arrays. Run the same packet command with the new trusted packet digest. This option applies to frozen Ethereum graph packets only. Earlier profiles retain their original output.
+
+* Put unique lowercase transaction hashes in `requested` for direct checks of observed positive internal calls and standard Transfer logs involving expanded plain wallets. Include the original transaction and successful receipt, plus trace_transaction for internal value. The checker compares SQD records with saved Ethereum dRPC records at the same block and position, using the exact call path or log index, parties, asset and raw amount. Internal credits require a unique qualifying path to that recipient. Ambiguous or inconsistent records cannot match.
+* Use `pins` for optional supplemental dRPC captures. Keep the original history intact. Put contiguous gzip records in a sibling `early-rpc/` or `update-rpc/` directory, numbered from one with five digits and the .gz extension. Pin each compressed file by SHA-256 in order. Omit the directory for an empty array. Supply ordinary tracer captures only, up to 2,000 files, 4 MB compressed each and 32 MB decoded total per observation. Supported reads are eth_getBalance, eth_getBlockByNumber, eth_getTransactionByHash, eth_getTransactionReceipt and trace_transaction, individually or in batches of up to three.
+* For expanded wallets with empty code and matching nonce counts, include balances at the block before first traced inflow and at cutoff. The difference in wei is closing minus opening minus net external and checked internal credits plus execution gas costs. The comparison requires contiguous index filters in both directions. Missing state, gaps or unverified internal legs leave it unavailable. Zero difference cannot exclude compensating omissions or prove complete history.
+
+Read REVIEW.md and each decision.json for separate accounting and ledger outcomes. Open `early/check/ledger.json` or `update/check/ledger.json` locally on /evidence for individual rows. Matched covers only the specific comparison. Missing means required evidence was unavailable. Conflicting evidence holds the packet. Unrequested events are marked not-checked. Missing or unchecked records, no eligible wallets and trace provider issues leave an otherwise consistent review partial. Source holds still withhold the observation. The viewer validates the projection locally. Rebuild from the trusted packet pin to authenticate the underlying comparison. No movement check upgrades allocation confidence, validates token economics or establishes a service destination.
