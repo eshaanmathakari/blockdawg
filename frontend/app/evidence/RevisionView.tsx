@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { ArrowRight, CheckCircle2, LockKeyhole, ShieldCheck } from "lucide-react";
-import { notice, revision, type Comparison, type Observation, type Payment } from "./revision";
+import { demoNotice, notice, revision, type Comparison, type Observation, type Payment } from "./revision";
 
 const stamp=(t:string)=>t.slice(0,10)+" · "+t.slice(11,19)+" UTC";
 const tint=(s:string)=>s==="reconciled"?"text-teal-300 bg-teal-300/10":"text-amber-200 bg-amber-300/10";
@@ -76,10 +76,16 @@ function Rows({rows}:{rows:{payment:Payment;previous?:string|null}[]}) {
   </div>;
 }
 
+function DemoBanner() {
+  return <p className="rounded-xl border border-amber-400/50 bg-amber-400/10 p-4 text-sm font-bold text-amber-100"
+    data-testid="demo-banner">{demoNotice}</p>;
+}
+
 function Result({value}:{value:Comparison}){
   const {report:r,difference:d}=value;
   const asset=r.update.data?.asset??r.early.data?.asset;
   return <section data-testid="revision" className="space-y-5 pb-8">
+    {r.version==="synthetic-revision/1" && <DemoBanner/>}
     <div className="rounded-2xl border border-teal-300/25 bg-teal-400/5 p-5 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="inline-flex gap-2 items-center text-xs text-teal-200"><ShieldCheck size={16}/> Export checksum matched · {r.chain===1?"Ethereum":"Polygon"}</span>
@@ -120,7 +126,7 @@ function Result({value}:{value:Comparison}){
   </section>;
 }
 
-export default function RevisionView({bytes}:{bytes:ArrayBuffer}) {
+export default function RevisionView({bytes,demo}:{bytes:ArrayBuffer;demo:boolean}) {
   const [pin,setPin]=useState("");
   const [error,setError]=useState(false);
   const [busy,setBusy]=useState(false);
@@ -130,8 +136,9 @@ export default function RevisionView({bytes}:{bytes:ArrayBuffer}) {
     e.preventDefault();if(busy)return;setBusy(true);setError(false);
     try{setValue(await revision(bytes,pin.trim()));}catch{setError(true);}finally{setBusy(false);}
   }}>
+    {demo && <div className="mb-4"><DemoBanner/></div>}
     <label className="flex items-center gap-2 font-semibold" htmlFor="export-pin"><LockKeyhole size={18}/> Export SHA-256</label>
-    <p className="mt-2 text-sm text-slate-400">Use the checksum printed by revision_view.py from a trusted packet. It stays in this tab.</p>
+    <p className="mt-2 text-sm text-slate-400">{demo ? "Use the export checksum printed by demo.py." : "Use the checksum printed by revision_view.py from a trusted packet."} It stays in this tab.</p>
     <input id="export-pin" type="text" value={pin} disabled={busy} maxLength={66} autoComplete="off" spellCheck={false} autoCapitalize="none"
       onChange={e=>setPin(e.target.value)} className="mt-4 w-full rounded-lg border border-slate-600 bg-slate-950 p-3 font-mono text-base"/>
     <button type="submit" disabled={busy || !pin.trim()} className="mt-4 flex items-center gap-2 rounded-lg bg-teal-300 px-4 py-3 font-semibold text-slate-950 disabled:opacity-50">

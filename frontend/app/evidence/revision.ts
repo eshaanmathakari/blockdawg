@@ -2,6 +2,7 @@
 // the bytes to the export. It cannot authenticate an untrusted operator.
 export const maxRevision = 8_000_000;
 export const notice = "First pass, unreviewed, may contain errors.";
+export const demoNotice = "Synthetic training example. No real transactions or incident evidence.";
 type State = "held" | "reconciled";
 type EventState = "match" | "missing" | "conflict" | null;
 export type Payment = {
@@ -15,7 +16,7 @@ type Account = {
 };
 export type Observation = {pin:string; previous:string|null; status:State; asOf:string; data:Account|null};
 type Review = {
-  version:"revision-view/1"; notice:string; manifest:string; chain:1|137;
+  version:"revision-view/1"|"synthetic-revision/1"; notice:string; manifest:string; chain:1|137;
   basis:"archive"|"retrieval"; status:State|"partial"; early:Observation; update:Observation;
 };
 type Obj = Record<string,unknown>;
@@ -79,7 +80,9 @@ function observation(s:unknown, token:boolean):asserts s is Observation {
 
 function validate(v:unknown): asserts v is Review {
   fields(v,"version notice manifest chain status basis early update");
-  check(v.version==="revision-view/1" && v.notice===notice && isPin(v.manifest));
+  check(isPin(v.manifest));
+  if(v.version==="synthetic-revision/1")check(v.chain===137 && v.notice===demoNotice+" "+notice);
+  else check(v.version==="revision-view/1" && v.notice===notice);
   check((v.chain===1 || v.chain===137) && (v.basis==="archive" || v.basis==="retrieval"));
   const a=v.early,b=v.update;
   observation(a,v.chain===137);

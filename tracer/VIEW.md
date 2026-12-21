@@ -12,7 +12,7 @@ The exporter verifies the manifest inventory, previous snapshot digest, chain, c
 
 ## Open the file
 
-Use Node 22.18 or newer. Install and build the frontend before going offline. The build can require package and font access. No Python service is needed.
+Use Node 22.18 or newer. Install and build the frontend before going offline. Package installation can require network access. The production build uses system fonts. For an offline synthetic comparison, follow the [demo instructions](../README.md#optional-local-viewer). No Python service is needed.
 
     cd frontend
     npm ci --ignore-scripts --no-audit --no-fund

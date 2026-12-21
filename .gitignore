@@ -208,4 +208,5 @@ __marimo__/
 /docs
 node_modules
 *.txt
+!tracer/requirements-test.txt
 /data/neo4j/data

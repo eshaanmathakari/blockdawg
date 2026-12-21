@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {revision,notice,maxRevision} from "../app/evidence/revision.ts";
+import {revision,notice,maxRevision,demoNotice} from "../app/evidence/revision.ts";
 import {createHash} from "node:crypto";
 const pin=n=>String(n).repeat(64);
 const tx=n=>"0x"+pin(n);
@@ -56,4 +56,14 @@ test("reject inconsistent time, lineage, unsupported states, identity and totals
     v=>v.update.data.payments[0].parts=0,v=>v.early.data.service="41",v=>v.early.data.retained="1",v=>v.early.status="held"]){
     const v=fixture();change(v);await assert.rejects(open(v),change.toString());
   }
+});
+
+test("synthetic comparisons require a distinct version and warning",async()=>{
+  const demo={...fixture(),version:"synthetic-revision/1",notice:demoNotice+" "+notice};
+  assert.equal((await open(demo)).report.version,"synthetic-revision/1");
+  await assert.rejects(open({...demo,notice}));
+  await assert.rejects(open({...demo,version:"revision-view/1"}));
+  await assert.rejects(open({...demo,chain:1}));
+  await assert.rejects(open({...demo,extra:true}));
+  await assert.rejects(open(demo,pin(0)));
 });
