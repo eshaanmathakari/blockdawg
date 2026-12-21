@@ -154,6 +154,9 @@ def build(root, pin, work, stage, *, observations=None, history_split=None, base
     if base_pair:
         from base_pair import review
         require(observations is None and history_split is None, "only pinned Base captures supported")
+        if isinstance(spec, dict) and spec.get("version") == "base-settlement/1":
+            import base_settlement
+            return base_settlement.review(root, work, stage, spec, pin, children, inventory)
         return review(root, stage, spec, pin, children, inventory)
     if isinstance(spec, dict) and spec.get("version") == "arb-source-pair/1":
         require(observations is None and history_split is None, "only pinned Arbitrum captures supported")
@@ -319,7 +322,7 @@ def main():
     parser.add_argument("--pin", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--base-pair", action="store_true",
-                        help="Compare two pinned Base WETH9 cutoffs with optional linked ETH evidence")
+                        help="Compare pinned Base WETH9 cutoffs with optional ETH and token settlement evidence")
     import return_summary
     return_summary.arguments(parser)
     args = parser.parse_args()
