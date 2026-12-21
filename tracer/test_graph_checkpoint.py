@@ -215,6 +215,22 @@ class ResumeGraph(unittest.TestCase):
             extend("bad")
         self.assertEqual(self.send.call_count, 14)
 
+    def test_closed_refusal_keeps_diagnostic_request_on_cold_import(self):
+        self.fault = "denied"
+        original = self.start()
+        self.assertEqual(original["reason"], "provider-refusal")
+        self.assertTrue(original["cursor"]["nextRequest"])
+        history = self.base/"a/evidence/history"
+        count = self.send.call_count
+        cold = cp.run(self.root, self.base/"cold", self.pin, prior=history,
+                      history_pin=cp.fingerprint(history))
+        self.assertEqual(cold["reason"], "provider-refusal")
+        self.assertEqual(cold["cursor"]["nextRequest"], original["cursor"]["nextRequest"])
+        self.assertEqual(cold["cursor"]["graph"], original["cursor"]["graph"])
+        self.assertEqual(self.send.call_count, count)
+        with self.assertRaisesRegex(ValueError, "held checkpoint"):
+            cp.run(self.base/"cold", self.base/"blocked", cold["checkpointPin"], 1, resume=True)
+
     def test_filters_and_stops_fail_closed(self):
         g = Graph(type("Tape", (), dict(stage="history", start=1, end=6))())
         g.begin([A, B])
@@ -224,3 +240,102 @@ class ResumeGraph(unittest.TestCase):
         with self.assertRaisesRegex(GraphError, "filter"):
             g.stream(dict(fromBlock=1, toBlock=6, transactions=[{k: [A, B]} for k in ("from", "to")],
                           traces=[], logs=[]), [{}])
+
+
+class TokenProjection(unittest.TestCase):
+    def setUp(self):
+        self.g = Graph(type("Tape", (), dict(stage="history", start=1, end=6))())
+        self.g.begin([A])
+        self.g.active([A], {})
+        self.g.waves[-1]["through"] = 6
+        self.token = dict(tx=ident(2), block=2, index=0, kind="log", raw=17, asset=L,
+                          location="log:5", ok=True, **{"from": S, "to": A})
+        self.g.movement(self.token, "SQD", set())
+        self.row = dict(self.token, location="log:unindexed")
+
+    def test_unique_projection_does_not_create_event(self):
+        events = self.g.events.copy()
+        seen = set()
+        self.g.movement(self.row, "Routescan", seen)
+        self.assertEqual(events, self.g.events)
+        self.assertTrue(self.g.notes)
+        for loc in ("log:unindexed", "log:5"):
+            with self.assertRaisesRegex(GraphError, "duplicate-event"):
+                self.g.movement(dict(self.row, location=loc), "Routescan", seen)
+
+    def test_missing_changed_or_ambiguous_holds(self):
+        for field, value in (("asset", B), ("block", 3), ("raw", 16), ("from", C),
+                             ("to", D), ("tx", ident(3)), ("index", None)):
+            with self.subTest(field=field), self.assertRaises(GraphError):
+                self.g.movement(dict(self.row, **{field: value}), "Routescan", set())
+        self.g.movement(dict(self.token, location="log:6"), "SQD", set())
+        with self.assertRaisesRegex(GraphError, "ambiguous"):
+            self.g.movement(self.row, "Routescan", set())
+
+    def test_new_frontier_cannot_borrow_preceding_log(self):
+        self.g.begin([S])
+        self.g.active([S], {})
+        with self.assertRaisesRegex(GraphError, "incomplete-stream"):
+            self.g.movement(self.row, "Routescan", set())
+        self.g.waves[-1]["through"] = 6
+        with self.assertRaisesRegex(GraphError, "missing-token-log"):
+            self.g.movement(self.row, "Routescan", set())
+
+
+class ServiceBoundary(unittest.TestCase):
+    def test_service_keeps_last_rows_without_requesting_another_page(self):
+        from discover import read_index
+        from normalize import Book
+        # All but the last transaction are incoming. A local row cutoff
+        # would lose the outgoing transaction needed to check the nonce.
+        for checkpoint, count, expected in [(False, 5002, 0), (True, 5002, 1), (True, 10000, 1)]:
+            with self.subTest(checkpoint=checkpoint, count=count):
+                class Pages:
+                    graph = checkpoint
+                    def ask(self, host, suffix):
+                        q = parse_qs(urlsplit(suffix).query)
+                        if q["page"] != ["1"]:
+                            raise AssertionError("unexpected next page")
+                        if q["action"] != ["txlist"]:
+                            return []
+                        return [dict(tx(2), hash=ident(i), blockNumber=i+1, isError="0",
+                                     gasPrice=1, txreceipt_status="1",
+                                     **{"from": A if i == count-1 else B,
+                                        "to": B if i == count-1 else A}) for i in range(count)]
+                book = Book()
+                read_index(Pages(), book, [A], 1, count)
+                self.assertFalse(book.issues)
+                self.assertGreater(len(book.accounts[A]), 5000)
+                self.assertEqual(len(book.outgoing(A)), expected)
+
+    def test_unindexed_projection_is_not_a_second_token_source(self):
+        from discover import read_index
+        from normalize import Book
+        from types import SimpleNamespace
+
+        class Pages:
+            graph = Graph(SimpleNamespace(stage="history", start=1, end=6))
+
+            def ask(self, host, suffix):
+                rows = []
+                if "action=tokentx" in suffix:
+                    rows.append(dict(hash=ident(2), blockNumber=2, transactionIndex=0, value="17",
+                                     contractAddress=L, **{"from": S, "to": A}))
+                self.graph.route("https://example.org/"+suffix, rows)
+                return rows
+
+        tape = Pages()
+        graph = tape.graph
+        graph.begin([A])
+        graph.active([A], {})
+        graph.waves[-1]["through"] = 6
+        book = Book()
+        token = dict(tx=ident(2), block=2, index=0, kind="log", raw=17, asset=L,
+                     location="log:5", ok=True, **{"from": S, "to": A})
+        graph.movement(token, "SQD", set())
+        book.add([token], "SQD")
+        read_index(tape, book, [A], 1, 6)
+        event, = book.events()
+        self.assertEqual(event["confidence"], "Probable")
+        self.assertEqual(event["sources"], {"SQD": "log:5"})
+        self.assertTrue(graph.waves[0]["routes"][A]["tokentx"]["finished"])

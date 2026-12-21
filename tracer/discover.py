@@ -13,7 +13,13 @@ def read_index(t,book,addrs,start,end):
             for raw in routes(t,a,start,end,action):
                 rows.append(raw)
                 hashes.add(raw.get('hash') or raw.get('transactionHash'))
-                if len(hashes)>5000:break
+                # The service threshold stops expansion. A checkpoint must
+                # still reconcile every row in the page already captured.
+                if len(hashes)>5000 and (not getattr(t,'graph',None) or len(rows)%10000==0):break
+            if action=='tokentx' and getattr(getattr(t,'graph',None),'validated_projections',False):
+                # Validate and count the entire page first. An index omission
+                # never supplies another source for a canonical token event.
+                rows=[r for r in rows if 'logIndex' in r]
             if action=='txlistinternal' and getattr(book,'balance_seeds',None):
                 from anchor import corroborated_balances
                 extra=corroborated_balances(rows,book.balance_seeds)

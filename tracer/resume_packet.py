@@ -165,6 +165,10 @@ class Cursor(PublicTape):
 
     def read(self, host, url, payload, key):
         if self.reserved < len(self.pins):
+            # On a held Ethereum run the diagnostic cursor identifies the
+            # attempted request, just as it does after a fresh read.
+            if self.graph:
+                self.next_request = key
             val = self.replay(host, url, payload, key)
         else:
             # No live access until the entire old prefix, cursor and stage agree.

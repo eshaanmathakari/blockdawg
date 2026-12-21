@@ -33,6 +33,8 @@ def profile():
 
 
 class Graph:
+    validated_projections = True
+
     def __init__(self, tape):
         self.tape = tape
         self.blocks, self.txs, self.positions, self.events = {}, {}, {}, {}
@@ -41,10 +43,12 @@ class Graph:
         self.notes, self.routes = set(), {}
         self.accounted = False
         self.external = {}
+        self.token_logs = {}
 
     def begin(self, todo):
         previous = self.expanded | self.stops.keys()
         check(todo == sorted(set(todo)) and not previous.intersection(todo), "repeated-frontier")
+        self.token_logs.clear()
         self.waves.append(dict(planned=list(todo), active=None, through=None, pages=0,
                                routes={}, finished=False))
 
@@ -117,6 +121,13 @@ class Graph:
         if not row["ok"] or not row["raw"]:
             return
         location = row["location"]
+        if kind == "log" and source == "SQD" and self.tape.stage == "history":
+            # Keep the full set. Two identical transfers in one receipt are
+            # distinct logs and an unindexed projection cannot choose one.
+            self.token_logs.setdefault((tx, signature(row)), set()).add((row["index"], location))
+        if source == "Routescan" and kind == "log" and location == "log:unindexed":
+            self.check_projection(row, local)
+            return
         if source == "Routescan" and kind != "outer":
             # Index ordinals are not canonical execution paths. Only compare
             # like-for-like within this provider. Never mint a second movement.
@@ -126,6 +137,24 @@ class Graph:
         check(key not in local, "duplicate-event")
         local.add(key)
         unique(self.events, key, signature(row))
+
+    def check_projection(self, row, local):
+        """Bind an index omission to an existing log for consistency only.
+
+        Never insert another movement, assign the indexer a log ID, or use
+        this alignment as independent token verification.
+        """
+        wave = self.waves[-1]
+        check(wave["through"] == self.tape.end, "incomplete-stream")
+        matches = self.token_logs.get((row["tx"], signature(row)), set())
+        check(len(matches) == 1, "ambiguous-or-missing-token-log")
+        index, location = next(iter(matches))
+        check(index is not None and index == row["index"] and re.fullmatch(r"log:[0-9]+", location),
+              "missing-event-index")
+        key = (row["tx"], "index/"+location)
+        check(key not in local, "duplicate-event")
+        local.add(key)
+        self.notes.add("Unindexed token rows aligned to unique SQD logs only. No token attribution.")
 
     def stream(self, query, response):
         check(isinstance(response, list) and response, "empty-stream")

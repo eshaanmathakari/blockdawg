@@ -101,3 +101,9 @@ To extend an Ethereum pause offline with separately verified archived evidence, 
 ```sh
 python3 -B tracer/resume_packet.py --resume "$FIRST" --pin "$CHECKPOINT_PIN" --history "$LONGER_HISTORY" --history-pin "$LONGER_PIN" --out "$SECOND"
 ```
+
+For Ethereum checkpoints the service threshold stops expansion after 5,000 distinct transactions. The reader still processes the entire received account-index page to check the external nonce count. A full page stopped at the service threshold leaves pagination incomplete and holds the result.
+
+Some token history projections omit log indices. A positive unindexed row must match exactly one successful Transfer log from the completed SQD stream for that wave. The transaction hash, block, position, contract, sender, recipient and integer amount must agree. Such a match is recorded in the checkpoint notes and excluded from token corroboration. Missing, ambiguous and duplicated matches hold the checkpoint. This path only checks consistency during native ETH tracing.
+
+For a paused checkpoint, `nextRequest` identifies the pending read. On an Ethereum hold during a read or its validation, this field can identify the attempted request for diagnosis only. A hold never authorizes a retry.
