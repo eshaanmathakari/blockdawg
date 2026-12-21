@@ -223,4 +223,20 @@ The original capture stays held. The new summary separates original and combined
 and reports the reused response count. Successful reads take precedence only after agreement on
 all previously captured fields. The public height may advance. Exact request keys, full traversal
 and cutoff hashes must match. Missing responses, conflicts and unused cache entries reject recovery.
-A changed page split can therefore prevent reuse. Recovery does not continue online or retry a denial.
+A changed split is accepted only for a parent-linked continuation of a held source history.
+Recovery does not continue online or retry a denial.
+
+To use smaller pages, supply a separately reviewed and re-pinned copy of the
+[direct packet cache](PACKET.md#bnb-chain-direct-payments). Keep the original evidence unchanged.
+In the copy, use the actual SQD Tape records for the missing sender interval. Omit superseded
+page versions from the copy only after checking their overlapping records for agreement.
+Never change response bytes to fit an old query. Keep the same approved credit and final cutoff.
+
+The first linked query starts at the held source cursor plus one. Each successive query starts
+one past the preceding page and must carry that block's hash as `parentBlockHash`.
+Keep every filter, field and dataset unchanged. Each page must reach its own inclusive
+`toBlock` and the last must reach the frozen cutoff. Missing links, changed filters, overlaps
+or a conflicting final header reject recovery. Use the same replay command and pin the
+new packet.json. The optional `linkedSourcePages` count is included in `reusedResponses`.
+These checks bind page boundaries. They cannot detect every omitted event within a response.
+The original acquisition remains held.

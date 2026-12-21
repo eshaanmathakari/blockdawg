@@ -32,7 +32,7 @@ class Evidence(Tape):
 
     def __init__(self, rows):
         self.chain, self.net, self.hosts = 56, NETWORKS[56], hosts(56)
-        self.cache, self.used = {}, set()
+        self.cache, self.used, self.linked = {}, set(), {}
         for row in rows:
             url, payload, k = row["url"], row["payload"], row["key"]
             host = row["provider"]
@@ -41,6 +41,11 @@ class Evidence(Tape):
                     "duplicate or invalid evidence")
             suffix = "/binance-mainnet/stream" if host == "SQD" and payload else ""
             require(url == self.hosts[host]+suffix, "wrong provider")
+            if host == "SQD" and payload and "parentBlockHash" in payload:
+                low = payload["fromBlock"]
+                require("logs" in payload and type(low) is int and low not in self.linked,
+                        "ambiguous source interval")
+                self.linked[low] = payload["toBlock"]
             self.cache[k] = row["value"]
 
     def ask(self, host, suffix="", payload=None):
@@ -179,11 +184,44 @@ def gaps(ledger, wallet):
     return [[a, b] for a, b in zip(values, values[1:]) if b != a+1]
 
 
+class LinkedHistory:
+    """Request the exact pinned subranges. Preserve their original request keys and responses."""
+
+    def __init__(self, tape):
+        self.tape, self.net = tape, tape.net
+        self.previous = None
+        self.remaining = dict(tape.linked)
+
+    def ask(self, host, suffix="", payload=None):
+        if payload is None:
+            return self.tape.ask(host, suffix, payload)
+        low, end = payload["fromBlock"], payload["toBlock"]
+        linked = low in self.remaining
+        if linked:
+            high = self.remaining.pop(low)
+            require(self.previous and low == qty(self.previous["number"])+1 and
+                    type(high) is int and low <= high <= end and
+                    re.fullmatch("0x[0-9a-f]{64}", self.previous["hash"]), "source link boundary")
+            # Only the upper bound and the hash of the actual preceding block
+            # can vary. The tape verifies the full generated query by digest.
+            payload = dict(payload, toBlock=high, parentBlockHash=self.previous["hash"])
+        rows = self.tape.ask(host, suffix, payload)
+        require(type(rows) is list and rows, "empty source page")
+        self.previous = rows[-1]["header"]
+        last = qty(self.previous["number"])
+        if linked:
+            require(last == high and (last == end or last+1 in self.remaining),
+                    "truncated or discontinuous source pages")
+        require(not self.remaining or min(self.remaining) > last, "overlapping source pages")
+        return rows
+
+
 def review(t, spec):
     c = seed(t, spec)
     w, amount, end = c["to"], c["raw"], spec["through"]
     start = c["block"], c["index"]
-    first, indirect = index(history(t, [w], start[0], end), {w})
+    source = LinkedHistory(t) if getattr(t, "linked", None) else t
+    first, indirect = index(history(source, [w], start[0], end), {w})
     require(qty(first[start]["status"]) == 1 and qty(first[start]["value"]) == 0, "seed history status")
     require(first[start]["hash"] == c["tx"] and first[start]["blockHash"] == c["execution"]["blockHash"],
             "seed absent from history")

@@ -149,7 +149,7 @@ def acquire(root, pin, bundle):
     return sha(read_input(bundle/"capture.json"))
 
 
-def prior(root, pin, p, answers):
+def prior(root, pin, p, answers, *, linked=None):
     """Use an older packet only as an exact-key, immutable response cache."""
     packet.children(root, {"packet.json", "history"})
     raw = read_input(root/"packet.json")
@@ -162,6 +162,8 @@ def prior(root, pin, p, answers):
     packet.children(root/"history", {f"{i:05d}.gz" for i in range(1, len(pins)+1)})
     records = list(stream(root/"history", pins))
     saved = direct.Evidence(records)
+    if linked is not None:
+        linked.update(saved.linked)
     additions = {}
     for i, row in enumerate(records, 1):
         k = row["key"]
@@ -182,7 +184,7 @@ def prior(root, pin, p, answers):
     return additions, set(saved.cache)
 
 
-def reproduce(p, answers, stop_key=None):
+def reproduce(p, answers, stop_key=None, *, linked=None):
     order = {}
 
     def lookup(host, suffix, payload):
@@ -194,6 +196,7 @@ def reproduce(p, answers, stop_key=None):
         return answers[key][2]
 
     t = Requests(lookup)
+    t.linked = linked
     try:
         review = discover(t, p)
     except Stop:
@@ -254,9 +257,15 @@ def process(bundle, pin, result, cache=None, cache_pin=None):
     if cache is not None:
         require(hold in ("retry-limit", "attempt-budget") and why == "not-recorded"
                 and (not failure or last["status"] in (0, 429) or last["status"] >= 500), "unsupported recovery")
-        additions, keys = prior(cache, cache_pin, p, answers)
+        linked = {}
+        additions, keys = prior(cache, cache_pin, p, answers, linked=linked)
+        if linked:
+            require(t.stage == "source-history" and t.sourceThrough is not None
+                    and min(linked) == t.sourceThrough+1 and max(linked) <= p["through"],
+                    "linked source pages must start at the held cursor")
+            summary["linkedSourcePages"] = len(linked)
         answers.update(additions)
-        t, order, expected, why = reproduce(p, answers)
+        t, order, expected, why = reproduce(p, answers, linked=linked)
         require(not why and set(order) == set(answers) and keys == t.used, "incomplete or unrelated cache")
         summary.update(acquisitionStatus="held", acquisitionReason=hold, cachePin=cache_pin,
                        reusedResponses=len(additions), preparedSourceThrough=t.sourceThrough,

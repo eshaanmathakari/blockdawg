@@ -205,3 +205,78 @@ class Preparation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported recovery"):
             b.run(self.root/"out/evidence", self.root/"bad", r["capturePin"], False,
                   cache=self.case, cache_pin=r["planPin"])
+
+    def linked_cache(self, change=None):
+        import gzip
+
+        def source(request, timeout):
+            q = json.loads(request.data) if request.data else {}
+            if "logs" in q:
+                if q["fromBlock"] == 1:
+                    return fake_reply([self.rows[1], self.rows[2]])
+                return fake_reply([dict(header=dict(self.rows[6]["header"], timestamp=1))])
+            return self.answer(request, timeout)
+
+        self.collect(source)
+        self.plan["maxAttempts"] = 9
+        with patch("urllib.request.OpenerDirector.open", side_effect=source), \
+                patch("acquire_history.INTERVAL", dict(BSC=0, dRPC=0, SQD=0)):
+            limited = b.run(self.case, self.root/"limited", self.pin(), True)
+        self.assertEqual(limited["sourceThrough"], 2)
+        prior = self.root/"out/review/packet"
+        doc = json.loads((prior/"packet.json").read_bytes())
+        dest = self.root/"linked"
+        (dest/"history").mkdir(parents=True)
+        doc["history"] = []
+
+        def add(raw):
+            doc["history"].append(digest(raw))
+            (dest/"history"/f"{len(doc['history']):05d}.gz").write_bytes(raw)
+
+        for f in sorted((prior/"history").iterdir()):
+            row = json.loads(gzip.decompress(f.read_bytes()))
+            q = row["payload"] or {}
+            if "logs" not in q or q["fromBlock"] != 3:
+                add(f.read_bytes())
+                continue
+            for start, high in ((3, 4), (5, 6)):
+                req = dict(q, fromBlock=start, toBlock=high,
+                           parentBlockHash=self.rows[start-1]["header"]["hash"])
+                result = [dict(header=dict(self.rows[high]["header"], timestamp=1))]
+                if change and change(req, result):
+                    continue
+                data = dict(row, payload=req, value=result, key=digest(encode([row["url"], req])))
+                add(gzip.compress(encode(data)))
+        (dest/"packet.json").write_bytes(encode(doc))
+        return b.run(self.root/"limited/evidence", self.root/"linked-result", limited["capturePin"], False,
+                     cache=dest, cache_pin=digest(encode(doc)))
+
+    def test_linked_replay(self):
+        r = self.linked_cache()
+        self.assertEqual((r["linkedSourcePages"], r["sourceThrough"], r["preparedSourceThrough"]),
+                         (2, 2, 6))
+        self.assertEqual((r["newAttempts"], r["acquisitionStatus"], r["status"]), (0, "held", "partial"))
+        orig = self.root/"out/review/checked/review.json"
+        expected = json.loads(orig.read_bytes())
+        expected["records"] += 1  # One archived interval now uses two physical responses.
+        self.assertEqual(expected, json.loads((self.root/"linked-result/review/checked/review.json").read_bytes()))
+
+    def test_parent_conflict(self):
+        with self.assertRaises(ValueError):
+            self.linked_cache(lambda q, r: q.update(parentBlockHash=f"0x{999:064x}"))
+
+    def test_filter_change(self):
+        with self.assertRaises(ValueError):
+            self.linked_cache(lambda q, r: q.update(logs=[]))
+
+    def test_incomplete_interval(self):
+        with self.assertRaises(ValueError):
+            self.linked_cache(lambda q, r: q["fromBlock"] == 5)
+
+    def test_truncated_page(self):
+        with self.assertRaises(ValueError):
+            self.linked_cache(lambda q, r: r[0]["header"].update(number=3))
+
+    def test_overlap(self):
+        with self.assertRaises(ValueError):
+            self.linked_cache(lambda q, r: q.update(fromBlock=4) if q["fromBlock"] == 5 else None)
