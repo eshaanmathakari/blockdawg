@@ -156,7 +156,7 @@ def process(bundle, pin, work, dest):
     return summary
 
 
-def run(source, out, pin, online):
+def run(source, out, pin, online, *, ledger_args=None):
     source, out = source.absolute(), out.absolute()
     packet.private(source)
     packet.private(out.parent)
@@ -166,6 +166,8 @@ def run(source, out, pin, online):
         work = Path(tmp)
         result = work/"result"
         result.mkdir(mode=0o700)
+        if online and ledger_args:
+            require(authorize(source, pin)[1]["chainId"] == 1, "Ethereum ledger required")
         if online:
             bundle = result/"evidence"
             bundle.mkdir()
@@ -175,28 +177,56 @@ def run(source, out, pin, online):
         start = time.monotonic()
         summary = process(bundle, pin, work, result)
         ms = int(1000*(time.monotonic()-start))
+        if ledger_args and summary["status"] == "reconciled":
+            require(summary["chainId"] == 1, "Ethereum ledger required")
+            allowance = parse(read_input(work/"approved/plan.json"))["maxAttempts"]-summary["attempts"]
+            if not online:
+                # Retain the validated private inputs so the update command can use this review.
+                bundle_copy = result/"evidence"
+                bundle_copy.mkdir()
+                raw = read_input(bundle/"capture.json")
+                require(sha(raw) == pin, "changed capture")
+                (bundle_copy/"capture.json").write_bytes(raw)
+                (work/"approved").rename(bundle_copy/"source")
+                (work/"intake/history").rename(bundle_copy/"history")
+        else:
+            allowance = 0
         # Reserve a fresh parent. Even an empty directory created concurrently must survive.
         out.mkdir(mode=0o700)
         result.rename(out/"review")
+        if ledger_args:
+            from ledger_collection import integrate
+            base = dict(status=summary["status"], reason=summary["reason"], capturePin=pin,
+                        newAttempts=summary["attempts"] if online else 0, offlineMs=ms)
+            summary = integrate(ledger_args, base, out/"review/evidence/history", allowance=allowance)
     return summary, ms
 
 
 def main():
+    import ledger_collection as lc
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--acquire", type=Path)
     mode.add_argument("--replay", type=Path)
+    lc.options(cli, mode)
     cli.add_argument("--pin", required=True)
     cli.add_argument("--out", required=True, type=Path)
     a = cli.parse_args()
     try:
-        result, ms = run(a.acquire or a.replay, a.out, a.pin, a.acquire is not None)
+        active = lc.enabled(a)
+        if a.packet:
+            outcome = lc.from_packet(a)
+        else:
+            result, ms = run(a.acquire or a.replay or a.supplement, a.out, a.pin, a.acquire is not None,
+                             ledger_args=a if active else None)
+            outcome = result if active else dict(status=result["status"], reason=result["reason"], offlineMs=ms,
+                                                  capturePin=result["capturePin"],
+                                                  newAttempts=result["attempts"] if a.acquire else 0)
     except INVALID + (OSError,):
-        print("Rejected input, digest or destination. Check the private plan and paths.", file=sys.stderr)
+        print("Rejected plan, paths, packet or ledger checkpoint. Disregard incomplete outputs.", file=sys.stderr)
         return 1
-    print(json.dumps(dict(status=result["status"], reason=result["reason"], offlineMs=ms,
-                          capturePin=result["capturePin"], newAttempts=result["attempts"] if a.acquire else 0)))
-    return 0 if result["status"] == "reconciled" else 2
+    print(json.dumps(outcome))
+    return 0 if outcome["status"] == "reconciled" else 2
 
 
 if __name__ == "__main__":

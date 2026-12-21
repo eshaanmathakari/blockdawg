@@ -107,3 +107,31 @@ For Ethereum checkpoints the service threshold stops expansion after 5,000 disti
 Some token history projections omit log indices. A positive unindexed row must match exactly one successful Transfer log from the completed SQD stream for that wave. The transaction hash, block, position, contract, sender, recipient and integer amount must agree. Such a match is recorded in the checkpoint notes and excluded from token corroboration. Missing, ambiguous and duplicated matches hold the checkpoint. This path only checks consistency during native ETH tracing.
 
 For a paused checkpoint, `nextRequest` identifies the pending read. On an Ethereum hold during a read or its validation, this field can identify the attempted request for diagnosis only. A hold never authorizes a retry.
+
+## Collect missing Ethereum ledger checks
+
+This optional mode works on approved historical Ethereum native graphs. It keeps the original accounting packet and writes a separate ledger review next to it. Only `--collect-ledger` permits new supplemental network reads. Omit all ledger options to retain the previous output format.
+
+To collect during initial acquisition, append `--collect-ledger 40` to the ordinary `--acquire` command. To reuse an existing approved capture, start with its independently saved capture pin.
+
+```sh
+python3 -B tracer/prepare_packet.py --supplement "$EVIDENCE" --pin "$CAPTURE_PIN" \
+  --collect-ledger 40 --ledger-calls 5 --out "$FIRST"
+```
+
+Alternatively, for an already reviewed [version 1 Ethereum packet](PACKET.md) replace `--supplement "$EVIDENCE" --pin "$CAPTURE_PIN"` with `--packet "$CASE" --pin "$PACKET_PIN"`. The command checks the latest observation only and requires the chain probe and a ledger cutoff at least seven days old. A held base review cannot initiate supplemental calls. A version 1 packet stays a standalone review. For an [update](UPDATE.md), start with a prepared capture instead.
+
+Keep the printed ledgerPin separately. Resume a paused collection with the same input, original budget, latest trusted pin and a new destination. After an initial acquisition use its `review/evidence` and capturePin with `--supplement`. To replay entirely offline choose `--replay` for a capture or keep `--packet` for a standalone packet. Supply the desired ledger directory and pin without a collection budget.
+
+```sh
+python3 -B tracer/prepare_packet.py --supplement "$EVIDENCE" --pin "$CAPTURE_PIN" \
+  --collect-ledger 40 --ledger-from "$FIRST/ledger" --ledger-pin "$FIRST_LEDGER_PIN" --out "$NEXT"
+python3 -B tracer/prepare_packet.py --replay "$EVIDENCE" --pin "$CAPTURE_PIN" \
+  --ledger-from "$NEXT/ledger" --ledger-pin "$NEXT_LEDGER_PIN" --out "$COPY"
+diff -r "$NEXT/ledger" "$COPY/ledger"
+```
+
+* The first number caps supplemental HTTP attempts including retries, from 1 through 2,000. The effective ceiling also respects unused plan attempts and the 5,000 combined cap. The optional ledger-calls limit pauses this invocation. A budget stop cannot be raised by resuming. Use newAttempts for all fresh HTTP attempts, newBaseAttempts and newLedgerAttempts for the breakdown, and ledgerWallMs for the supplemental transport and journal stage. Reused methods count exact cached lookups, not HTTP requests.
+* Ethereum dRPC is the only supplemental route. Requests use the same limits and projection as preparation. Reuse is scoped to approved chain, method and exact parameters, including block height or transaction hash. Selected transactions and positive internal calls come first, followed by historical native balances at opening and closing, then other observed standard Transfer logs. Each transaction needs at most one batch, regardless of log count. Unrequested rows remain unchecked. A missing result, ambiguous path, provider refusal or exhausted retries cannot silently switch providers or replace earlier data.
+* Keep the entire ledger directory private. The plan binds the original result or standalone packet pin, chain, range, provider, prior journal and budget. Every attempt has a synced intent and seal. The command emits each checkpoint digest to stderr. A controlled interrupt stops between batches. After interruption reuse only an intact sealed prefix with its independently retained digest. An unsealed request, a broken retry sequence or a refusal cannot be resumed into further requests. The supplemental journal covers the stage after base packet construction. For interruption during original history collection use resume_packet.py.
+* Review ledger/result.json, ledger/REVIEW.md and review/packet/REVIEW.md together. The ledger result records counts before and after, pending batches, attempt counts and stop reason. Open ledger/ledger.json on the local /evidence page for individual comparisons. Exit 2 indicates a partial or held result, including a pause. Exit 1 rejects the request or evidence. Ignore incomplete output after an error. A matched net balance can hide offsetting omissions. Event agreement does not establish allocation, ownership, terminal classification or complete token history.

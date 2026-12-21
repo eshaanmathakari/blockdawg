@@ -203,7 +203,7 @@ def process_delta(delta, pin, plan, old, doc, prefix, work, dest):
     return summary
 
 
-def run(prior, source, pin, out, online):
+def run(prior, source, pin, out, online, *, ledger_args=None):
     prior, source, out = [p.absolute() for p in (prior, source, out)]
     packet.private(prior)
     packet.private(source.parent if online else source)
@@ -227,6 +227,11 @@ def run(prior, source, pin, out, online):
         dest.mkdir(mode=0o700)
         start = time.monotonic()
         old, doc, prefix = rebuild(prior, plan, work)
+        if ledger_args:
+            from ledger_collection import integrate, prior_records
+            require(doc["chainId"] == 1, "Ethereum ledger required")
+            prior_rows = prior_records(ledger_args, work/"intake/history")
+            require(plan["maxAttempts"] <= 5000-prefix.calls-len(prior_rows), "aggregate update limit")
         verified = time.monotonic()
         delta = dest/"delta" if online else source
         if online:
@@ -235,24 +240,39 @@ def run(prior, source, pin, out, online):
         require(sha(read_input(delta/"capture.json")) == pin, "delta changed")
         result = process_delta(delta, pin, plan, old, doc, prefix, work, dest)
         end = time.monotonic()
+        if ledger_args and not online and result["status"] == "reconciled":
+            retained = dest/"delta"
+            retained.mkdir()
+            (retained/"plan.json").write_bytes(raw)
+            (retained/"capture.json").write_bytes(data)
+            (work/"suffix").rename(retained/"history")
         out.mkdir(mode=0o700)
         dest.rename(out/"review")
-    return dict(status=result["status"], reason=result["reason"], capturePin=pin,
-                priorMs=int(1000*(verified-start)), acquisitionWallMs=int(1000*(ready-verified)) if online else 0,
-                revisionMs=int(1000*(end-ready)), newAttempts=sum(result["suffixAttempts"].values()) if online else 0)
+        outcome = dict(status=result["status"], reason=result["reason"], capturePin=pin,
+                       priorMs=int(1000*(verified-start)), acquisitionWallMs=int(1000*(ready-verified)) if online else 0,
+                       revisionMs=int(1000*(end-ready)), newAttempts=sum(result["suffixAttempts"].values()) if online else 0)
+        if ledger_args:
+            allowance = plan["maxAttempts"]-sum(result["suffixAttempts"].values())
+            outcome = integrate(ledger_args, outcome, work/"intake/extension/history", update=True,
+                                prior_rows=prior_rows, allowance=allowance)
+        return outcome
 
 
 def main():
+    import ledger_collection as lc
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--prior", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--acquire", type=Path)
     mode.add_argument("--replay", type=Path)
+    lc.options(parser, mode, update=True)
     parser.add_argument("--pin", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
-        outcome = run(args.prior, args.acquire or args.replay, args.pin, args.out, args.acquire is not None)
+        active = lc.enabled(args)
+        outcome = run(args.prior, args.acquire or args.replay or args.supplement, args.pin, args.out,
+                      args.acquire is not None, ledger_args=args if active else None)
     except INVALID + (OSError,):
         print("Rejected plan, prior evidence, capture or output path.", file=sys.stderr)
         return 1

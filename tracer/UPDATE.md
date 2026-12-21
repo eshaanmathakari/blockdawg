@@ -39,3 +39,17 @@ The command rebuilds the original including every packet digest before opening t
 Only the uncovered interval is queried for activity. Ethereum joins disjoint SQD and Routescan intervals, reuses opening state and checks closing nonces and code. Missing prior observations for a newly reached wallet can hold a revision. Polygon joins sender-filtered log pages, with receipt checks and separate event corroboration where available. Polygon native fees, onward balances, conversions and undated service labels are outside this profile. Provider agreement on a transfer never upgrades the allocation convention. The standard intake, payment capacity and accounting checks run on both observations. Earlier movements and fees must remain unchanged.
 
 Read review/result.json for status, reason, original and delta pins, attempts by provider, unique prior query count, output digests and per-asset changes in raw units. Prior counts include all records checked during reconstruction, including retries. Inspect review/packet/REVIEW.md, comparison.json and update/check/snapshot.json when available. Unknown and held results are not zero activity. The report describes the offline accounting step. The separate delta/capture.json lists actual acquisition timestamps, elapsed time, method counts, stage, hold and ordered per-attempt digests. Each digest maps to the corresponding five-digit gzip file starting at 00001. The CLI prints prior replay, acquisition wall and revision milliseconds separately. All times are retrospective processing measurements. The command does not refresh documentary sources, poll, publish, schedule, or automatically chain revisions.
+
+## Continue an Ethereum ledger review
+
+The same [optional Ethereum checks](PREPARE.md#collect-missing-ethereum-ledger-checks) apply to the later observation. Keep the original review and sibling ledger directory intact. Supply its separately trusted ledgerPin as PRIOR_LEDGER_PIN. Omit that flag only if the original preparation had no ledger supplement.
+
+```sh
+python3 -B tracer/update_packet.py --prior "$PRIOR" --prior-ledger-pin "$PRIOR_LEDGER_PIN" \
+  --acquire "$PLAN" --pin "$PLAN_PIN" --collect-ledger 40 --out "$OUT"
+python3 -B tracer/update_packet.py --prior "$PRIOR" --prior-ledger-pin "$PRIOR_LEDGER_PIN" \
+  --replay "$OUT/review/delta" --pin "$DELTA_PIN" \
+  --ledger-from "$OUT/ledger" --ledger-pin "$LEDGER_PIN" --out "$COPY"
+```
+
+If the delta has already been acquired, replace `--acquire "$PLAN" --pin "$PLAN_PIN"` with `--supplement "$DELTA" --pin "$DELTA_PIN"`. For a paused run add the later ledger-from and ledger-pin options to that supplement command. Use a new output path every time. The original and extension evidence are verified before supplemental reads. Prior exact reads remain available, but an earlier closing block cannot supply the new closing balance. A prior refusal or ledger conflict blocks continuation. Compare both ledger results separately from the original payment and fee comparison. The ledger option does not change earlier accounting.
