@@ -147,7 +147,14 @@ def execute(a, *, use_labels=True, history_split=None):
     doc=json.loads(a.incident.read_bytes())
     requested=policy(doc,a.chain)
     end=doc['cutoff']
+    paired=getattr(a,'paired_debits',False)
+    if paired:
+        import paired_debits
+        paired_debits.preflight(a.chain,requested,end)
+    require(not a.token_debits or not a.live,'--token-debits is replay only')
     t=Tape(a.live or a.replay,bool(a.live),a.budget,a.chain)
+    if paired:
+        t.projection=paired_debits.project
     if history_split is not None:
         require(not a.live, 'split is a pinned replay option')
         t.history_split=history_split
@@ -155,7 +162,12 @@ def execute(a, *, use_labels=True, history_split=None):
     credits=[checked(t,c) for c in requested]
     seeds=[x[0] for x in credits]
     validate_seeds(seeds,True)
-    if a.token_debits:
+    if paired:
+        events,review=paired_debits.verify(t,seeds[0],end)
+        allocations=allocate_many(seeds,events,{seeds[0]['to']},set(),1,incident=True)
+        report=combine(seeds,allocations,{},a.chain)
+        paired_debits.describe(report,review)
+    elif a.token_debits:
         events=debit_window(t,seeds,end)
         allocations=allocate_many(seeds,events,{seeds[0]['to']},set(),1,incident=True)
         report=combine(seeds,allocations,{},a.chain)

@@ -43,3 +43,15 @@ Open http://127.0.0.1:3489/evidence and choose the generated incident.json. The 
 Files are limited to 40,000,000 bytes. Incident reports support up to 2,000 credits, 128 original assets and 50,000 rows per movement or ending list. Ambiguous movement locations, unsupported data and inconsistent totals can prevent import. Keep the original private evidence for review. Run the synthetic viewer tests from frontend with Node 24.
 
     node --experimental-strip-types --test tests/incident.test.mjs
+
+## Direct Base token payments
+
+Use a reviewed historical manifest with one standard token log credit on chain 8453, no pairedDebit, and at most 5,000 blocks inclusive. Select a cutoff over 64 blocks behind the current head. Use a fresh private capture directory per selection. The budget includes retries and cached attempts. The following example permits 200 HTTP attempts.
+
+    python3 -B tracer/cli.py --incident "$MANIFEST" --chain 8453 --paired-debits --budget 200 --live "$WORK/base" --out "$WORK/first"
+    python3 -B tracer/cli.py --incident "$MANIFEST" --chain 8453 --paired-debits --budget 200 --replay "$WORK/base" --out "$WORK/repeat"
+    diff -r "$WORK/first" "$WORK/repeat"
+
+Open incident.json locally on /evidence or read incident.md. The fixed scope is one hop, with no floor. The CLI compares [SQD](https://portal.sqd.dev/datasets) sender events with [eth_getLogs](https://docs.base.org/base-chain/api-reference/ethereum-json-rpc-api/eth_getLogs) through the Base dRPC endpoint in pages of up to 100 blocks. It checks block headers, transactions, successful receipts and exact log positions. Missing records, conflicting events and unsupported transfers stop the run before report creation. Keep the capture for diagnosis.
+
+Only positive external token debits after the selected transaction enter the allocation. A debit inside the seed transaction is unsupported. Confirmed describes agreement on the movement. The selected balance is debited first and never increased by other credits. In JSON, directReview reports gross observed debits, allocated units, unallocated units and additional same-token credits seen by SQD alone. All amounts use the token's raw units. Stop reasons are history incomplete for any remainder and hop limit for recipients. No balance, fee, conversion, service destination or incident-wide outcome has been established. The two interfaces can share upstream data.

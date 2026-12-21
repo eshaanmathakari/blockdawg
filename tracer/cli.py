@@ -48,6 +48,7 @@ def main():
     seed=p.add_mutually_exclusive_group(required=True)
     seed.add_argument('--tx',type=str.lower)
     seed.add_argument('--incident',type=Path,help='historical incident credit manifest')
+    p.add_argument('--paired-debits',action='store_true',help='one Base token credit, direct debits with two historical indexes and successful receipts')
     p.add_argument('--token-debits',action='store_true',help='direct, single-token historical log replay')
     seed.add_argument('--address',type=str.lower)
     p.add_argument('--block',type=int);p.add_argument('--recipient',type=str.lower)
@@ -72,6 +73,8 @@ def main():
     if a.incident or len(a.asset or []) > 1:
         from capacity import CAUTION
         print(CAUTION + " See --capacity --help for offline incident checks.", file=sys.stderr)
+    if a.paired_debits and (not a.incident or a.token_debits or a.pools):
+        p.error('--paired-debits requires --incident alone without other debit or pool modes')
     if a.incident:
         from incident_run import execute
         return execute(a)

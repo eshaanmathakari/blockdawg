@@ -43,7 +43,7 @@ These are bounded historical checks. A receipt lookup alone does not establish a
 | Ethereum | [Native graphs and accounting](tracer/CHECK.md), fees and selected token and conversion receipts | Onward token allocation after a conversion is incomplete. |
 | BNB Chain | [Native transfers and outer receipts](tracer/README.md) | An unresolved nonce gap and missing historical state prevent reconciliation. |
 | Arbitrum One | [Internal credit and paired first-hop fees](tracer/ARBITRUM.md) | Single-source internal execution and missing state boundaries keep the review partial. |
-| Base | [Paired WETH and ETH accounting](tracer/BASE_PAIR.md), one direct withdrawal and network fees | Limited historical fee schedule. A positive onward wallet payment has only synthetic coverage. |
+| Base | [Paired WETH and ETH accounting](tracer/BASE_PAIR.md), one direct withdrawal, network fees and [direct token payments](tracer/INCIDENT.md#direct-base-token-payments) | Limited historical fee schedule. A positive onward wallet payment has only synthetic coverage. |
 | Polygon | [Same-token credits, shared payments and event checks](tracer/PACKET.md) | Direct payments from one selected account. Second-wallet accounting remains open. |
 
 ## Review a real historical selection
