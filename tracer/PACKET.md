@@ -84,3 +84,41 @@ For two observations also include an `update` entry inside `ledger` with its own
 Read REVIEW.md and each decision.json for separate accounting and ledger outcomes. Open `early/check/ledger.json` or `update/check/ledger.json` locally on /evidence for individual rows. Matched covers only the specific comparison. Missing means required evidence was unavailable. Conflicting evidence holds the packet. Unrequested events are marked not-checked. Missing or unchecked records, no eligible wallets and trace provider issues leave an otherwise consistent review partial. Source holds still withhold the observation. The viewer validates the projection locally. Rebuild from the trusted packet pin to authenticate the underlying comparison. No movement check upgrades allocation confidence, validates token economics or establishes a service destination.
 
 For paired Polygon observations, see [documented return destinations](RETURNS.md) for the optional pinned summary and local viewer.
+
+## BNB Chain direct payments
+
+Run the same packet command above with an independently pinned `bnb-direct/1` selection.
+Read REVIEW.md and review.json. Exit 2 is intentional. This profile shows observed payments
+from one native execution credit, including capped allocations through one intermediate sender.
+It cannot prove a token conversion, wallet code, ownership, archive state, a terminal share or complete history.
+External sender activity at a destination is supporting evidence only. It never adds a third hop.
+
+Use exactly these packet.json fields
+
+- `version` set to `bnb-direct/1`, integer `chainId` 56, lowercase `tx` and `recipient`,
+  `location` such as `trace:1.0`, positive decimal string `amount` in wei,
+  integer `first` at that credit and inclusive historical `through` up to 500,000 blocks later.
+- `history` lists SHA-256 digests of up to 500 approved gzip Tape rows under history/
+  in order, starting at the five-digit file for row one. Keep one successful record per required request.
+  Retain raw attempts privately outside the packet. Never drop a conflict to create a packet.
+
+Review the following inputs before pinning. The command reads locally only.
+
+1. A saved dRPC head more than 64 blocks beyond the cutoff, BSC chain ID,
+   transaction, successful receipt and header, SQD dataset index and
+   `anchor.execution_query` tree for a zero-value outer with one matching internal credit.
+2. The source's full `live.stream` query from first through cutoff. For all positive allocated
+   destinations, use `bnb_direct.query(sorted_addresses, first_payment_block, through)`.
+   Advance each cursor one past the last returned block. The two index views must agree on shared payments.
+3. Official BSC transaction and receipt for each sender debit through exhaustion, including
+   fee-only sends. Use `bnb_direct.projection` as the Tape projection for positive payments
+   and sender witnesses, plus their headers. This retains nonce, chain ID, type,
+   empty-input flag and log count. Only unique simple direct entries with 21,000 gas
+   can expand. Calls or repeated entries remain unclassified.
+4. For a second direct payment, use `bnb_direct.query([destination], payment_block, through, True)`
+   up to the first subsequent successful external send with official confirmation, or through the cutoff.
+   Failure to see one gives no evidence of a holding. A missing input, altered pin,
+   duplicate, conflicting receipt or observed nonce gap before exhaustion rejects the packet.
+
+Only successful native sends and observed gas enter the arithmetic. One selected lot leaves first,
+payment before fee. Hop amounts overlap. Do not sum them or combine this result with separate seed runs.

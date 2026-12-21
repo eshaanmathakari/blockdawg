@@ -158,6 +158,10 @@ def build(root, pin, work, stage, *, observations=None, history_split=None, base
             import base_settlement
             return base_settlement.review(root, work, stage, spec, pin, children, inventory)
         return review(root, stage, spec, pin, children, inventory)
+    if isinstance(spec, dict) and spec.get("version") == "bnb-direct/1":
+        require(observations is None and history_split is None, "only pinned BNB captures supported")
+        import bnb_direct
+        return bnb_direct.build(root, stage, spec, pin, children, inventory)
     if isinstance(spec, dict) and spec.get("version") == "arb-source-pair/1":
         require(observations is None and history_split is None, "only pinned Arbitrum captures supported")
         import arb_pair
