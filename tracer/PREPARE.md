@@ -165,3 +165,62 @@ This is equivalent to adding `--compare-indexes`. For preparation or updates wit
 Read `SUMMARY.md` or open `summary.json` in the local `/evidence` page and enter the **summaryPin** printed by the trusted CLI. Keep the pin separately. A checksum binds the file to that run. The browser does not authenticate the operator or query the chain. The export is limited to 40 MB. For an oversized export the terminal still returns `traceSummary`.
 
 Selected principal includes allocated fees. Dated credit and unclassified principal exclude those fees. The percentage uses the full selected principal. A category requires a reviewed registry and evidence covering the observation. Late, expired, revoked or contradictory records cannot add credit. A held review withholds service credit. Missing required evidence rejects the packet. An absent optional registry means unavailable, and zero credited never establishes zero actual service exposure. A standalone `incident.json` retains its original trace stops and excludes this dated overlay.
+
+## BNB Chain from a single approved historical native credit
+
+Use `--bnb` to prepare the [two-hop direct payment profile](PACKET.md#bnb-chain-direct-payments).
+This separate mode starts from a reviewed internal BNB credit. The operator is responsible
+for the public source review. It does not use the feed or infer a native credit from a token debit.
+
+Create a private directory containing only plan.json. Supply exactly these fields.
+
+| Field | Value |
+|---|---|
+| version | bnb-preparation/1 |
+| chainId | 56 |
+| tx, recipient | Lowercase transaction hash and destination of the selected credit |
+| location, amount | Exact internal path such as `trace:0.1`, and positive decimal string in wei |
+| first, through | Integer seed block and fixed inclusive end, up to 500,000 blocks apart |
+| maxAttempts | 1–500 HTTP attempts including failed calls and retries |
+
+Review the plan and retain its SHA-256 separately. No branch, label, destination list or provider URL is accepted.
+
+```sh
+python3 -B tracer/prepare_packet.py --bnb --acquire "$PLAN" --pin "$PLAN_PIN" --out "$RUN"
+python3 -B tracer/prepare_packet.py --bnb --replay "$RUN/evidence" --pin "$CAPTURE_PIN" --out "$REPLAY"
+```
+
+The online command checks the network, dRPC public height and historical BSC header before reading
+the selected transaction. The cutoff must be at least seven days old and more than 64 blocks behind.
+It uses the [BSC public RPC](https://docs.bnbchain.org/bnb-smart-chain/developers/json_rpc/json-rpc-endpoint/)
+for transactions, receipts and headers, and the [SQD Portal](https://portal.sqd.dev/datasets)
+for filtered history. SQD requests start at least 505 ms apart. BSC and dRPC each use at least 400 ms.
+There are at most five retries for transient errors. Refusals stop collection.
+There are no historical state, contract or write requests.
+
+Discovery reuses the packet walk. The checker requests exact records on demand, derives recipients
+from allocated payments and verifies later sender activity separately. No fee or observation is
+added to principal. Sealed attempts, including errors, stay in evidence/. Retain the capturePin
+from the command. If interrupted before sealing, preserve the raw checkpoint and do not trust it as a replay.
+
+Read review/summary.json first. A held result has no payment packet. A partial result includes
+review/packet/ and review/checked/REVIEW.md. Both exit 2. Code 1 rejects invalid inputs or paths.
+A cursor shows the last returned page boundary only. Filtered pages cannot certify complete history.
+The review reports observed nonce discontinuities and leaves account state and actual terminal shares unknown.
+
+### Optional offline recovery
+
+After a retry or attempt limit only, an earlier pinned `bnb-direct/1` packet for precisely the same
+seed and bounds can supply cached responses. Point to its private input directory with packet.json
+and history/. This reads no report or manually supplied hops.
+
+```sh
+python3 -B tracer/prepare_packet.py --bnb --replay "$RUN/evidence" --pin "$CAPTURE_PIN" \
+  --bnb-cache "$OLD_PACKET" --bnb-cache-pin "$OLD_PACKET_PIN" --out "$RECOVERED"
+```
+
+The original capture stays held. The new summary separates original and combined page boundaries
+and reports the reused response count. Successful reads take precedence only after agreement on
+all previously captured fields. The public height may advance. Exact request keys, full traversal
+and cutoff hashes must match. Missing responses, conflicts and unused cache entries reject recovery.
+A changed page split can therefore prevent reuse. Recovery does not continue online or retry a denial.

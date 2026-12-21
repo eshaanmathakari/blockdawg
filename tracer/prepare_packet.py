@@ -208,13 +208,22 @@ def main():
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--acquire", type=Path)
     mode.add_argument("--replay", type=Path)
+    cli.add_argument("--bnb", action="store_true", help="approved BNB native seed and historical cutoff")
+    cli.add_argument("--bnb-cache", type=Path, help="prior pinned BNB packet for offline recovery")
+    cli.add_argument("--bnb-cache-pin")
     lc.options(cli, mode)
     cli.add_argument("--pin", required=True)
     cli.add_argument("--out", required=True, type=Path)
     a = cli.parse_args()
     try:
         active = lc.enabled(a)
-        if a.packet:
+        require(a.bnb or not (a.bnb_cache or a.bnb_cache_pin), "BNB option required")
+        if a.bnb:
+            import prepare_bnb
+            require(not active and (a.acquire or a.replay), "standalone BNB preparation required")
+            outcome = prepare_bnb.run(a.acquire or a.replay, a.out, a.pin, a.acquire is not None,
+                                      cache=a.bnb_cache, cache_pin=a.bnb_cache_pin)
+        elif a.packet:
             outcome = lc.from_packet(a)
         else:
             result, ms = run(a.acquire or a.replay or a.supplement, a.out, a.pin, a.acquire is not None,

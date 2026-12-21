@@ -23,7 +23,7 @@ from reconcile import number, parse, require, token, topic, TRANSFER
 
 HASH = r"0x[0-9a-f]{64}"
 ADDRESS = r"0x[0-9a-f]{40}"
-INTERVAL = {"dRPC": .4, "Routescan": .505, "SQD": .505}
+INTERVAL = {"BSC": .4, "dRPC": .4, "Routescan": .505, "SQD": .505}
 MAX_BODY = 16_000_000
 
 
