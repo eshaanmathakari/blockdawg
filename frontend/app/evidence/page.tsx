@@ -71,7 +71,7 @@ function Rows({ rows }: { rows: Movement[] }) {
 }
 
 export default function Evidence() {
-  const [summary,setSummary]=useState<ArrayBuffer|null>(null);
+  const [summary,setSummary]=useState<{bytes:ArrayBuffer;isReturn:boolean}|null>(null);
   const [checks,setChecks]=useState<Ledger|null>(null);
   const [pair,setPair]=useState<{bytes:ArrayBuffer; demo:boolean}|null>(null);
   const [joint,setJoint]=useState<IncidentReport|null>(null);
@@ -95,7 +95,7 @@ export default function Evidence() {
       if (file.size > 40_000_000) throw Error();
       const bytes=await file.arrayBuffer();
       const input = parseLocal(new TextDecoder("utf-8",{fatal:true}).decode(bytes)) as Record<string, unknown>;
-      if(input?.version==="trace-summary/1"){setSummary(bytes);return;}
+      if(input?.version==="trace-summary/1" || input?.version==="return-summary/1"){setSummary({bytes,isReturn:input.version==="return-summary/1"});return;}
       if(input?.version==="ethereum-ledger/1"){
         setChecks(ledger(input));
         return;
@@ -165,7 +165,7 @@ export default function Evidence() {
         </label>
       </section>
       {error && <p role="alert" className="text-amber-300">Unable to read this report. Choose a valid private evidence JSON file up to 40 MB, or a revision export up to 8 MB.</p>}
-      {summary && <SummaryFile bytes={summary}/>}
+      {summary && <SummaryFile {...summary}/>}
       {checks && <LedgerView review={checks}/>}
       {pair && <RevisionView {...pair}/>}
       {joint && <IncidentView report={joint}/>}

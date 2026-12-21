@@ -280,11 +280,15 @@ export type IncidentReport=ReturnType<typeof incident>;
 
 // A trusted external pin binds the packet review, including its exclusions, to these exact bytes.
 // Independently recompute displayed totals and match each accepted terminal to its payment lots.
-export async function traceSummary(bytes:ArrayBuffer,pin:string){
+async function verifiedObject(bytes:ArrayBuffer,pin:string){
   requireFact(bytes.byteLength<=40_000_000 && /^[a-f0-9]{64}$/.test(pin));
   const hash=await crypto.subtle.digest("SHA-256",bytes);
   requireFact(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join("")===pin);
-  const d=obj(parseLocal(new TextDecoder("utf-8",{fatal:true}).decode(bytes)));
+  return obj(parseLocal(new TextDecoder("utf-8",{fatal:true}).decode(bytes)));
+}
+
+export async function traceSummary(bytes:ArrayBuffer,pin:string){
+  const d=await verifiedObject(bytes,pin);
   const digest=(v:unknown)=>requireFact(/^[a-f0-9]{64}$/.test(text(v,64)));
   const stamp=(v:unknown)=>{
     const s=text(v,20);
@@ -362,3 +366,73 @@ export async function traceSummary(bytes:ArrayBuffer,pin:string){
     mixed:s.mixed,unrelated:s.unrelated}};
 }
 export type DatedSummary=Awaited<ReturnType<typeof traceSummary>>["summary"];
+
+// A separate, raw-unit outcome for checked direct Polygon logs. The CLI pin binds the reviewed source.
+export async function returnSummary(bytes:ArrayBuffer,pin:string){
+  const d=await verifiedObject(bytes,pin);
+  const stamp=(v:unknown)=>{
+    const s=text(v,20);
+    requireFact(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(s) &&
+      new Date(s).toISOString()===s.slice(0,-1)+".000Z");
+    return s;
+  };
+  const digest=(v:unknown)=>requireFact(/^[a-f0-9]{64}$/.test(text(v,64)));
+  requireFact(d.version==="return-summary/1" && d.chainId===137 && d.notice===warning);
+  digest(d.inputPin);digest(d.snapshotPin);
+  const asOf=stamp(d.asOf),through=stamp(d.through),block=integer(d.block);
+  const review=text(d.review),observation=text(d.observation),asset=hex(d.asset);
+  requireFact(through<=asOf && block>0 && ["held","partial","reconciled"].includes(review) &&
+    ["held","reconciled"].includes(observation) && (review!=="reconciled"||observation==="reconciled") &&
+    typeof d.serviceAssessed==="boolean");
+  const doc=d.source===null?null:obj(d.source);
+  const dest=doc?hex(doc.destination):null;
+  if(doc)digest(d.sourcePin);else requireFact(d.sourcePin===null);
+  const seen=new Set<string>();
+  const citations=doc?list(doc.citations,8).map(v=>{
+    const c=obj(v),source=proofUrl(c.source),published=text(c.published,10);
+    const reviewed=stamp(c.reviewedAt),first=integer(c.firstBlock),last=integer(c.lastBlock);
+    const day=stamp(published+"T00:00:00Z");
+    requireFact(/^https:\/\/(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,63}\/[A-Za-z0-9/_-]+$/.test(source) &&
+      !seen.has(source) && day<=through && day<=reviewed && reviewed<=asOf &&
+      first>0 && first<=last && last<=block);
+    seen.add(source);
+    return {source,published,reviewed,first,last};
+  }):[];
+  requireFact(!doc || (citations.length>0 && BigInt(dest!)>zero));
+  const principal=units(d.principal,true),fees=units(d.fees);
+  let gross=zero,allocated=zero,service=zero,total=fees;
+  const ids=new Set<string>();
+  const payments=list(d.payments,5000).map(v=>{
+    const p=obj(v),tx=hex(p.tx,64),log=integer(p.logIndex),height=integer(p.block);
+    const blockTime=stamp(p.blockTime);
+    requireFact(blockTime<=through);
+    const id=tx+"/"+log,to=hex(p.to),raw=units(p.raw,true),amount=units(p.allocated,true);
+    const evidence=text(p.evidence),confidence=tier(p.confidence);
+    requireFact(!ids.has(id) && height>0 && height<=block && amount<=raw &&
+      ["match","missing","conflict"].includes(evidence) && typeof p.service==="boolean" &&
+      (!p.service || (d.serviceAssessed && dest!==to && evidence==="match")));
+    ids.add(id);
+    total+=amount;
+    if(p.service)service+=amount;
+    if(dest===to){
+      requireFact(citations.every(c=>c.published<=blockTime.slice(0,10) && c.first<=height && c.last>=height));
+      gross+=raw;allocated+=amount;
+    }
+    return {tx,log,height,blockTime,to,raw:String(raw),amount:String(amount),evidence,confidence};
+  });
+  const matched=payments.length>0 && payments.every(p=>p.evidence==="match");
+  requireFact((observation!=="reconciled" || matched) && (!d.serviceAssessed || matched));
+  const state=!doc?"unavailable":review==="held"||observation==="held"?"withheld":allocated?"credited":"no-match";
+  const credited=state==="credited"?allocated:zero,remaining=principal-fees-service-credited;
+  // Match decimal round-half-even on the five displayed percentage places.
+  const scaled=credited*BigInt(10000000),q=scaled/principal,twice=BigInt(2)*(scaled%principal);
+  const rounded=String(q+((twice>principal || (twice===principal && q%BigInt(2)))?one:zero)).padStart(6,"0");
+  const share=state==="credited"||state==="no-match"?rounded.slice(0,-5)+"."+rounded.slice(-5)+"%":null;
+  requireFact(total<=principal && remaining>=zero && d.state===state && d.credited===String(credited) &&
+    d.share===share && d.service===String(service) && d.remaining===String(remaining) &&
+    d.gross===(doc?String(gross):null) && d.overage===(doc?String(gross-allocated):null));
+  return {state,share,principal:String(principal),service:String(service),assessed:d.serviceAssessed,
+    remaining:String(remaining),credited:String(credited),gross:doc?String(gross):null,
+    overage:doc?String(gross-allocated):null,fees:String(fees),dest,citations,asset,
+    review,observation,asOf,through,block,payments};
+}

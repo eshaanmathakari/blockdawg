@@ -2,7 +2,7 @@
 
 import {useState, type ReactNode} from "react";
 import {ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Layers, ShieldAlert} from "lucide-react";
-import {decimal, warning, traceSummary, type DatedSummary, type IncidentReport} from "./incident";
+import {decimal, warning, traceSummary, returnSummary, type DatedSummary, type IncidentReport} from "./incident";
 
 const short=(s:string)=>s.length<18?s:s.slice(0,9)+"…"+s.slice(-6);
 const button="rounded-lg border border-slate-700 px-3 py-2 text-sm hover:border-teal-400 focus-visible:ring-2 focus-visible:ring-teal-300 disabled:opacity-40";
@@ -192,17 +192,22 @@ export default function IncidentView({report:r,summary}:{report:IncidentReport;s
   </article>;
 }
 
-export function SummaryFile({bytes}:{bytes:ArrayBuffer}){
+export function SummaryFile({bytes,isReturn}:{bytes:ArrayBuffer;isReturn:boolean}){
   const [pin,setPin]=useState("");
   const [error,setError]=useState(false);
   const [busy,setBusy]=useState(false);
   const [value,setValue]=useState<Awaited<ReturnType<typeof traceSummary>>|null>(null);
+  const [returns,setReturns]=useState<Awaited<ReturnType<typeof returnSummary>>|null>(null);
+  if(returns)return <ReturnPanel data={returns}/>;
   if(value)return <IncidentView {...value}/>;
   return <form className={box+" p-6 space-y-4"} onSubmit={async e=>{
     e.preventDefault();
     if(busy)return;
     setBusy(true);setError(false);
-    try{setValue(await traceSummary(bytes,pin.trim()));}
+    try{
+      if(isReturn)setReturns(await returnSummary(bytes,pin.trim()));
+      else setValue(await traceSummary(bytes,pin.trim()));
+    }
     catch{setError(true);}
     finally{setBusy(false);}
   }}>
@@ -249,5 +254,43 @@ function ServicePanel({s,asset}:{s:DatedSummary;asset:IncidentReport["assets"][n
       </details>
     </>}
     <p className={muted}>Fees consume principal separately. Traced funds leave first. Actual service coverage is unknown, even with zero credited. Destination categories do not prove service use, identity or coin provenance.</p>
+  </section>;
+}
+
+function ReturnPanel({data:d}:{data:Awaited<ReturnType<typeof returnSummary>>}){
+  const title=d.state==="unavailable"?"Return evidence unavailable":d.state==="withheld"?"Return credit withheld":
+    d.state==="no-match"?"No qualifying return payment":"Documented return destination";
+  const hits=d.payments.filter(p=>p.to===d.dest);
+  return <section className={box+" p-5 space-y-5 [overflow-wrap:anywhere]"} data-testid="return-panel">
+    <p className="text-amber-200 text-sm">{warning}</p>
+    <div className="flex flex-wrap justify-between gap-2">
+      <h2 className="text-xl font-semibold">{title}</h2>
+      <span className="text-sm text-amber-200">Packet · {d.review} / latest observation · {d.observation}</span>
+    </div>
+    <p className="text-sm">Polygon · raw token units <span className={mono}>{d.asset}</span><br/>
+      Ledger through {d.through} · block {d.block}<br/>Information as of {d.asOf}</p>
+    <p><strong className="text-2xl text-teal-200">{d.share??"Unknown"}</strong> of selected principal credited to returns</p>
+    <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {([["Selected principal",d.principal],["Gross to destination",d.gross],["Outside selection",d.overage],
+        ["Return credit",d.credited],["Allocated token fees",d.fees],["Other or unresolved",d.remaining],
+        ["Service credit",d.assessed?d.service:"Unassessed"]]).map(([key,v])=>
+        <div key={key} className="min-w-0 border-t border-slate-700 pt-3">
+          <dt className={muted}>{key}</dt><dd className="font-mono">{v??"Unknown"}</dd>
+        </div>)}
+    </dl>
+    {d.dest&&<div className="space-y-2">
+      <h3 className="font-semibold">Reviewed destination · {hits.length} of {d.payments.length} payments</h3>
+      <p className={mono}>{d.dest}</p>
+      {d.citations.map(c=><div className="text-sm" key={c.source}>Published {c.published} · reviewed {c.reviewed}
+        <p>Blocks {c.first}–{c.last}</p><p className={muted}>{c.source}</p></div>)}
+      <Pages items={hits} unit="payments" render={p=><div className="py-3 border-t border-slate-700 text-sm">
+        <a className={mono+" text-teal-200 underline"} target="_blank" rel="noreferrer noopener"
+          href={"https://polygonscan.com/tx/"+p.tx}>{p.tx}</a>
+        <p>{p.blockTime} · Log {p.log} · event {p.evidence} · allocation {p.confidence}</p>
+        <p>Gross {p.raw} · allocated {p.amount}</p>
+      </div>}/>
+    </div>}
+    <p className={muted}>Traced funds leave first. Return credit stays separate from service coverage. Native fees are outside this token selection.
+      A documented destination does not establish control, coin provenance or actual recovery.</p>
   </section>;
 }

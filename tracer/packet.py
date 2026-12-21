@@ -320,14 +320,17 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--base-pair", action="store_true",
                         help="Compare two pinned Base WETH9 cutoffs with optional linked ETH evidence")
+    import return_summary
+    return_summary.arguments(parser)
     args = parser.parse_args()
     try:
         from functools import partial
-        status = run(args.root, args.pin, args.out, builder=partial(build, base_pair=args.base_pair))
+        status = run(args.root, args.pin, args.out, builder=return_summary.wrap(partial(build, base_pair=args.base_pair), args))
     except (ValueError, TypeError, LookupError, OSError, EOFError, ArithmeticError, Missing,
             AttributeError, RecursionError, zlib.error, AssertionError) as exc:
         print("No packet committed.", type(exc).__name__, ascii(str(exc))[:200], file=sys.stderr)
         return 1
+    return_summary.show(args)
     print("Private historical review:", status)
     return 0 if status == "reconciled" else 2
 

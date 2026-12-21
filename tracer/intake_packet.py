@@ -227,15 +227,18 @@ def main():
     cli.add_argument("--root", type=Path, required=True)
     cli.add_argument("--pin", required=True)
     cli.add_argument("--out", type=Path, required=True)
+    import return_summary
+    return_summary.arguments(cli)
     args = cli.parse_args()
     try:
-        status = packet.run(args.root, args.pin, args.out, builder=build)
+        status = packet.run(args.root, args.pin, args.out, builder=return_summary.wrap(build, args))
     except (ValueError, TypeError, LookupError, OSError, EOFError, ArithmeticError, Missing,
             AttributeError, RecursionError, zlib.error, AssertionError) as exc:
         # Do not echo untrusted corpus data, identifiers or paths on failure.
         print("No intake packet committed.", type(exc).__name__,
               "Check input pins, roles, source times, ledger coverage and output path.", file=sys.stderr)
         return 1
+    return_summary.show(args)
     print("Private historical intake:", status)
     return 0 if status == "reconciled" else 2
 
