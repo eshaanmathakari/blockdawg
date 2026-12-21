@@ -51,7 +51,7 @@ class PreparedTokenTest(unittest.TestCase):
                 raw = encode([answer(p) for p in reversed(q)])
             elif "fromBlock" in q:
                 self.assertEqual(q["toBlock"], 12)
-                blocks = self.data.blocks
+                blocks = [b for b in self.data.blocks if b["header"]["number"] >= q["fromBlock"]]
                 if self.truncate:
                     blocks = blocks[:2] if q["fromBlock"] == 10 else []
                 raw = b"\n".join(map(encode, blocks))
@@ -158,3 +158,29 @@ class PreparedTokenTest(unittest.TestCase):
         (self.source/"plan.json").write_bytes(encode(self.plan))
         self.command(self.source, self.root/"out", "0"*64, True, 1)
         self.assertFalse(self.calls)
+
+    def test_extension_needs_explicit_restrictions(self):
+        self.check(True, version="bnb-token-review/2")
+
+    def test_duplicate_stop(self):
+        self.check(True, version="bnb-token-review/2", observeOnly=[addr(3)]*2)
+
+    def test_stop_cannot_add_destination(self):
+        result = self.check(version="bnb-token-review/2", observeOnly=[addr(7)])
+        self.assertEqual(result["reason"], "recipient scope")
+
+    def test_onward_preparation(self):
+        from test_token_onward import History
+        data = History()
+        # Keep the seed and two independent direct ledger payments.
+        self.data.data[10][0]["value"] = "0x0"
+        self.data.blocks[0]["transactions"][0]["value"] = "0x0"
+        for i, a, b in ((11, 1, 3), (12, 3, 4)):
+            data.blocks = []
+            data.add(i, a, b, 70)
+            self.data.data[i] = data.data[i]
+            self.data.blocks[i-10] = data.blocks[0]
+        result = self.check(version="bnb-token-review/2", observeOnly=[])
+        self.assertEqual((result["allocatedRaw"], result["continuation"]["allocatedRaw"]),
+                         ("70", "70"))
+        self.assertEqual(result["continuation"]["unextendedRaw"], "30")

@@ -20,9 +20,15 @@ from reporting import WARNING, write
 def approve(raw, pin):
     require(sha(raw) == pin, "plan pin")
     p = parse(raw)
+    extended = p.get("version") == "bnb-token-review/2" if type(p) is dict else False
+    if extended:
+        stops = p.get("observeOnly")
+        require(type(stops) is list and len(stops) <= 64 and
+                all(re.fullmatch(ADDRESS, w) for w in stops) and
+                stops == sorted(set(stops)), "invalid stops")
     exact(p, "version incident source publishedDay reviewedAt chainId tx block blockHash index "
-          "logIndex asset sender recipient raw through throughHash maxAttempts", "review fields")
-    require(p["version"] == "bnb-token-review/1" and p["chainId"] == 56
+          "logIndex asset sender recipient raw through throughHash maxAttempts"+(" observeOnly" if extended else ""), "review fields")
+    require((extended or p["version"] == "bnb-token-review/1") and p["chainId"] == 56
             and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,95}", p["incident"])
             and len(p["source"]) <= 512
             and re.fullmatch(r"https://(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,63}/[A-Za-z0-9/_-]+", p["source"])
@@ -138,18 +144,23 @@ def evaluate(p, tape, started):
     report = reason = None
     try:
         report = bnb_token.review(t, p["tx"], p["recipient"], p["asset"], p["through"], approved=p)
+        if "observeOnly" in p:
+            import token_onward
+            report["continuation"] = token_onward.review(t, p, report)
+            report["callAccounting"].update(total=tape.calls, byProvider=tape.counts)
     except Stop as exc:
         reason = str(exc)
     except (ValueError, LookupError, TypeError, AttributeError, ArithmeticError, Missing) as exc:
         # Never render malformed provider data or Python parser details.
-        known = {"chain or depth mismatch", "cutoff mismatch", "seed position mismatch",
+        known = {"recipient scope", "recipient credit mismatch", "ambiguous transaction",
+                 "ambiguous token log", "unexpected account", "capacity", "chain or depth mismatch", "cutoff mismatch", "seed position mismatch",
                  "seed log mismatch", "seed transfer mismatch", "publication predates credit",
                  "ambiguous seed", "selected asset or recipient missing",
                  "indexed credit mismatch", "incomplete interval", "empty page",
                  "invalid page", "payment position mismatch", "payment log disagreement",
                  "receipt, position or header mismatch", "boundary mismatch", "duplicate transfer"}
         reason = str(exc) if str(exc) in known else "invalid-or-missing-"+t.stage
-    return report, dict(stage=t.stage, operation=t.operation, reason=reason,
+    return report if reason is None else None, dict(stage=t.stage, operation=t.operation, reason=reason,
                         indexedThrough=t.cursor, checkedDebitTransactions=t.checked)
 
 
@@ -190,6 +201,12 @@ def process(bundle, pin, result):
                    acquisitionMs=meta["elapsedMs"], reviewedSeed=p, terminalShare=None, **status)
     if report:
         bnb_token.export(result, report)
+        if "continuation" in report:
+            import token_onward
+            c = report["continuation"]
+            summary["continuation"] = {k: v for k, v in c.items() if k not in ("branches", "method")}
+            with (result/"report.md").open("a") as f:
+                f.write(token_onward.markdown(c))
         summary["payments"] = report["directToken"]["positiveDebits"]
         summary["allocatedRaw"] = report["directToken"]["allocatedRaw"]
         summary["reportSHA256"] = sha(read_input(result/"report.json", 40_000_000))

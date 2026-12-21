@@ -320,3 +320,33 @@ recheck. No timing measures first-alert latency.
 The same age, depth and range limits as the direct profile apply. The citation
 URL never determines a provider or causes a request. All approval data
 stays in the private plan and summary.
+
+### Second-wallet BNB token observations
+
+The optional `bnb-token-review/2` plan uses the same command, pins and fields as
+version 1. Add `"observeOnly": []` or a sorted, unique array of lower-case
+first-hop recipient addresses where the reviewer requires an allocation stop.
+Include known service routes here. These restrictions cannot select a payment,
+supply a label or add a recipient. An unmatched address holds the run. Pin the
+complete amended plan before acquisition. Version 1 remains one hop.
+
+The second query covers all positive allocated recipients (maximum 64) for
+the selected asset from the earliest payment block through the original
+cutoff. The same total HTTP budget applies. Missing pages or receipt mismatches
+hold the review. A single filtered history cannot prove completeness.
+
+Read `review/report.json` → `continuation` and the final section of
+`report.md` separately from the original first-hop graph. Direct means a
+distinct later successful transaction from that account to the token with
+zero native value and one retained Transfer log, matched by index and
+receipt. This does not establish wallet type or rule out other activity.
+Indirect, shared, circular or ambiguous debits prevent onward allocation
+for that branch. Counts and fee totals cover matched direct sends only.
+
+`observedRaw` includes activity at review stops. Never add it to principal.
+`allocatedRaw` in this section counts only the chronological selected portion
+of those sends. Each claim references a first-hop transaction and log.
+Other deposits add no capacity. `unextendedRaw` is selected principal
+without a supported second allocation, including any first-hop residual.
+It cannot be interpreted as a holding. All units are raw token integers
+except BNB fees in wei. No third hop, destination label or settlement is inferred.
