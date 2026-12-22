@@ -497,5 +497,123 @@ class HardenedIngestorsTest(unittest.TestCase):
         self.assertEqual(rows[0]["direction"], "outgoing")
 
 
+class LiveIncidentAPITest(unittest.TestCase):
+    def test_live_session_streaming_reorg_and_sse(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = IncidentService(store=IncidentStore(storage_dir=tmp))
+            created = service.start_live_incident(
+                {
+                    "incident_id": "live-api-01",
+                    "chain_id": 1,
+                    "finality_mode": "provisional",
+                    "min_transfer_raw": "1000",
+                    "finality_depth_by_chain": {1: 10},
+                    "seed": {
+                        "tx": TX_1,
+                        "asset": "ETH",
+                        "recipient": ADDR_A,
+                        "rawAmount": "1000000",
+                        "blockNumber": 100,
+                        "blockHash": BLK_100,
+                        "parentHash": "0x" + "00" * 32,
+                    },
+                }
+            )
+            self.assertEqual(created["revision"], 1)
+            self.assertTrue(IncidentStore.verify_pin(created))
+            self.assertEqual(created["events"][0]["event_type"], "seed_ingested")
+            seq_after_seed = created["events"][-1]["seq"]
+
+            # Block 101: 1-wei dust spam filtered + valid transfer to decoy ADDR_B
+            res1 = service.ingest_live_blocks(
+                "live-api-01",
+                {
+                    "blocks": [
+                        {
+                            "header": {"blockNumber": 101, "blockHash": BLK_101A, "parentHash": BLK_100},
+                            "transfers": [
+                                {"tx": "0x" + "d1" * 32, "index": 0, "from": ADDR_A, "to": ADDR_C, "asset": "ETH", "raw": "1"},
+                                {"tx": TX_2, "index": 1, "from": ADDR_A, "to": ADDR_B, "asset": "ETH", "raw": "1000000"},
+                            ],
+                        }
+                    ]
+                },
+            )
+            inc1 = res1["incident"]
+            self.assertEqual(inc1["revision"], 2)
+            self.assertTrue(IncidentStore.verify_pin(inc1))
+            snap1 = inc1["trace"]["live_snapshot"]
+            self.assertEqual(snap1["accounting"]["filtered_dust_count"], 1)
+            self.assertEqual([e["address"] for e in snap1["endpoints"]], [ADDR_B])
+
+            # 1-block reorg replacing BLK_101A with BLK_101B routing funds to ADDR_C
+            res2 = service.ingest_live_blocks(
+                "live-api-01",
+                {
+                    "branch": {
+                        "chain_id": 1,
+                        "blocks": [
+                            {
+                                "header": {"blockNumber": 101, "blockHash": BLK_101B, "parentHash": BLK_100},
+                                "transfers": [
+                                    {"tx": "0x" + "e1" * 32, "index": 0, "from": ADDR_A, "to": ADDR_C, "asset": "ETH", "raw": "1000000"},
+                                ],
+                            },
+                            {
+                                "header": {"blockNumber": 102, "blockHash": "0x" + "33" * 32, "parentHash": BLK_101B},
+                                "transfers": [],
+                            },
+                        ],
+                    }
+                },
+            )
+            inc2 = res2["incident"]
+            self.assertEqual(inc2["revision"], 3)
+            self.assertTrue(IncidentStore.verify_pin(inc2))
+            snap2 = inc2["trace"]["live_snapshot"]
+            self.assertEqual([e["address"] for e in snap2["endpoints"]], [ADDR_C])
+            self.assertTrue(snap2["accounting"]["basisConserved"])
+
+            sse = service.format_incident_sse("live-api-01", since_seq=seq_after_seed)
+            self.assertIn("event: hop_traced", sse)
+            self.assertIn("event: reorg_rewound", sse)
+
+    def test_replay_slice_incident_persists_scorecard_and_pin(self) -> None:
+        import slice_pack as sp
+
+        demo_slice = sp.build_demo_slice()
+        with tempfile.TemporaryDirectory() as tmp:
+            service = IncidentService(store=IncidentStore(storage_dir=tmp))
+            result = service.replay_slice_incident({"incident_id": "replay-demo-01", "slice": demo_slice})
+            inc = result["incident"]
+            score = result["scorecard"]
+            self.assertTrue(IncidentStore.verify_pin(inc))
+            self.assertEqual(inc["manifest"]["source_slice_pin"], demo_slice["sliceSha256"])
+            self.assertIsNotNone(score)
+            self.assertEqual(score["endpointF1"], 1.0)
+            self.assertEqual(score["bridgeMatchRate"], 1.0)
+            self.assertTrue(score["basisConserved"])
+
+            # Tampered slice pin must be rejected.
+            bad_slice = dict(demo_slice, sliceSha256="0" * 64)
+            with self.assertRaises(IncidentValidationError):
+                service.replay_slice_incident(bad_slice)
+
+            # Non-existent session block ingest raises IncidentNotFoundError.
+            with self.assertRaises(IncidentNotFoundError):
+                service.ingest_live_blocks("missing-id", {"blocks": [{"header": {"blockNumber": 1, "blockHash": BLK_100, "parentHash": "0x" + "00" * 32}}]})
+
+            # Wrapped bridgeLogs (e.g., THORChain) + CCTP burnToken must replay at 1.0/1.0.
+            import slice_tuner as st
+
+            multi_slice = st._scenario_multi_bridge_split()["slice"]
+            multi_res = service.replay_slice_incident({"incident_id": "replay-multi-01", "slice": multi_slice})
+            multi_score = multi_res["scorecard"]
+            self.assertEqual(multi_score["bridgeMatchRate"], 1.0)
+            self.assertEqual(multi_score["endpointF1"], 1.0)
+            self.assertEqual(multi_score["extraEndpoints"], [])
+            self.assertTrue(multi_score["basisConserved"])
+
+
 if __name__ == "__main__":
     unittest.main()

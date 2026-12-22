@@ -336,6 +336,73 @@ contract ProxyCases {
         self.assertEqual(lines, [12, 17, 22, 27], f"Unexpected SOL-005 findings: {sol_005}")
         self.assertNotIn("trusted", " ".join(f.title for f in sol_005))
 
+    def test_wave3_detector_edge_cases(self) -> None:
+        # 1. SOL-004 FP: local variable assignment after checked CEI .call must NOT trigger SOL-004
+        local_var_cei = """\
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract SafeLocalAssign {
+    mapping(address => uint256) public balances;
+
+    function withdraw(uint256 amount) external {
+        bool ok;
+        require(balances[msg.sender] >= amount, "insufficient");
+        balances[msg.sender] -= amount;
+        (ok, ) = msg.sender.call{value: amount}("");
+        require(ok, "fail");
+        ok = true;
+    }
+}
+"""
+        _, findings = scan_source(local_var_cei, "SafeLocalAssign.sol")
+        self.assertEqual(findings, [], f"Expected 0 findings on local-var CEI contract, got {findings}")
+
+        # 2. SOL-001 FN: loose modifier (onlyValid) and non-auth balance check on privileged setter must trigger SOL-001
+        loose_auth = """\
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract LooseAuth {
+    mapping(address => uint256) public balances;
+    address public admin;
+    uint256 public fee;
+
+    modifier onlyValid(uint256 v) {
+        require(v > 0, "bad");
+        _;
+    }
+
+    function setFee(uint256 v) external onlyValid(v) {
+        fee = v;
+    }
+
+    function setAdmin(address nextAdmin) external {
+        require(balances[msg.sender] >= 0, "check");
+        admin = nextAdmin;
+    }
+}
+"""
+        _, findings = scan_source(loose_auth, "LooseAuth.sol")
+        sol_001_titles = [f.title for f in findings if f.rule_id == "SOL-001"]
+        self.assertEqual(len(sol_001_titles), 2, f"Expected 2 SOL-001 findings, got {findings}")
+
+        # 3. SCR-001 FN: quoted dict/JSON key
+        quoted_secret = 'cfg = {"private_key": "0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0009"}\n'
+        _, findings = scan_source(quoted_secret, "config.py")
+        self.assertEqual({f.rule_id for f in findings}, {"SCR-001"})
+        self.assertNotIn("11112222333344445555666677778888", findings[0].snippet)
+
+        # 4. SCR-001 FN: bare 12-word mnemonic on non-keyword variable (and prose must NOT trigger)
+        bare_mnemonic = 'w = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"\n'
+        _, findings = scan_source(bare_mnemonic, "wallet.py")
+        self.assertEqual({f.rule_id for f in findings}, {"SCR-001"})
+        self.assertNotIn("abandon abandon", findings[0].snippet)
+
+        prose_line = 'msg = "the system failed because your account does not have the required permission"\n'
+        _, prose_findings = scan_source(prose_line, "messages.py")
+        self.assertEqual(prose_findings, [])
+
 
 if __name__ == "__main__":
     unittest.main()

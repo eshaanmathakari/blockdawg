@@ -200,14 +200,27 @@ def _make_finding(
 # ---------------------------------------------------------------------------
 
 _ACCESS_MODIFIER_RE = re.compile(
-    r"\b(?:only[A-Z]\w*|auth|requiresAuth|whenNotPausedAndAuthorized|"
-    r"initializer|reinitializer|isOwner|isAdmin)\b"
+    r"\b(?:onlyOwner|onlyAdmin|onlyRole|onlyAuthorized|onlyGovernance|"
+    r"onlyMinter|onlyKeeper|onlyController|onlyOperator|onlyGuardian|"
+    r"onlyFactory|onlyRouter|onlyPauser|onlyUpgrader|auth|restricted|"
+    r"requiresAuth|whenNotPausedAndAuthorized|initializer|reinitializer|"
+    r"isOwner|isAdmin)\b"
 )
 _SENDER_CHECK_RE = re.compile(
-    r"(?:require\s*\([^;]*\b(?:msg\.sender|_msgSender\s*\(\s*\))\b|"
-    r"if\s*\([^)]*\b(?:msg\.sender|_msgSender\s*\(\s*\))\b[^)]*\)\s*(?:\{[^}]*)?revert\b|"
-    r"\b(?:_checkOwner|_checkRole|hasRole)\s*\()",
+    r"(?:"
+    r"require\s*\([^;]*\b(?:msg\.sender|_msgSender\s*\(\s*\))\s*(?:==|!=)\s*(?!address\s*\(\s*0\s*\))|"
+    r"require\s*\([^;]*(?<!address\(0\))\s*(?:==|!=)\s*(?:msg\.sender|_msgSender\s*\(\s*\))\b|"
+    r"if\s*\([^)]*\b(?:msg\.sender|_msgSender\s*\(\s*\))\s*(?:==|!=)\s*(?!address\s*\(\s*0\s*\))[^)]*\)\s*(?:\{[^}]*)?revert\b|"
+    r"if\s*\([^)]*(?:==|!=)\s*(?:msg\.sender|_msgSender\s*\(\s*\))[^)]*\)\s*(?:\{[^}]*)?revert\b|"
+    r"require\s*\([^;]*\b(?:authorized|isAuthorized|isAdmin|isOwner|isOperator|admins|owners|operators|keepers|minters|guardians|whitelisted|allowlisted|roles)\s*\[[^\]]*\b(?:msg\.sender|_msgSender\s*\(\s*\))\b|"
+    r"if\s*\([^)]*!\s*(?:authorized|isAuthorized|isAdmin|isOwner|isOperator|admins|owners|operators|keepers|minters|guardians|whitelisted|allowlisted|roles)\s*\[[^\]]*\b(?:msg\.sender|_msgSender\s*\(\s*\))\b[^)]*\)\s*(?:\{[^}]*)?revert\b|"
+    r"\b(?:_checkOwner|_checkRole|hasRole)\s*\("
+    r")",
     re.DOTALL,
+)
+_SELF_BALANCE_CHECK_RE = re.compile(
+    r"\b(?:bal|balances|deposits|shares)\s*\[\s*(?:msg\.sender|_msgSender\s*\(\s*\))\s*\]\s*>=|"
+    r"\brequire\s*\(\s*balances\s*\[\s*(?:msg\.sender|_msgSender\s*\(\s*\))\s*\]\s*>="
 )
 _NONREENTRANT_RE = re.compile(r"\bnonReentrant\b")
 
@@ -220,8 +233,9 @@ _SOL_FUNC_HEADER_RE = re.compile(
 )
 _SOL_LOCAL_DECL_RE = re.compile(
     r"^\s*(?:u?int\d*|bool|address|bytes\d*|string|fixed|ufixed|bytes|mapping\b|[A-Z]\w*)"
-    r"(?:\s+(?:memory|storage|calldata|payable))*\s+[A-Za-z_]\w*\s*="
+    r"(?:\s+(?:memory|storage|calldata|payable))*\s+([A-Za-z_]\w*)\s*(?:=|;)"
 )
+_SOL_PARAM_NAME_RE = re.compile(r"\b([A-Za-z_]\w*)\s*$")
 _SOL_MUTATION_RE = re.compile(
     r"(?:"
     r"(?<![=!<>])=(?![=>])|"
@@ -230,6 +244,9 @@ _SOL_MUTATION_RE = re.compile(
     r"\.(?:push|pop)\s*\(|"
     r"\bdelete\s+"
     r")"
+)
+_SOL_LHS_BARE_IDENT_RE = re.compile(
+    r"^\s*([A-Za-z_]\w*)\s*(?:(?<![=!<>])=(?![=>])|[+\-*/%&|^]=|\+\+|--)"
 )
 _SOL_CRITICAL_FUNC_NAMES = re.compile(
     r"(?:withdraw|drain|sweep|mint|burn|pause|unpause|setowner|transferownership|"
@@ -276,6 +293,83 @@ def _find_matching_brace(text: str, open_idx: int) -> int:
     return -1
 
 
+def _collect_local_vars(params: str, body: str, return_clause: str = "") -> set[str]:
+    """Collect parameter, named-return, and locally declared variable identifiers."""
+    local_vars: set[str] = set()
+    for chunk in params.split(","):
+        m = _SOL_PARAM_NAME_RE.search(chunk.strip())
+        if m:
+            local_vars.add(m.group(1))
+    ret_match = re.search(r"\breturns\s*\(([^)]*)\)", return_clause)
+    if ret_match:
+        for chunk in ret_match.group(1).split(","):
+            parts = chunk.strip().split()
+            if len(parts) >= 2:
+                local_vars.add(parts[-1])
+    for line in body.splitlines():
+        stripped = line.strip()
+        dm = _SOL_LOCAL_DECL_RE.match(stripped)
+        if dm:
+            local_vars.add(dm.group(1))
+            continue
+        # Tuple destructuring declarations like `(bool ok, bytes memory ret) = ...`
+        tm = re.match(r"^\(([^)]+)\)\s*=", stripped)
+        if tm:
+            for item in tm.group(1).split(","):
+                parts = item.strip().split()
+                if len(parts) >= 2:
+                    local_vars.add(parts[-1])
+    return local_vars
+
+
+def _is_local_tuple_assignment(stripped: str, local_vars: set[str]) -> bool:
+    """Return True if a tuple assignment writes only to already-declared local vars."""
+    tm = re.match(r"^\(([^)]+)\)\s*=", stripped)
+    if not tm:
+        return False
+    items = [item.strip() for item in tm.group(1).split(",") if item.strip()]
+    if not items:
+        return False
+    for item in items:
+        parts = item.split()
+        if len(parts) >= 2:
+            continue  # inline declaration like `bool ok`
+        if parts[0] in local_vars:
+            continue
+        return False
+    return True
+
+
+def _is_self_scoped_user_mutation(fn_name: str, body: str, local_vars: set[str]) -> bool:
+    """Return True when a user deposit/withdraw mutates only msg.sender's own balance slot."""
+    lower = fn_name.lower()
+    if lower not in ("deposit", "withdraw"):
+        return False
+    if lower == "withdraw" and not _SELF_BALANCE_CHECK_RE.search(body):
+        return False
+    saw_self_write = False
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("return ", "emit ", "require(", "assert(", "if ", "for ", "while ")):
+            continue
+        if _SOL_LOCAL_DECL_RE.match(stripped):
+            continue
+        if re.match(r"^\(\s*(?:bool|u?int\d*|address|bytes\d*|string)\b", stripped):
+            continue
+        if _is_local_tuple_assignment(stripped, local_vars):
+            continue
+        if not _SOL_MUTATION_RE.search(stripped):
+            continue
+        bare = _SOL_LHS_BARE_IDENT_RE.match(stripped)
+        if bare and bare.group(1) in local_vars:
+            continue
+        if re.match(r"^\s*(?:balances|deposits|shares)\s*\[\s*(?:msg\.sender|_msgSender\s*\(\s*\))\s*\]\s*(?:[+\-]=|=)", stripped):
+            saw_self_write = True
+            continue
+        return False
+    return saw_self_write
+
+
 def _has_access_control(header_mods: str, body: str) -> bool:
     if _ACCESS_MODIFIER_RE.search(header_mods):
         return True
@@ -284,7 +378,8 @@ def _has_access_control(header_mods: str, body: str) -> bool:
     return False
 
 
-def _body_mutates_state(body: str) -> bool:
+def _body_mutates_state(body: str, local_vars: set[str] | None = None) -> bool:
+    locals_set = local_vars or set()
     for line in body.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith(("return ", "emit ", "require(", "assert(", "if ", "for ", "while ")):
@@ -294,9 +389,15 @@ def _body_mutates_state(body: str) -> bool:
         # Ignore tuple destructuring declarations like `(bool ok, ) = ...`
         if re.match(r"^\(\s*(?:bool|u?int\d*|address|bytes\d*|string)\b", stripped):
             continue
-        # Ignore pure comparison lines
-        if _SOL_MUTATION_RE.search(stripped):
-            return True
+        if _is_local_tuple_assignment(stripped, locals_set):
+            continue
+        if not _SOL_MUTATION_RE.search(stripped):
+            continue
+        # Ignore assignments/increments targeting a known local variable
+        bare = _SOL_LHS_BARE_IDENT_RE.match(stripped)
+        if bare and bare.group(1) in locals_set:
+            continue
+        return True
     return False
 
 
@@ -367,12 +468,20 @@ def _scan_solidity(source: str, file_path: str, source_sha256: str) -> list[Find
         body_start_line = _line_of(code, open_idx)
         header_line = _line_of(code, fm.start())
 
+        fn_params = fm.group(2)
+        local_vars = _collect_local_vars(fn_params, body, modifiers)
         vis_public = bool(re.search(r"\b(?:public|external)\b", modifiers))
         is_readonly = bool(re.search(r"\b(?:view|pure)\b", modifiers))
         guarded = _has_access_control(modifiers, body)
 
         # SOL-001: Permissionless state-changing function missing access control
-        if vis_public and not is_readonly and not guarded and _body_mutates_state(body):
+        if (
+            vis_public
+            and not is_readonly
+            and not guarded
+            and not _is_self_scoped_user_mutation(fn_name, body, local_vars)
+            and _body_mutates_state(body, local_vars)
+        ):
             severity = "critical" if _SOL_CRITICAL_FUNC_NAMES.search(fn_name) else "high"
             findings.append(
                 _make_finding(
@@ -490,7 +599,7 @@ def _scan_solidity(source: str, file_path: str, source_sha256: str) -> list[Find
             if call_match:
                 stmt_end = body.find(";", call_match.end())
                 after = body[stmt_end + 1 :] if stmt_end != -1 else ""
-                if _body_mutates_state(after):
+                if _body_mutates_state(after, local_vars):
                     line = body_start_line + body.count("\n", 0, call_match.start())
                     findings.append(
                         _make_finding(
@@ -515,9 +624,63 @@ def _scan_solidity(source: str, file_path: str, source_sha256: str) -> list[Find
 # ---------------------------------------------------------------------------
 
 _SECRET_VAR_RE = re.compile(
-    r"""\b([A-Za-z_0-9]*(?:private_?key|priv_?key|secret_?key|signing_?key|deployer_?key|wallet_?key|mnemonic|seed_?phrase)\w*)\b"""
+    r"""["']?\b([A-Za-z_0-9]*(?:private_?key|priv_?key|secret_?key|signing_?key|deployer_?key|wallet_?key|mnemonic|seed_?phrase)\w*)\b["']?"""
     r"""\s*[:=]\s*["']([^"']+)["']""",
     re.IGNORECASE,
+)
+_BARE_ASSIGNED_STRING_RE = re.compile(
+    r"""["']?\b([A-Za-z_]\w*)\b["']?\s*[:=]\s*["']([a-z]+(?:\s+[a-z]+){11}|[a-z]+(?:\s+[a-z]+){23})["']"""
+)
+_BIP39_SIGNAL_WORDS: frozenset[str] = frozenset(
+    {
+        "abandon", "ability", "able", "about", "above", "absent", "absorb", "abstract",
+        "absurd", "abuse", "access", "accident", "account", "action", "actor", "actual",
+        "alpha", "anchor", "apple", "arctic", "arena", "armor", "arrow", "asset",
+        "badge", "balance", "banana", "barrel", "battle", "beach", "begin", "beyond",
+        "border", "bravo", "bridge", "bright", "broken", "budget", "butter", "carbon",
+        "castle", "canvas", "chain", "change", "chaos", "charlie", "check", "circle",
+        "claim", "clock", "cloud", "coach", "coffee", "confirm", "copper", "coral",
+        "cradle", "craft", "credit", "crystal", "cycle", "damage", "delta", "desert",
+        "diamond", "digital", "donor", "dragon", "drift", "eagle", "earth", "echo",
+        "elbow", "elder", "ember", "energy", "engine", "escape", "estate", "exact",
+        "fabric", "faith", "fiber", "field", "filter", "flame", "flash", "flock",
+        "forest", "fossil", "foxtrot", "fresh", "frost", "frozen", "galaxy", "garden",
+        "garlic", "ghost", "giant", "glacier", "globe", "glory", "golf", "grace",
+        "grain", "grant", "gravity", "guard", "guide", "harbor", "harvest", "hazard",
+        "helmet", "hidden", "honor", "hotel", "humble", "hybrid", "india", "inject",
+        "island", "ivory", "jacket", "jewel", "judge", "juliet", "jungle", "kilo",
+        "kingdom", "ladder", "lantern", "layer", "leader", "legacy", "lemon", "liberty",
+        "lima", "logic", "loyal", "lunar", "magic", "magnet", "maple", "marble",
+        "matrix", "meadow", "memory", "mercy", "metal", "mike", "mirror", "mobile",
+        "model", "monkey", "morning", "motion", "mountain", "museum", "nature", "needle",
+        "noble", "november", "ocean", "olive", "onion", "orange", "orbit", "oscar",
+        "oxygen", "palace", "panda", "papa", "parent", "patch", "pattern", "peace",
+        "pelican", "pepper", "permit", "phrase", "piano", "pilot", "planet", "plasma",
+        "pledge", "pocket", "portal", "powder", "prism", "proof", "puzzle", "quantum",
+        "quebec", "quiet", "rabbit", "radar", "random", "raven", "reason", "record",
+        "refund", "region", "rescue", "reward", "ribbon", "ridge", "river", "robot",
+        "rocket", "romeo", "rubber", "saddle", "salmon", "sample", "satoshi", "scale",
+        "script", "secret", "secure", "select", "senior", "shadow", "shield", "shift",
+        "sierra", "signal", "silent", "silver", "simple", "sketch", "solar", "solid",
+        "spark", "sphere", "spider", "spirit", "spring", "square", "stable", "stage",
+        "stone", "storm", "sugar", "summer", "sunset", "supply", "surge", "swift",
+        "symbol", "system", "table", "tango", "target", "temple", "theory", "thumb",
+        "tiger", "timber", "token", "torch", "tower", "trace", "travel", "trend",
+        "trophy", "trust", "tunnel", "turtle", "umbrella", "uniform", "unlock", "urban",
+        "vacuum", "valley", "vault", "velvet", "verify", "vessel", "victor", "village",
+        "violet", "virtual", "vision", "vivid", "voice", "voyage", "wallet", "water",
+        "wealth", "whale", "wheat", "wheel", "whiskey", "window", "winter", "wisdom",
+        "wizard", "world", "worth", "xray", "yankee", "yellow", "zebra", "zero", "zone",
+        "zoo", "zulu",
+    }
+)
+_PROSE_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "the", "and", "for", "with", "from", "that", "this", "was", "were", "been",
+        "has", "have", "does", "did", "will", "would", "could", "should", "not",
+        "into", "onto", "must", "please", "error", "failed", "invalid", "expected",
+        "missing", "cannot", "without", "because", "therefore", "when", "your",
+    }
 )
 _HEX_KEY_LITERAL_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
 _MNEMONIC_WORDS_RE = re.compile(r"^[a-z]+(?:\s+[a-z]+){11}(?:\s+[a-z]+){0,12}$")
@@ -539,6 +702,19 @@ _UNLIMITED_APPROVE_RE = re.compile(
     r")",
     re.MULTILINE,
 )
+
+
+def _is_bare_mnemonic(value: str) -> bool:
+    words = value.strip().split()
+    if len(words) not in (12, 24):
+        return False
+    if any(w in _PROSE_STOPWORDS for w in words):
+        return False
+    if not all(3 <= len(w) <= 10 and w.isascii() and w.isalpha() and w.islower() for w in words):
+        return False
+    hits = sum(1 for w in words if w in _BIP39_SIGNAL_WORDS)
+    threshold = 8 if len(words) == 12 else 14
+    return hits >= threshold
 
 
 def _is_real_secret_value(var_name: str, value: str) -> bool:
@@ -564,13 +740,15 @@ def _scan_secrets_and_approvals(
 ) -> list[Finding]:
     findings: list[Finding] = []
     raw_lines = source.splitlines()
+    secret_lines: set[int] = set()
 
-    # SCR-001: Hardcoded private keys / mnemonics / hex secrets
+    # SCR-001: Hardcoded private keys / mnemonics / hex secrets (including quoted keys)
     for m in _SECRET_VAR_RE.finditer(code_no_comments):
         var_name, val = m.group(1), m.group(2)
         if not _is_real_secret_value(var_name, val):
             continue
         line = _line_of(code_no_comments, m.start())
+        secret_lines.add(line)
         findings.append(
             _make_finding(
                 rule_id="SCR-001",
@@ -583,6 +761,30 @@ def _scan_secrets_and_approvals(
                 snippet=_redact_secret(_snippet_at(raw_lines, line)),
                 source_sha256=source_sha256,
                 remediation="Remove hardcoded keys/mnemonics from source control immediately, rotate affected credentials, and load secrets from a KMS/hardware signer or secret manager.",
+            )
+        )
+
+    # SCR-001 (heuristic): Bare 12/24-word mnemonic assigned to a non-keyword variable
+    for m in _BARE_ASSIGNED_STRING_RE.finditer(code_no_comments):
+        line = _line_of(code_no_comments, m.start())
+        if line in secret_lines:
+            continue
+        var_name, val = m.group(1), m.group(2)
+        if not _is_bare_mnemonic(val):
+            continue
+        secret_lines.add(line)
+        findings.append(
+            _make_finding(
+                rule_id="SCR-001",
+                title=f"Possible hardcoded BIP-39 mnemonic assigned to `{var_name}`",
+                severity="critical",
+                confidence="medium",
+                category="secrets",
+                file=file_path,
+                line=line,
+                snippet=_redact_secret(_snippet_at(raw_lines, line)),
+                source_sha256=source_sha256,
+                remediation="Never embed recovery phrases in code; store secrets outside version control and rotate any exposed wallet immediately.",
             )
         )
 

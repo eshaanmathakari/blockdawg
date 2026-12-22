@@ -17,7 +17,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from .detectors import scan_source
+from .detectors import SUPPORTED_EXTENSIONS, scan_source
 from .schema import DEFENSIVE_NOTICE, canonical_json, sha256_hex
 
 BENCHMARK_VERSION = "scanner-benchmark/1"
@@ -726,7 +726,412 @@ def run(url: str, token, spender: str):
     return ctx, bool(mnemonic)
 """,
         ),
+        # ----- Expanded OpenZeppelin-style clean & realistic vulnerable fixtures -----
+        BenchmarkCase(
+            case_id="clean_oz_erc20_token",
+            file_path="clean/oz/SimpleERC20.sol",
+            language="solidity",
+            expected_rules=(),
+            category="clean-oz",
+            notes="Pinned OpenZeppelin-style ERC-20 with owner-gated mint and checked balance.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract SimpleERC20 {
+    address public immutable owner;
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+    event Transfer(address indexed from, address indexed to, uint256 amount);
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "not owner");
+        _;
+    }
+
+    constructor() {
+        owner = msg.sender;
+    }
+
+    function mint(address to, uint256 amount) external onlyOwner {
+        totalSupply += amount;
+        balanceOf[to] += amount;
+        emit Transfer(address(0), to, amount);
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="clean_oz_timelock",
+            file_path="clean/oz/SimpleTimelock.sol",
+            language="solidity",
+            expected_rules=(),
+            category="clean-oz",
+            notes="Timelock-style execution gated by onlyRole with allowlisted target and CEI.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract SimpleTimelock {
+    bytes32 public constant EXECUTOR_ROLE = keccak256("EXECUTOR_ROLE");
+    mapping(bytes32 => mapping(address => bool)) private roles;
+    mapping(bytes32 => uint256) public queuedAt;
+    mapping(address => bool) public allowedTargets;
+    error CallFailed();
+
+    modifier onlyRole(bytes32 role) {
+        require(roles[role][msg.sender], "missing role");
+        _;
+    }
+
+    function queue(bytes32 opId, uint256 eta) external onlyRole(EXECUTOR_ROLE) {
+        queuedAt[opId] = eta;
+    }
+
+    function execute(bytes32 opId, address target, bytes calldata data) external onlyRole(EXECUTOR_ROLE) {
+        require(allowedTargets[target], "disallowed target");
+        require(queuedAt[opId] != 0 && block.timestamp >= queuedAt[opId], "not ready");
+        delete queuedAt[opId];
+        (bool ok, ) = target.call(data);
+        if (!ok) revert CallFailed();
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="clean_oz_governor",
+            file_path="clean/oz/SimpleGovernor.sol",
+            language="solidity",
+            expected_rules=(),
+            category="clean-oz",
+            notes="Governor-style parameter setter guarded by onlyGovernance.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract SimpleGovernor {
+    address public immutable governance;
+    uint256 public quorumBps;
+    mapping(uint256 => uint256) public proposalVotes;
+
+    modifier onlyGovernance() {
+        require(msg.sender == governance, "not governance");
+        _;
+    }
+
+    constructor(address _governance) {
+        governance = _governance;
+        quorumBps = 400;
+    }
+
+    function setQuorum(uint256 nextBps) external onlyGovernance {
+        require(nextBps <= 10000, "invalid bps");
+        quorumBps = nextBps;
+    }
+
+    function tally(uint256 proposalId) external view returns (uint256) {
+        return proposalVotes[proposalId];
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="clean_oz_vault",
+            file_path="clean/oz/GuardedVault.sol",
+            language="solidity",
+            expected_rules=(),
+            category="clean-oz",
+            notes="Guarded ERC-4626 style vault with nonReentrant and onlyRole emergency pause.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract GuardedVault {
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+    mapping(bytes32 => mapping(address => bool)) private roles;
+    mapping(address => uint256) public shares;
+    bool public paused;
+
+    modifier onlyRole(bytes32 role) {
+        require(roles[role][msg.sender], "missing role");
+        _;
+    }
+
+    modifier nonReentrant() {
+        _;
+    }
+
+    function pause() external onlyRole(PAUSER_ROLE) {
+        paused = true;
+    }
+
+    function withdraw(uint256 amount) external nonReentrant {
+        require(!paused, "paused");
+        require(shares[msg.sender] >= amount, "insufficient");
+        shares[msg.sender] -= amount;
+        (bool ok, ) = payable(msg.sender).call{value: amount}("");
+        require(ok, "transfer failed");
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_real_bridge_release",
+            file_path="vuln/real/OpenBridge.sol",
+            language="solidity",
+            expected_rules=("SOL-001", "SOL-003", "SOL-004"),
+            category="vuln-realworld",
+            notes="Permissionless bridge release with unchecked external call before state update.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract OpenBridge {
+    mapping(bytes32 => bool) public processed;
+
+    function release(bytes32 messageId, address payable recipient, uint256 amount) external {
+        recipient.call{value: amount}("");
+        processed[messageId] = true;
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_real_proxy_upgrade",
+            file_path="vuln/real/UncheckedProxy.sol",
+            language="solidity",
+            expected_rules=("SOL-005",),
+            category="vuln-realworld",
+            notes="Owner-gated proxy delegates to an unvalidated implementation parameter.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract UncheckedProxy {
+    address public immutable owner;
+
+    constructor() {
+        owner = msg.sender;
+    }
+
+    function upgradeAndCall(address newImpl, bytes calldata initData) external {
+        require(msg.sender == owner, "not owner");
+        (bool ok, ) = newImpl.delegatecall(initData);
+        require(ok, "init failed");
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_real_vault_withdraw",
+            file_path="vuln/real/LeakyVault.sol",
+            language="solidity",
+            expected_rules=("SOL-004",),
+            category="vuln-realworld",
+            notes="Vault checks user balance but sends ETH before zeroing balance.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract LeakyVault {
+    mapping(address => uint256) public deposits;
+
+    function withdraw(uint256 amount) external {
+        require(deposits[msg.sender] >= amount, "insufficient");
+        (bool ok, ) = payable(msg.sender).call{value: amount}("");
+        require(ok, "send failed");
+        deposits[msg.sender] -= amount;
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_real_hardhat_deploy",
+            file_path="vuln/real/hardhat_deploy.js",
+            language="javascript",
+            expected_rules=("SCR-001", "SCR-002", "SCR-003"),
+            category="vuln-realworld",
+            notes="Deployment script with hardcoded signer key, disabled TLS, and MaxUint256 approval.",
+            source="""const https = require("https");
+const deployer_key = "0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+const agent = new https.Agent({ rejectUnauthorized: false });
+
+async function main(token, router) {
+  await token.approve(router, MaxUint256);
+  return { agent, ready: Boolean(deployer_key) };
+}
+""",
+        ),
+        # ----- Wave 3 #27 edge-case regression fixtures -----
+        BenchmarkCase(
+            case_id="edge_clean_sol004_local_reassign",
+            file_path="edge/LocalReassignCEI.sol",
+            language="solidity",
+            expected_rules=(),
+            category="edge-clean",
+            notes="#27 FP regression: reassigning local bool ok after checked CEI call is not storage mutation.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract LocalReassignCEI {
+    mapping(address => uint256) public balances;
+
+    function withdraw(uint256 amt) external {
+        require(balances[msg.sender] >= amt, "low");
+        balances[msg.sender] -= amt;
+        bool ok;
+        (ok, ) = payable(msg.sender).call{value: amt}("");
+        require(ok, "fail");
+        ok = true;
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="edge_vuln_scr001_quoted_dict_key",
+            file_path="edge/dict_secret.py",
+            language="python",
+            expected_rules=("SCR-001",),
+            category="edge-vuln",
+            notes="#27 FN regression: Python/JSON quoted dict key holding hardcoded hex private key.",
+            source="""CONFIG = {
+    "private_key": "0xabcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="edge_vuln_sol001_loose_modifier",
+            file_path="edge/OnlyValidBypass.sol",
+            language="solidity",
+            expected_rules=("SOL-001",),
+            category="edge-vuln",
+            notes="#27 FN regression: non-auth modifier named onlyValid must not suppress SOL-001.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract OnlyValidBypass {
+    uint256 public param;
+
+    modifier onlyValid(uint256 v) {
+        require(v > 0, "zero");
+        _;
+    }
+
+    function setParam(uint256 v) external onlyValid(v) {
+        param = v;
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="edge_vuln_sol001_balances_admin_bypass",
+            file_path="edge/AdminBalancesBypass.sol",
+            language="solidity",
+            expected_rules=("SOL-001",),
+            category="edge-vuln",
+            notes="#27 FN regression: require(balances[msg.sender] >= 0) must not guard setAdmin.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract AdminBalancesBypass {
+    address public admin;
+    mapping(address => uint256) public balances;
+
+    function setAdmin(address nextAdmin) external {
+        require(balances[msg.sender] >= 0, "bypass");
+        admin = nextAdmin;
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="edge_vuln_scr001_bare_mnemonic",
+            file_path="edge/bare_mnemonic.js",
+            language="javascript",
+            expected_rules=("SCR-001",),
+            category="edge-vuln",
+            notes="#27 FN regression: bare 12-word BIP-39 mnemonic on a non-keyword variable.",
+            source="""const backup = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+console.log(Boolean(backup));
+""",
+        ),
     )
+
+
+def load_corpus_manifest(manifest_path: Path | str) -> tuple[BenchmarkCase, ...]:
+    """Load labeled BenchmarkCase entries from a JSON manifest referencing local files.
+
+    Manifest schema:
+      {
+        "cases": [
+          {
+            "id": "unique_case_id",
+            "file": "relative/path/to/Contract.sol",
+            "expected_rules": ["SOL-001"],
+            "language": "solidity",  // optional; inferred from file extension
+            "category": "real",      // optional
+            "notes": "..."           // optional
+          }
+        ]
+      }
+
+    Strictly rejects absolute paths, ``../`` traversal, and symlinks escaping the
+    manifest's parent directory.
+    """
+    mpath = Path(manifest_path)
+    if not mpath.exists() or not mpath.is_file():
+        raise FileNotFoundError(f"Corpus manifest does not exist: {mpath}")
+    base_dir = mpath.resolve().parent
+    raw = json.loads(mpath.read_text(encoding="utf-8"))
+    if not isinstance(raw, Mapping):
+        raise ValueError("Corpus manifest must be a JSON object")
+    entries = raw.get("cases")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("Corpus manifest 'cases' must be a non-empty list")
+
+    cases: list[BenchmarkCase] = []
+    seen_ids: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise ValueError("Each manifest case entry must be an object")
+        case_id = entry.get("id") or entry.get("case_id")
+        rel_file = entry.get("file")
+        if not isinstance(case_id, str) or not case_id.strip():
+            raise ValueError("Manifest case missing non-empty 'id'")
+        if case_id in seen_ids:
+            raise ValueError(f"Duplicate case id in manifest: {case_id!r}")
+        seen_ids.add(case_id)
+        if not isinstance(rel_file, str) or not rel_file.strip():
+            raise ValueError(f"Manifest case {case_id!r} missing non-empty 'file'")
+
+        rel_path = Path(rel_file)
+        if rel_path.is_absolute():
+            raise ValueError(f"Manifest case {case_id!r} uses absolute path: {rel_file!r}")
+        candidate = (base_dir / rel_path).resolve()
+        try:
+            normalized_rel = candidate.relative_to(base_dir).as_posix()
+        except ValueError as exc:
+            raise ValueError(
+                f"Manifest case {case_id!r} escapes manifest directory: {rel_file!r}"
+            ) from exc
+        if not candidate.exists() or not candidate.is_file():
+            raise FileNotFoundError(
+                f"Manifest case {case_id!r} file not found: {rel_file!r}"
+            )
+
+        language = entry.get("language") or SUPPORTED_EXTENSIONS.get(candidate.suffix.lower())
+        if not language:
+            raise ValueError(f"Unsupported extension for manifest case {case_id!r}: {rel_file!r}")
+        expected_rules = entry.get("expected_rules")
+        if not isinstance(expected_rules, list) or not all(isinstance(r, str) for r in expected_rules):
+            raise ValueError(f"Manifest case {case_id!r} 'expected_rules' must be a list of strings")
+
+        source = candidate.read_text(encoding="utf-8", errors="replace")
+        cases.append(
+            BenchmarkCase(
+                case_id=case_id.strip(),
+                file_path=normalized_rel,
+                language=language,
+                source=source,
+                expected_rules=tuple(expected_rules),
+                category=str(entry.get("category") or "external"),
+                notes=str(entry.get("notes") or ""),
+            )
+        )
+    return tuple(cases)
 
 
 def format_summary(summary: BenchmarkSummary) -> str:
@@ -761,11 +1166,17 @@ def format_summary(summary: BenchmarkSummary) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        help="Optional JSON corpus manifest referencing downloaded contracts/scripts.",
+    )
     parser.add_argument("--out", type=Path, help="Optional path to write scanner-benchmark/1 JSON.")
     parser.add_argument("--json", action="store_true", help="Print JSON report to stdout.")
     args = parser.parse_args(argv)
 
-    summary = run_benchmark(builtin_corpus())
+    corpus = load_corpus_manifest(args.manifest) if args.manifest is not None else builtin_corpus()
+    summary = run_benchmark(corpus)
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(summary.to_json(indent=2), encoding="utf-8")

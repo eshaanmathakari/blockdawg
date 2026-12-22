@@ -47,7 +47,7 @@ export default function Home() {
       // Build request with filters
       const requestBody: any = {
         address: address.trim(),
-        include_incoming: filters.dateFrom !== "" || filters.dateTo !== ""  // Include incoming if date filters are set
+        include_incoming: filters.includeIncoming || filters.dateFrom !== "" || filters.dateTo !== ""
       };
       
       if (filters.minAmount) {
@@ -219,7 +219,14 @@ export default function Home() {
               BlockDawg
             </h1>
             <p className="text-slate-400 mt-1">AI-Powered Blockchain Forensics</p>
-            <a href="/evidence" className="inline-block mt-2 text-teal-300 underline">Open private evidence report</a>
+            <div className="mt-2 flex flex-wrap gap-4 text-sm">
+              <a href="/live" className="text-teal-300 font-medium underline underline-offset-4 hover:text-teal-200">
+                Live First-Responder &amp; Scout
+              </a>
+              <a href="/evidence" className="text-slate-300 underline underline-offset-4 hover:text-white">
+                Offline Evidence Viewer
+              </a>
+            </div>
           </div>
           <div className="flex gap-4">
             <div className="flex items-center gap-2 px-4 py-2 bg-green-900/30 text-green-400 rounded-full text-sm border border-green-900">

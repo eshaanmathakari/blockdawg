@@ -149,6 +149,70 @@ class SlicePackTests(unittest.TestCase):
             self.assertEqual(card["endpointF1"], 1.0)
             self.assertTrue(card["reorgRecovered"])
 
+    def test_decode_native_and_erc20_and_skipped_bridge_dedup(self) -> None:
+        alice, bob, token = addr(0x11), addr(0x22), addr(0xA0B8)
+        blk = {
+            "number": hex(100),
+            "transactions": [
+                {"hash": hx32(1), "from": alice, "to": bob, "value": hex(2 * 10**18), "transactionIndex": hex(0)},
+                {"hash": hx32(2), "from": alice, "to": None, "value": hex(10**18), "transactionIndex": hex(1)},  # creation
+                {"hash": hx32(3), "from": alice, "to": bob, "value": hex(0), "transactionIndex": hex(2)},       # zero
+                {"hash": hx32(4), "from": alice, "to": bob, "value": hex(10**18), "transactionIndex": hex(3)},  # reverted
+            ],
+        }
+        native = sp.decode_native_transfers_from_block(blk, 1, failed_txs={hx32(4)})
+        self.assertEqual(len(native), 1)
+        self.assertEqual(native[0]["raw"], str(2 * 10**18))
+
+        good_log = {
+            "address": token,
+            "topics": [
+                "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+                "0x" + "0" * 24 + alice[2:],
+                "0x" + "0" * 24 + bob[2:],
+            ],
+            "data": "0x" + f"{500_000:064x}",
+            "transactionHash": hx32(5),
+            "blockNumber": hex(100),
+            "transactionIndex": hex(4),
+            "logIndex": hex(1),
+            "removed": False,
+        }
+        nft_log = dict(good_log, logIndex=hex(2), topics=good_log["topics"] + [hx32(7)], data="0x")
+        removed_log = dict(good_log, logIndex=hex(3), removed=True)
+        erc20, skipped = sp.decode_erc20_transfers_from_logs([good_log, good_log, nft_log, removed_log], 1)
+        self.assertEqual(len(erc20), 1)
+        self.assertEqual(erc20[0]["raw"], "500000")
+        self.assertEqual(skipped, 2)
+
+        # THORChain TRADE+ Deposit log appears in both raw_logs and receipt logs -> counted once.
+        trade_memo = b"TRADE+:ETH.ETH"
+        padded = trade_memo.hex().ljust(((len(trade_memo) + 31) // 32) * 64, "0")
+        tc_trade_log = {
+            "address": addr(0x7001),
+            "topics": [bc.TOPIC_THORCHAIN_DEPOSIT, hx32(0x11), hx32(0)],
+            "data": "0x" + f"{10**18:064x}" + f"{64:064x}" + f"{len(trade_memo):064x}" + padded,
+            "transactionHash": hx32(9),
+            "blockNumber": hex(100),
+            "transactionIndex": hex(0),
+            "logIndex": hex(0),
+            "removed": False,
+        }
+        pool = ProviderPool([ProviderEndpoint("p", "https://p.example", priority=0)])
+
+        def rpc(_ep: ProviderEndpoint, method: str, params: list) -> object:
+            if method == "eth_getBlockByNumber":
+                return {"number": hex(100), "hash": hx32(100), "parentHash": hx32(99), "timestamp": hex(1_735_000_000), "transactions": []}
+            if method == "eth_getLogs":
+                return [tc_trade_log]
+            if method == "eth_getTransactionReceipt":
+                return {"transactionHash": hx32(9), "blockNumber": hex(100), "transactionIndex": hex(0), "status": "0x1", "from": alice, "to": addr(0x7001), "logs": [tc_trade_log]}
+            raise AssertionError(method)
+
+        cap = sp.capture_slice({1: pool}, [{"chainId": 1, "fromBlock": 100, "toBlock": 100, "logFilter": {"topics": [[bc.TOPIC_THORCHAIN_DEPOSIT]]}}], rpc_call=rpc)
+        self.assertEqual(cap["chains"]["1"]["captureMeta"]["skippedBridgeLogs"], 1)
+        self.assertEqual(cap["chains"]["1"]["captureMeta"]["bridgeLogCount"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

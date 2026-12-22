@@ -9,12 +9,16 @@ accuracy/latency against ground truth.
 from __future__ import annotations
 
 import argparse
+import email.utils
 import gzip
 import json
 from pathlib import Path
+import re
 import sys
 import time
 from typing import Any, Callable, Mapping, Sequence
+import urllib.error
+import urllib.request
 
 _TRACER_DIR = str(Path(__file__).resolve().parent)
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
@@ -24,7 +28,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 import bridge_correlate as bc
-from first_responder import FirstResponderSession, _norm_addr, _norm_hash
+from first_responder import FirstResponderSession, TRANSFER_TOPIC, _norm_addr, _norm_hash
 from networks import NETWORKS
 from reorg_guard import ProviderEndpoint, ProviderFailure, ProviderPool
 
@@ -131,6 +135,216 @@ def _fetch_logs_adaptive(
     return list(payload)
 
 
+_DATA_UINT256_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
+_TOPIC_ADDR_RE = re.compile(r"^0x0{24}[0-9a-fA-F]{40}$")
+
+
+def _rpc_int(value: Any, default: int = 0) -> int:
+    if value is None:
+        return default
+    if type(value) is int:
+        return value
+    if isinstance(value, str):
+        return int(value, 0)
+    raise ValueError(f"invalid RPC integer: {value!r}")
+
+
+def _parse_retry_after(header: str | None) -> float | None:
+    if not header:
+        return None
+    try:
+        val = float(header)
+        return val if val >= 0 else None
+    except ValueError:
+        try:
+            dt = email.utils.parsedate_to_datetime(header)
+            return max(0.0, dt.timestamp() - time.time())
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
+def make_json_rpc_transport(
+    *,
+    timeout: float = 20.0,
+    user_agent: str = "BlockDawg-slice/1",
+    max_bytes: int = 32_000_000,
+) -> Callable[[ProviderEndpoint, str, list[Any]], Any]:
+    """Build a pure-stdlib JSON-RPC POST transport raising ``ProviderFailure`` on errors."""
+
+    def _call(endpoint: ProviderEndpoint, method: str, params: list[Any]) -> Any:
+        body = json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+            separators=(",", ":"),
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint.url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": user_agent,
+                "Accept-Encoding": "gzip",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise ProviderFailure("RPC response exceeds max_bytes", status=413)
+                if resp.headers.get("Content-Encoding", "").lower() == "gzip":
+                    raw = gzip.decompress(raw)
+        except urllib.error.HTTPError as exc:
+            retry_after = _parse_retry_after(exc.headers.get("Retry-After") if exc.headers else None)
+            detail = ""
+            try:
+                detail = exc.read(512).decode("utf-8", errors="replace")
+            except OSError:
+                pass
+            raise ProviderFailure(
+                f"HTTP {exc.code}: {detail[:180]}",
+                status=exc.code,
+                retry_after=retry_after,
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            raise ProviderFailure(f"transport error: {type(exc).__name__}: {exc}", status="transport") from exc
+
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ProviderFailure(f"invalid JSON response: {exc}", status="bad_json") from exc
+
+        if not isinstance(parsed, dict):
+            raise ProviderFailure("unexpected JSON-RPC response shape", status="bad_json")
+        if "error" in parsed and parsed["error"] is not None:
+            err = parsed["error"]
+            if isinstance(err, dict):
+                code = err.get("code", "rpc_error")
+                msg = str(err.get("message", err))
+            else:
+                code = "rpc_error"
+                msg = str(err)
+            raise ProviderFailure(f"JSON-RPC {code}: {msg}", status=code)
+        return parsed.get("result")
+
+    return _call
+
+
+def decode_native_transfers_from_block(
+    block_obj: Mapping[str, Any],
+    chain_id: int,
+    *,
+    failed_txs: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Decode positive native coin transfers from a full ``eth_getBlockByNumber`` object."""
+    _require(type(chain_id) is int and chain_id in NETWORKS, f"unsupported chainId: {chain_id!r}")
+    txs = block_obj.get("transactions")
+    if not isinstance(txs, list):
+        return []
+    block_num = _rpc_int(block_obj.get("number"), 0)
+    native = NETWORKS[chain_id].native
+    failed = failed_txs or set()
+    out: list[dict[str, Any]] = []
+    for tx in txs:
+        if not isinstance(tx, dict):
+            continue
+        txh_raw = tx.get("hash")
+        frm_raw = tx.get("from")
+        to_raw = tx.get("to")
+        if not txh_raw or not frm_raw or not to_raw:
+            continue  # Skip contract creations (to == None) and malformed entries.
+        txh = _norm_hash(txh_raw, "tx hash")
+        if txh in failed:
+            continue
+        val = _rpc_int(tx.get("value"), 0)
+        if val <= 0:
+            continue
+        out.append({
+            "tx": txh,
+            "block": _rpc_int(tx.get("blockNumber"), block_num),
+            "index": _rpc_int(tx.get("transactionIndex"), 0),
+            "sequence": 0,
+            "from": _norm_addr(frm_raw, "tx from"),
+            "to": _norm_addr(to_raw, "tx to"),
+            "asset": native,
+            "raw": str(val),
+            "ok": True,
+        })
+    return out
+
+
+def decode_erc20_transfers_from_logs(
+    logs: Sequence[Mapping[str, Any]],
+    chain_id: int,
+    *,
+    failed_txs: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Decode canonical ERC-20 ``Transfer(address,address,uint256)`` logs.
+
+    Explicitly skips ERC-721 4-topic ``Transfer`` logs, removed logs, zero-value
+    transfers, and reverted transactions. Returns ``(transfers, skipped_count)``.
+    """
+    _require(type(chain_id) is int and chain_id in NETWORKS, f"unsupported chainId: {chain_id!r}")
+    failed = failed_txs or set()
+    transfers: list[dict[str, Any]] = []
+    skipped = 0
+    seen: set[tuple[str, int]] = set()
+    for log in logs:
+        if not isinstance(log, dict):
+            continue
+        topics = log.get("topics")
+        if not isinstance(topics, list) or not topics or not isinstance(topics[0], str):
+            continue
+        if topics[0].lower() != TRANSFER_TOPIC:
+            continue
+        if log.get("removed", False) is not False:
+            skipped += 1
+            continue
+        if len(topics) != 3:
+            # ERC-721 shares topic0 with ERC-20 Transfer but indexes tokenId (4 topics).
+            skipped += 1
+            continue
+        t_from, t_to = topics[1], topics[2]
+        data = log.get("data")
+        if (
+            not isinstance(t_from, str)
+            or not isinstance(t_to, str)
+            or not _TOPIC_ADDR_RE.fullmatch(t_from)
+            or not _TOPIC_ADDR_RE.fullmatch(t_to)
+            or not isinstance(data, str)
+            or not _DATA_UINT256_RE.fullmatch(data)
+        ):
+            skipped += 1
+            continue
+        txh_raw = log.get("transactionHash")
+        addr_raw = log.get("address")
+        if not txh_raw or not addr_raw:
+            skipped += 1
+            continue
+        txh = _norm_hash(txh_raw, "log txHash")
+        if txh in failed:
+            continue
+        log_idx = _rpc_int(log.get("logIndex"), 0)
+        dedup_key = (txh, log_idx)
+        if dedup_key in seen:
+            continue
+        amount = int(data, 16)
+        if amount <= 0:
+            continue
+        seen.add(dedup_key)
+        transfers.append({
+            "tx": txh,
+            "block": _rpc_int(log.get("blockNumber"), 0),
+            "index": _rpc_int(log.get("transactionIndex"), 0),
+            "sequence": log_idx,
+            "from": "0x" + t_from[26:].lower(),
+            "to": "0x" + t_to[26:].lower(),
+            "asset": _norm_addr(addr_raw, "token contract"),
+            "raw": str(amount),
+            "ok": True,
+        })
+    return transfers, skipped
+
+
 def capture_slice(
     pool_by_chain: Mapping[int, ProviderPool],
     requests: Sequence[Mapping[str, Any]],
@@ -143,8 +357,15 @@ def capture_slice(
     rpc_call: Callable[[ProviderEndpoint, str, list[Any]], Any],
     initial_log_span: int = 1000,
     min_log_span: int = 1,
+    include_native_transfers: bool = True,
+    include_erc20_transfers: bool = True,
+    fetch_receipts_for: str = "filtered",
 ) -> dict[str, Any]:
     """Capture a bounded multi-chain incident window into a ``blockchain-slice/1`` pack.
+
+    Decodes raw EVM JSON-RPC responses (``eth_getBlockByNumber``, ``eth_getLogs``,
+    ``eth_getTransactionReceipt``) into ``FirstResponderSession``-ready ``headers``,
+    ``transfers`` (native + ERC-20), and ``bridgeLogs`` (OFT/CCTP/Across/THORChain).
 
     Each item in ``requests`` specifies:
       - ``chainId`` (int in ``NETWORKS``)
@@ -154,6 +375,7 @@ def capture_slice(
     """
     _require(bool(requests), "capture requests must be non-empty")
     _require(initial_log_span >= 1 and min_log_span >= 1, "log spans must be >= 1")
+    _require(fetch_receipts_for in ("filtered", "all", "none"), "invalid fetch_receipts_for")
 
     chains_out: dict[str, dict[str, Any]] = {}
     for req in requests:
@@ -166,18 +388,25 @@ def capture_slice(
         pool = pool_by_chain[cid]
 
         headers: list[dict[str, Any]] = []
-        block_times: dict[int, int] = {}
+        raw_blocks: list[Mapping[str, Any]] = []
+        block_tx_hashes: list[str] = []
         for n in range(from_blk, to_blk + 1):
-            _prov, hdr = pool.call(lambda ep, bn=n: rpc_call(ep, "eth_getBlockByNumber", [hex(bn), False]))
+            _prov, hdr = pool.call(
+                lambda ep, bn=n: rpc_call(ep, "eth_getBlockByNumber", [hex(bn), include_native_transfers])
+            )
             _require(isinstance(hdr, dict) and hdr.get("hash") and hdr.get("parentHash"), f"missing header {cid}:{n}")
-            ts = int(hdr["timestamp"], 0) if isinstance(hdr.get("timestamp"), str) else int(hdr.get("timestamp", 0))
-            block_times[n] = ts
+            ts = _rpc_int(hdr.get("timestamp"), 0)
             headers.append({
                 "blockNumber": n,
                 "blockHash": _norm_hash(hdr["hash"], "blockHash"),
                 "parentHash": _norm_hash(hdr["parentHash"], "parentHash"),
                 "blockTime": ts,
             })
+            raw_blocks.append(hdr)
+            if isinstance(hdr.get("transactions"), list):
+                for tx in hdr["transactions"]:
+                    if isinstance(tx, dict) and tx.get("hash"):
+                        block_tx_hashes.append(tx["hash"])
 
         raw_logs: list[dict[str, Any]] = []
         log_filter = req.get("logFilter")
@@ -188,28 +417,103 @@ def capture_slice(
                     _fetch_logs_adaptive(pool, rpc_call, start, end, log_filter, min_span=min_log_span)
                 )
 
-        tx_hashes = {
-            _norm_hash(h, "txHash")
-            for h in (
-                [lg["transactionHash"] for lg in raw_logs if lg.get("transactionHash")]
-                + list(req.get("txHashes", ()))
-            )
-        }
+        if fetch_receipts_for == "none":
+            tx_hashes: set[str] = set()
+        elif fetch_receipts_for == "all":
+            tx_hashes = {
+                _norm_hash(h, "txHash")
+                for h in (
+                    block_tx_hashes
+                    + [lg["transactionHash"] for lg in raw_logs if lg.get("transactionHash")]
+                    + list(req.get("txHashes", ()))
+                )
+            }
+        else:
+            tx_hashes = {
+                _norm_hash(h, "txHash")
+                for h in (
+                    [lg["transactionHash"] for lg in raw_logs if lg.get("transactionHash")]
+                    + list(req.get("txHashes", ()))
+                )
+            }
+
         receipts: list[dict[str, Any]] = []
+        failed_txs: set[str] = set()
+        combined_logs: list[dict[str, Any]] = list(raw_logs)
         for txh in sorted(tx_hashes):
             _prov, rc = pool.call(lambda ep, h=txh: rpc_call(ep, "eth_getTransactionReceipt", [h]))
             if isinstance(rc, dict):
+                rc_hash = _norm_hash(rc.get("transactionHash", txh), "receipt tx")
+                rc_status = _rpc_int(rc.get("status"), 1)
+                if rc_status == 0:
+                    failed_txs.add(rc_hash)
+                rc_logs = list(rc.get("logs", ()))
+                combined_logs.extend(rc_logs)
                 receipts.append({
-                    "transactionHash": _norm_hash(rc.get("transactionHash", txh), "receipt tx"),
-                    "blockNumber": int(rc["blockNumber"], 0) if isinstance(rc.get("blockNumber"), str) else int(rc["blockNumber"]),
-                    "transactionIndex": int(rc["transactionIndex"], 0) if isinstance(rc.get("transactionIndex"), str) else int(rc.get("transactionIndex", 0)),
-                    "status": int(rc["status"], 0) if isinstance(rc.get("status"), str) else int(rc.get("status", 1)),
+                    "transactionHash": rc_hash,
+                    "blockNumber": _rpc_int(rc.get("blockNumber"), 0),
+                    "transactionIndex": _rpc_int(rc.get("transactionIndex"), 0),
+                    "status": rc_status,
                     "from": _norm_addr(rc["from"], "receipt from") if rc.get("from") else None,
                     "to": _norm_addr(rc["to"], "receipt to") if rc.get("to") else None,
-                    "logs": list(rc.get("logs", ())),
+                    "logs": rc_logs,
                 })
 
-        bridge_logs = [lg for lg in raw_logs if bc.extract_leg_from_log(lg, cid) is not None]
+        native_transfers: list[dict[str, Any]] = []
+        if include_native_transfers:
+            for blk in raw_blocks:
+                native_transfers.extend(
+                    decode_native_transfers_from_block(blk, cid, failed_txs=failed_txs)
+                )
+
+        # Deduplicate logs appearing in both eth_getLogs and receipt logs so
+        # skipped-log metrics are exact.
+        deduped_logs: list[dict[str, Any]] = []
+        seen_raw_logs: set[tuple[str, int]] = set()
+        for lg in combined_logs:
+            if not isinstance(lg, dict):
+                continue
+            txh_raw = lg.get("transactionHash")
+            if isinstance(txh_raw, str) and txh_raw:
+                key = (txh_raw.lower(), _rpc_int(lg.get("logIndex"), 0))
+                if key in seen_raw_logs:
+                    continue
+                seen_raw_logs.add(key)
+            deduped_logs.append(lg)
+
+        erc20_transfers: list[dict[str, Any]] = []
+        skipped_non_erc20 = 0
+        if include_erc20_transfers:
+            erc20_transfers, skipped_non_erc20 = decode_erc20_transfers_from_logs(
+                deduped_logs, cid, failed_txs=failed_txs
+            )
+
+        all_transfers = sorted(
+            native_transfers + erc20_transfers,
+            key=lambda t: (t["block"], t["index"], t["sequence"], t["tx"]),
+        )
+
+        bridge_logs: list[dict[str, Any]] = []
+        seen_bridge: set[tuple[str, int]] = set()
+        skipped_bridge = 0
+        for lg in deduped_logs:
+            if not isinstance(lg, dict):
+                continue
+            try:
+                leg = bc.extract_leg_from_log(lg, cid)
+            except (KeyError, TypeError, ValueError):
+                skipped_bridge += 1
+                continue
+            if leg is None:
+                continue
+            if leg.tx in failed_txs:
+                continue
+            bkey = (leg.tx, leg.log_index)
+            if bkey in seen_bridge:
+                continue
+            seen_bridge.add(bkey)
+            bridge_logs.append(lg)
+
         bucket = chains_out.setdefault(str(cid), {
             "chainId": cid,
             "headers": [],
@@ -218,10 +522,26 @@ def capture_slice(
             "bridgeLogs": [],
             "receipts": [],
             "branches": [],
+            "captureMeta": {
+                "nativeTransferCount": 0,
+                "erc20TransferCount": 0,
+                "bridgeLogCount": 0,
+                "skippedBridgeLogs": 0,
+                "skippedNonErc20Transfers": 0,
+                "revertedTxs": 0,
+            },
         })
         bucket["headers"].extend(headers)
+        bucket["transfers"].extend(all_transfers)
         bucket["bridgeLogs"].extend(bridge_logs)
         bucket["receipts"].extend(receipts)
+        meta = bucket["captureMeta"]
+        meta["nativeTransferCount"] += len(native_transfers)
+        meta["erc20TransferCount"] += len(erc20_transfers)
+        meta["bridgeLogCount"] += len(bridge_logs)
+        meta["skippedBridgeLogs"] += skipped_bridge
+        meta["skippedNonErc20Transfers"] += skipped_non_erc20
+        meta["revertedTxs"] += len(failed_txs)
 
     slice_body: dict[str, Any] = {
         "version": SLICE_VERSION,
@@ -277,7 +597,8 @@ def replay_slice(
         for cv in chain_data.get("conversions", ()):
             convs_by_blk.setdefault(int(cv["block"]), []).append(cv)
         for bl in chain_data.get("bridgeLogs", ()):
-            blk = bl["blockNumber"] if "blockNumber" in bl else bl.get("block", 0)
+            inner = bl["log"] if isinstance(bl.get("log"), Mapping) else bl
+            blk = inner["blockNumber"] if "blockNumber" in inner else inner.get("block", 0)
             blk_int = int(blk, 0) if isinstance(blk, str) else int(blk)
             bridges_by_blk.setdefault(blk_int, []).append(bl)
 

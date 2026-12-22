@@ -24,6 +24,7 @@ for _p in (str(_REPO_ROOT), str(_TRACER_DIR)):
         sys.path.insert(0, _p)
 
 from bridge_correlate import CrossChainLeg, correlate_legs  # noqa: E402
+from first_responder import FirstResponderSession  # noqa: E402
 from networks import NETWORKS  # noqa: E402
 from post_conversion import allocate_downstream  # noqa: E402
 from reorg_guard import BlockHeader, ReorgTracker  # noqa: E402
@@ -227,6 +228,9 @@ class IncidentService:
 
     def __init__(self, store: IncidentStore | None = None):
         self.store = store or IncidentStore()
+        self._session_lock = threading.Lock()
+        self._sessions: dict[str, FirstResponderSession] = {}
+        self._session_alert_cursor: dict[str, int] = {}
 
     def create_incident(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Validate, execute Wave 1 tracer modules, pin manifest SHA-256, and persist."""
@@ -428,6 +432,354 @@ class IncidentService:
         events = self.get_incident_events(incident_id, since_seq=since_seq)
         return "".join(ev.to_sse() for ev in events)
 
+    def _sync_session_record(
+        self,
+        incident_id: str,
+        session: FirstResponderSession,
+        *,
+        chain_id: int,
+        finality_mode: str,
+        existing: IncidentRecord | None = None,
+        scan_report_pin: str | None = None,
+        watchlist: dict[str, Any] | None = None,
+        source_slice_pin: str | None = None,
+        scorecard: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        snap = session.snapshot()
+        seed_obj = snap.get("seed") or {}
+        if seed_obj:
+            seed_view = {
+                **dict(seed_obj),
+                "raw": str(seed_obj.get("rawAmount", seed_obj.get("raw", "0"))),
+            }
+            seed_chain = int(seed_obj.get("chainId", chain_id))
+        else:
+            seed_view = {"status": "awaiting_watchlist_trigger", "raw": "0"}
+            seed_chain = chain_id
+
+        trace: dict[str, Any] = {"live_snapshot": snap}
+        if scorecard is not None:
+            trace["slice_scorecard"] = scorecard
+
+        manifest: dict[str, Any] = {
+            "version": INCIDENT_RECORD_VERSION,
+            "kind": "live" if scorecard is None else "slice_replay",
+            "chain_id": seed_chain,
+            "finality_mode": finality_mode,
+            "seed": seed_view,
+            "snapshot_sha256": snap["snapshotSha256"],
+            "scan_report_pin": scan_report_pin,
+            "trace_sha256": sha256_hex(canonical_json(trace)),
+        }
+        if source_slice_pin is not None:
+            manifest["source_slice_pin"] = source_slice_pin
+        if scorecard is not None and "scorecardSha256" in scorecard:
+            manifest["scorecard_sha256"] = scorecard["scorecardSha256"]
+        manifest_pin = _compute_manifest_pin(manifest)
+
+        has_reorg = any(c.get("reorgCount", 0) > 0 for c in snap.get("chains", {}).values())
+        bcounts = snap.get("bridgeCorrelation", {}).get("counts", {})
+        has_unresolved_bridge = any(
+            bcounts.get(k, 0) > 0 for k in ("pending", "unmatched", "ambiguous")
+        )
+        status = "active"
+        if (
+            finality_mode == "finalized"
+            and snap.get("chains")
+            and snap.get("accounting", {}).get("basisConserved")
+            and not has_reorg
+            and not has_unresolved_bridge
+        ):
+            status = "reconciled"
+
+        if existing is None:
+            record = IncidentRecord(
+                incident_id=incident_id,
+                chain_id=seed_chain,
+                seed=seed_view,
+                finality_mode=finality_mode,
+                status=status,
+                manifest_pin=manifest_pin,
+                manifest=manifest,
+                trace=trace,
+                created_at=_utc_now_iso(),
+                revision=1,
+                scan_report_pin=scan_report_pin,
+                watchlist=watchlist,
+            )
+            self.store.save(record)
+        else:
+            existing.chain_id = seed_chain
+            existing.seed = seed_view
+            existing.status = status
+            existing.manifest = manifest
+            existing.manifest_pin = manifest_pin
+            existing.trace = trace
+            existing.revision += 1
+            self.store.save(existing)
+            record = existing
+
+        # Append only newly emitted FirstResponderSession alerts so SSE seq stays monotonic.
+        cursor = self._session_alert_cursor.get(incident_id, 0)
+        new_alerts = [a for a in session.alerts if a.seq > cursor]
+        for alert in new_alerts:
+            self.store.append_event(incident_id, alert.kind, alert.to_dict())
+        if new_alerts:
+            self._session_alert_cursor[incident_id] = new_alerts[-1].seq
+        return record.to_dict(include_events=True)
+
+    def start_live_incident(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Start a live FirstResponderSession from a theft seed or watchlist-target/1 manifest."""
+        if not isinstance(payload, Mapping):
+            raise IncidentValidationError("Live incident payload must be a JSON object")
+        seed = payload.get("seed")
+        watchlist = payload.get("watchlist")
+        if seed is None and watchlist is None:
+            raise IncidentValidationError("Provide either seed or watchlist to start a live incident")
+        if seed is not None and not isinstance(seed, Mapping):
+            raise IncidentValidationError("seed must be an object")
+        if watchlist is not None and not isinstance(watchlist, Mapping):
+            raise IncidentValidationError("watchlist must be an object")
+
+        raw_id = payload.get("incident_id")
+        incident_id = _validate_incident_id(
+            str(raw_id) if raw_id is not None else f"live-{uuid.uuid4().hex[:12]}"
+        )
+        finality_mode = str(payload.get("finality_mode", "provisional"))
+        if finality_mode not in ("provisional", "finalized"):
+            raise IncidentValidationError(f"Invalid finality_mode={finality_mode!r}")
+
+        chain_id = payload.get("chain_id")
+        if chain_id is None and isinstance(seed, Mapping):
+            chain_id = seed.get("chainId", seed.get("chain_id"))
+        if chain_id is None and isinstance(watchlist, Mapping):
+            entries = watchlist.get("entries") or []
+            if entries and isinstance(entries[0], Mapping):
+                chain_id = entries[0].get("chain_id", 1)
+        if chain_id is None:
+            chain_id = 1
+        if type(chain_id) is not int or chain_id not in NETWORKS:
+            raise IncidentValidationError(
+                f"Unsupported chain_id={chain_id!r}; expected one of {sorted(NETWORKS)}"
+            )
+
+        max_hops = payload.get("max_hops", 8)
+        min_drain_raw = payload.get("min_drain_raw", "1")
+        min_transfer_raw = payload.get("min_transfer_raw", "0")
+        depths = payload.get("finality_depth_by_chain")
+        svc_reg = payload.get("service_registry")
+        as_of = payload.get("as_of")
+        scan_report_pin = payload.get("scan_report_pin")
+        if scan_report_pin is not None:
+            scan_report_pin = str(scan_report_pin)
+
+        try:
+            session = FirstResponderSession(
+                mode=finality_mode,
+                max_hops=max_hops,
+                finality_depth_by_chain=depths,
+                service_registry=svc_reg,
+                watchlist=watchlist,
+                min_drain_raw=min_drain_raw,
+                min_transfer_raw=min_transfer_raw,
+                as_of=as_of,
+            )
+            if seed is not None:
+                norm_seed = dict(seed)
+                norm_seed.setdefault("chainId", chain_id)
+                if "raw" in norm_seed and "rawAmount" not in norm_seed:
+                    norm_seed["rawAmount"] = norm_seed.pop("raw")
+                if "block_number" in norm_seed and "blockNumber" not in norm_seed:
+                    norm_seed["blockNumber"] = norm_seed.pop("block_number")
+                session.ingest_seed(norm_seed)
+        except Exception as exc:
+            raise IncidentValidationError(f"Failed to start live incident: {exc}") from exc
+
+        with self._session_lock:
+            self._sessions[incident_id] = session
+            self._session_alert_cursor[incident_id] = 0
+            return self._sync_session_record(
+                incident_id,
+                session,
+                chain_id=chain_id,
+                finality_mode=finality_mode,
+                scan_report_pin=scan_report_pin,
+                watchlist=dict(watchlist) if isinstance(watchlist, Mapping) else None,
+            )
+
+    def ingest_live_blocks(self, incident_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Feed incoming blocks or an atomic multi-block branch into an active live incident."""
+        _validate_incident_id(incident_id)
+        if not isinstance(payload, Mapping):
+            raise IncidentValidationError("Blocks payload must be a JSON object")
+
+        with self._session_lock:
+            record = self.store.get(incident_id)
+            session = self._sessions.get(incident_id)
+            if session is None:
+                raise IncidentValidationError(f"Incident {incident_id!r} has no active live session")
+
+            default_chain = payload.get("chain_id", record.chain_id)
+            if type(default_chain) is not int or default_chain not in NETWORKS:
+                raise IncidentValidationError(f"Unsupported chain_id={default_chain!r}")
+
+            updates: list[dict[str, Any]] = []
+            try:
+                branch = payload.get("branch")
+                if branch is not None:
+                    if isinstance(branch, Mapping):
+                        b_chain = branch.get("chain_id", branch.get("chainId", default_chain))
+                        b_items = branch.get("blocks")
+                    else:
+                        b_chain = default_chain
+                        b_items = branch
+                    if not isinstance(b_items, Sequence) or isinstance(b_items, (str, bytes)) or not b_items:
+                        raise IncidentValidationError("branch.blocks must be a non-empty list")
+                    updates.append(session.process_branch(int(b_chain), b_items))
+
+                blocks = payload.get("blocks")
+                if blocks is not None:
+                    if not isinstance(blocks, Sequence) or isinstance(blocks, (str, bytes)):
+                        raise IncidentValidationError("blocks must be a list")
+                    for item in blocks:
+                        if not isinstance(item, Mapping) or "header" not in item:
+                            raise IncidentValidationError("Each block item must include a header object")
+                        cid = item.get("chain_id", item.get("chainId", default_chain))
+                        updates.append(
+                            session.process_block(
+                                int(cid),
+                                item["header"],
+                                transfers=item.get("transfers", ()),
+                                conversions=item.get("conversions", ()),
+                                bridge_logs=item.get("bridgeLogs", item.get("bridge_logs", ())),
+                                block_time=item.get("blockTime", item.get("block_time")),
+                            )
+                        )
+            except IncidentValidationError:
+                raise
+            except Exception as exc:
+                raise IncidentValidationError(f"Block ingestion failed: {exc}") from exc
+
+            if not updates:
+                raise IncidentValidationError("Provide non-empty blocks or branch payload")
+
+            updated = self._sync_session_record(
+                incident_id,
+                session,
+                chain_id=record.chain_id,
+                finality_mode=record.finality_mode,
+                existing=record,
+                scan_report_pin=record.scan_report_pin,
+                watchlist=record.watchlist,
+            )
+            return {"incident": updated, "updates": updates}
+
+    def replay_slice_incident(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Replay a blockchain-slice/1 pack via FirstResponderSession and persist incident + scorecard."""
+        if not isinstance(payload, Mapping):
+            raise IncidentValidationError("Replay payload must be a JSON object")
+        if "slice" in payload and isinstance(payload["slice"], Mapping):
+            slice_data = dict(payload["slice"])
+            opts = payload
+        else:
+            slice_data = dict(payload)
+            opts = payload
+
+        try:
+            import slice_pack as sp  # noqa: E402
+        except ImportError as exc:
+            raise IncidentValidationError(f"slice_pack module unavailable: {exc}") from exc
+
+        if slice_data.get("version") != sp.SLICE_VERSION:
+            raise IncidentValidationError(f"Expected {sp.SLICE_VERSION} slice payload")
+        if not sp.verify_slice_pin(slice_data):
+            raise IncidentValidationError("sliceSha256 pin mismatch")
+
+        raw_id = opts.get("incident_id")
+        incident_id = _validate_incident_id(
+            str(raw_id) if raw_id is not None else f"slice-{uuid.uuid4().hex[:12]}"
+        )
+        mode = str(opts.get("finality_mode", opts.get("mode", "provisional")))
+        if mode not in ("provisional", "finalized"):
+            raise IncidentValidationError(f"Invalid finality_mode={mode!r}")
+        max_hops = opts.get("max_hops", 8)
+        min_drain_raw = opts.get("min_drain_raw", "1")
+        min_transfer_raw = opts.get("min_transfer_raw", "0")
+
+        seed_obj = slice_data.get("seed") or {}
+        chains = slice_data.get("chains") or {}
+        chain_id = seed_obj.get("chainId")
+        if chain_id is None and chains:
+            chain_id = min(int(k) for k in chains)
+        if chain_id is None:
+            chain_id = 1
+        if type(chain_id) is not int or chain_id not in NETWORKS:
+            raise IncidentValidationError(f"Unsupported slice chain_id={chain_id!r}")
+
+        try:
+            session = FirstResponderSession(
+                mode=mode,
+                max_hops=max_hops,
+                service_registry=slice_data.get("serviceRegistry"),
+                watchlist=slice_data.get("watchlist"),
+                min_drain_raw=min_drain_raw,
+                min_transfer_raw=min_transfer_raw,
+            )
+            import time as _time
+            t0 = _time.perf_counter()
+            if slice_data.get("seed") is not None:
+                session.ingest_seed(slice_data["seed"])
+            for cid_str in sorted(chains, key=lambda s: int(s)):
+                chain_data = chains[cid_str]
+                cid = int(cid_str)
+                txs_by_blk: dict[int, list[dict[str, Any]]] = {}
+                convs_by_blk: dict[int, list[dict[str, Any]]] = {}
+                bridges_by_blk: dict[int, list[dict[str, Any]]] = {}
+                for tx in chain_data.get("transfers", ()):
+                    txs_by_blk.setdefault(int(tx["block"]), []).append(tx)
+                for cv in chain_data.get("conversions", ()):
+                    convs_by_blk.setdefault(int(cv["block"]), []).append(cv)
+                for bl in chain_data.get("bridgeLogs", ()):
+                    inner = bl["log"] if isinstance(bl.get("log"), Mapping) else bl
+                    blk = inner["blockNumber"] if "blockNumber" in inner else inner.get("block", 0)
+                    blk_int = int(blk, 0) if isinstance(blk, str) else int(blk)
+                    bridges_by_blk.setdefault(blk_int, []).append(bl)
+                for hdr in sorted(chain_data.get("headers", ()), key=lambda h: int(h["blockNumber"])):
+                    blk = int(hdr["blockNumber"])
+                    session.process_block(
+                        cid,
+                        hdr,
+                        transfers=txs_by_blk.get(blk, ()),
+                        conversions=convs_by_blk.get(blk, ()),
+                        bridge_logs=bridges_by_blk.get(blk, ()),
+                        block_time=hdr.get("blockTime"),
+                    )
+                for branch in chain_data.get("branches", ()):
+                    session.process_branch(cid, branch)
+            snap = session.snapshot()
+            elapsed_ms = round((_time.perf_counter() - t0) * 1000.0, 3)
+
+            scorecard: dict[str, Any] | None = None
+            gt = slice_data.get("groundTruth") or slice_data.get("ground_truth")
+            if isinstance(gt, Mapping):
+                scorecard = sp.score_replay(snap, gt, elapsed_ms=elapsed_ms)
+        except Exception as exc:
+            raise IncidentValidationError(f"Slice replay failed: {exc}") from exc
+
+        with self._session_lock:
+            self._sessions[incident_id] = session
+            self._session_alert_cursor[incident_id] = 0
+            record_dict = self._sync_session_record(
+                incident_id,
+                session,
+                chain_id=chain_id,
+                finality_mode=mode,
+                watchlist=dict(slice_data["watchlist"]) if isinstance(slice_data.get("watchlist"), Mapping) else None,
+                source_slice_pin=slice_data.get("sliceSha256"),
+                scorecard=scorecard,
+            )
+        return {"incident": record_dict, "scorecard": scorecard}
+
     def scan_code(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Run defensive static scanner on submitted Solidity or Web3 script source."""
         if not isinstance(payload, Mapping):
@@ -483,6 +835,20 @@ def create_fastapi_router(service: IncidentService | None = None):
         except IncidentValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @router.post("/incidents/live")
+    def start_live_incident(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return svc.start_live_incident(payload)
+        except IncidentValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/incidents/replay-slice")
+    def replay_slice_incident(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return svc.replay_slice_incident(payload)
+        except IncidentValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.get("/incidents")
     def list_incidents() -> dict[str, Any]:
         return svc.list_incidents()
@@ -493,6 +859,15 @@ def create_fastapi_router(service: IncidentService | None = None):
             return svc.get_incident(incident_id)
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/incidents/{incident_id}/blocks")
+    def ingest_live_blocks(incident_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return svc.ingest_live_blocks(incident_id, payload)
+        except IncidentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except IncidentValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.get("/incidents/{incident_id}/events")
     def stream_incident_events(incident_id: str, since: int = Query(0, ge=0)):

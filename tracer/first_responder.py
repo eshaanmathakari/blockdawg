@@ -181,6 +181,7 @@ class FirstResponderSession:
         allowed_service_tiers: Sequence[str] = sr.TIERS,
         watchlist: Mapping[str, Any] | None = None,
         min_drain_raw: str | int = "1",
+        min_transfer_raw: str | int = "0",
         providers_by_chain: Mapping[int, ProviderPool] | None = None,
         as_of: str | None = None,
     ) -> None:
@@ -192,6 +193,7 @@ class FirstResponderSession:
         self.service_registry = dict(service_registry) if service_registry is not None else None
         self.allowed_service_tiers = tuple(allowed_service_tiers)
         self.min_drain_raw = _raw_int(min_drain_raw, "min_drain_raw", allow_zero=False)
+        self.min_transfer_raw = _raw_int(min_transfer_raw, "min_transfer_raw", allow_zero=True)
         self.providers: dict[int, ProviderPool] = dict(providers_by_chain or {})
         self.as_of = as_of
 
@@ -204,6 +206,7 @@ class FirstResponderSession:
         self.trigger_context: dict[str, Any] | None = None
         self.alerts: list[AlertEvent] = []
         self._seen_alert_keys: set[tuple[Any, ...]] = set()
+        self.filtered_dust_count: int = 0
 
         # Derived canonical state (rebuilt deterministically on updates/reorgs).
         self._hops: list[dict[str, Any]] = []
@@ -535,7 +538,13 @@ class FirstResponderSession:
             self._bridge_result = bc.correlate_legs([], [])
             self._endpoints = []
             self._labels = {}
-            self._accounting = {"conserved": True, "seedRaw": "0", "trackedPrincipalByAsset": {}}
+            self.filtered_dust_count = 0
+            self._accounting = {
+                "conserved": True,
+                "seedRaw": "0",
+                "trackedPrincipalByAsset": {},
+                "filtered_dust_count": 0,
+            }
             return
 
         seed = self.seed
@@ -569,6 +578,7 @@ class FirstResponderSession:
 
         # 2. Collect canonical events ordered chronologically across all chains.
         queues: dict[tuple[int, str, str], deque[list[Any]]] = defaultdict(deque)
+        stopped_queues: dict[tuple[int, str, str], list[list[Any]]] = defaultdict(list)
         queues[(seed_chain, seed["recipient"], seed["asset"])].append([
             int(seed["rawAmount"]),
             Fraction(int(seed["rawAmount"])),
@@ -584,6 +594,7 @@ class FirstResponderSession:
         last_time_by_chain: dict[int, str] = {seed_chain: seed_time}
         all_addresses_by_chain: dict[int, set[str]] = defaultdict(set)
         all_addresses_by_chain[seed_chain].add(seed["recipient"])
+        filtered_dust_count = 0
 
         for chain_id in sorted(self._payloads):
             tracker = self._tracker(chain_id)
@@ -595,7 +606,11 @@ class FirstResponderSession:
                 if btime > last_time_by_chain.get(chain_id, ""):
                     last_time_by_chain[chain_id] = btime
                 for t in payload["transfers"]:
-                    if not t["ok"] or int(t["raw"]) == 0:
+                    t_raw = int(t["raw"])
+                    if not t["ok"] or t_raw == 0:
+                        continue
+                    if self.min_transfer_raw > 0 and t_raw < self.min_transfer_raw:
+                        filtered_dust_count += 1
                         continue
                     all_addresses_by_chain[chain_id].add(t["from"])
                     all_addresses_by_chain[chain_id].add(t["to"])
@@ -641,7 +656,11 @@ class FirstResponderSession:
             taken: list[tuple[int, Fraction, int, int, str]] = []
             while want > 0 and q:
                 avail, basis, hop, origin, lot_id, birth_tx, _bpos = q[0]
-                if hop >= self.max_hops or birth_tx == t["tx"]:
+                if hop >= self.max_hops:
+                    # Park hop-exhausted lots separately so shorter-path merged lots can continue.
+                    stopped_queues[(chain_id, src, asset)].append(q.popleft())
+                    continue
+                if birth_tx == t["tx"]:
                     break
                 take = min(avail, want)
                 take_basis = basis * Fraction(take, avail)
@@ -675,7 +694,8 @@ class FirstResponderSession:
             # Check for bridge exit in this tx (via bridge_correlate).
             b_legs = [
                 bl for bl in bridge_src_by_tx.get((chain_id, t["tx"]), [])
-                if bl.leg_id not in consumed_bridge_src and bl.asset == asset
+                if bl.leg_id not in consumed_bridge_src
+                and (bl.asset == asset or (bl.metadata.get("burnToken") or "").lower() == asset)
             ]
 
             hop_id = f"hop:{chain_id}:{t['tx']}:{t['index']}:{t['sequence']}"
@@ -817,11 +837,15 @@ class FirstResponderSession:
                     total_taken,
                     total_basis,
                     base_hop + 1,
-                    1,
+                    taken[0][3],
                     hop_id,
                     t["tx"],
                     pos,
                 ])
+
+        # Merge parked hop-limit lots back so endpoints account for every unit without blocking shorter paths.
+        for key, parked in stopped_queues.items():
+            queues[key].extend(parked)
 
         # Re-resolve tiered labels including newly discovered bridge destinations.
         all_labels = {}
@@ -876,6 +900,7 @@ class FirstResponderSession:
             endpoints.append(be)
 
         total_basis_end = sum((Fraction(e["basis"]) for e in endpoints), Fraction(0))
+        self.filtered_dust_count = filtered_dust_count
         self._hops = hops
         self._promoted_swaps = promoted_swaps
         self._endpoints = endpoints
@@ -887,6 +912,7 @@ class FirstResponderSession:
             "trackedPrincipalByAsset": {k: str(v) for k, v in sorted(tracked_by_asset.items())},
             "bridgeFeeRawByAsset": {k: str(v) for k, v in sorted(bridge_fee_basis.items())},
             "doubleCountPrevented": True,
+            "filtered_dust_count": filtered_dust_count,
         }
 
     def snapshot(self) -> dict[str, Any]:

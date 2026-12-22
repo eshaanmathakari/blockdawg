@@ -365,6 +365,160 @@ class FirstResponderTests(unittest.TestCase):
         self.assertNotIn(orphan_dest, [e["address"] for e in session.snapshot()["endpoints"]])
         self.assertTrue(session.snapshot()["accounting"]["basisConserved"])
 
+    def test_min_transfer_raw_filters_dust_and_address_poisoning(self) -> None:
+        attacker = addr(0xA1)
+        spoof_src = addr(0xA999)
+        real_dest = addr(0xB2)
+        dust_dest = addr(0xB999)
+        ts = 1_735_000_000
+
+        session = FirstResponderSession(
+            mode="provisional",
+            min_transfer_raw="1000",
+            finality_depth_by_chain={1: 10},
+        )
+        session.ingest_seed({
+            "chainId": 1,
+            "tx": hx32(1),
+            "asset": "ETH",
+            "recipient": attacker,
+            "rawAmount": str(10_000),
+            "blockNumber": 100,
+            "blockTime": ts,
+            "blockHash": hx32(100),
+            "parentHash": hx32(99),
+        })
+        session.process_block(
+            1,
+            {"blockNumber": 101, "blockHash": hx32(101), "parentHash": hx32(100)},
+            transfers=[
+                # Outbound 1-wei dust spam
+                {"tx": hx32(2), "index": 0, "from": attacker, "to": dust_dest, "asset": "ETH", "raw": "1"},
+                # Inbound address-poisoning 5-wei dust
+                {"tx": hx32(3), "index": 1, "from": spoof_src, "to": attacker, "asset": "ETH", "raw": "5"},
+                # Legitimate transfer
+                {"tx": hx32(4), "index": 2, "from": attacker, "to": real_dest, "asset": "ETH", "raw": "10000"},
+            ],
+            block_time=ts + 12,
+        )
+        snap = session.snapshot()
+        self.assertEqual(session.filtered_dust_count, 2)
+        self.assertEqual(snap["accounting"]["filtered_dust_count"], 2)
+        self.assertEqual([e["address"] for e in snap["endpoints"]], [real_dest])
+        self.assertEqual(snap["endpoints"][0]["raw"], "10000")
+        self.assertTrue(snap["accounting"]["basisConserved"])
+        self.assertEqual(len(snap["hops"]), 1)
+
+    def test_eight_hop_peel_chain_split_and_merge_conservation(self) -> None:
+        # Split 1000 into 600 (peel branch A, 8 hops) and 400 (branch B, 4 hops), reconverging into CEX.
+        ts = 1_735_000_000
+        attacker = addr(0xA0)
+        cex = addr(0xCE)
+        peel_a = [addr(0x100 + i) for i in range(1, 8)]  # 7 intermediate wallets -> hop 8 into cex
+        peel_b = [addr(0x200 + i) for i in range(1, 4)]  # 3 intermediate wallets -> hop 4 into cex
+
+        session = FirstResponderSession(
+            mode="provisional",
+            max_hops=10,
+            finality_depth_by_chain={1: 20},
+            service_registry=make_service_registry(1, cex, "exchange"),
+        )
+        session.ingest_seed({
+            "chainId": 1,
+            "tx": hx32(1),
+            "asset": "ETH",
+            "recipient": attacker,
+            "rawAmount": "1000",
+            "blockNumber": 100,
+            "blockTime": ts,
+            "blockHash": hx32(100),
+            "parentHash": hx32(99),
+        })
+        blk = 100
+        tx_n = 1
+        prev_hash = hx32(100)
+
+        def send(frm: str, to: str, amt: int) -> None:
+            nonlocal blk, tx_n, prev_hash
+            blk += 1
+            tx_n += 1
+            bh = hx32(blk)
+            session.process_block(
+                1,
+                {"blockNumber": blk, "blockHash": bh, "parentHash": prev_hash},
+                transfers=[{"tx": hx32(tx_n), "from": frm, "to": to, "asset": "ETH", "raw": str(amt)}],
+                block_time=ts + 12 * (blk - 100),
+            )
+            prev_hash = bh
+
+        # Branch A: attacker -> peel_a[0] -> ... -> peel_a[6] -> cex (8 hops, 600 wei)
+        send(attacker, peel_a[0], 600)
+        for i in range(6):
+            send(peel_a[i], peel_a[i + 1], 600)
+        send(peel_a[6], cex, 600)
+
+        # Branch B: attacker -> peel_b[0] -> peel_b[1] -> peel_b[2] -> cex (4 hops, 400 wei)
+        send(attacker, peel_b[0], 400)
+        for i in range(2):
+            send(peel_b[i], peel_b[i + 1], 400)
+        send(peel_b[2], cex, 400)
+
+        snap = session.snapshot()
+        self.assertTrue(snap["accounting"]["basisConserved"])
+        self.assertTrue(snap["accounting"]["doubleCountPrevented"])
+        self.assertEqual(len(snap["endpoints"]), 1)
+        ep = snap["endpoints"][0]
+        self.assertEqual(ep["address"], cex)
+        self.assertEqual(ep["raw"], "1000")
+        self.assertEqual(ep["hop"], 8)
+        self.assertEqual(ep["ending"], "exchange")
+
+    def test_hop_limit_lot_does_not_block_shorter_path_merged_lot(self) -> None:
+        ts = 1_735_000_000
+        attacker = addr(0xA0)
+        w1 = addr(0xB1)
+        hub = addr(0xB2)
+        final_dest = addr(0xC3)
+
+        session = FirstResponderSession(mode="provisional", max_hops=2, finality_depth_by_chain={1: 10})
+        session.ingest_seed({
+            "chainId": 1, "tx": hx32(1), "asset": "ETH", "recipient": attacker,
+            "rawAmount": "100", "blockNumber": 100, "blockTime": ts,
+            "blockHash": hx32(100), "parentHash": hx32(99),
+        })
+        # Hop 1: 60 to w1, 40 directly to hub (hop 1 at hub).
+        session.process_block(
+            1, {"blockNumber": 101, "blockHash": hx32(101), "parentHash": hx32(100)},
+            transfers=[
+                {"tx": hx32(2), "index": 0, "from": attacker, "to": w1, "asset": "ETH", "raw": "60"},
+            ],
+            block_time=ts + 12,
+        )
+        # Hop 2: w1 -> hub (60 arrives at hub at hop 2 == max_hops FIRST).
+        session.process_block(
+            1, {"blockNumber": 102, "blockHash": hx32(102), "parentHash": hx32(101)},
+            transfers=[{"tx": hx32(3), "index": 0, "from": w1, "to": hub, "asset": "ETH", "raw": "60"}],
+            block_time=ts + 24,
+        )
+        # Hop 1: attacker -> hub (40 arrives at hub at hop 1 < max_hops SECOND).
+        session.process_block(
+            1, {"blockNumber": 103, "blockHash": hx32(103), "parentHash": hx32(102)},
+            transfers=[{"tx": hx32(4), "index": 0, "from": attacker, "to": hub, "asset": "ETH", "raw": "40"}],
+            block_time=ts + 36,
+        )
+        # hub -> final_dest (40): must skip the parked hop-2 lot and forward the hop-1 lot!
+        session.process_block(
+            1, {"blockNumber": 104, "blockHash": hx32(104), "parentHash": hx32(103)},
+            transfers=[{"tx": hx32(5), "index": 0, "from": hub, "to": final_dest, "asset": "ETH", "raw": "40"}],
+            block_time=ts + 48,
+        )
+        snap = session.snapshot()
+        self.assertTrue(snap["accounting"]["basisConserved"])
+        ep_map = {e["address"]: e for e in snap["endpoints"]}
+        self.assertEqual(ep_map[hub]["raw"], "60")
+        self.assertEqual(ep_map[hub]["ending"], "hop_limit")
+        self.assertEqual(ep_map[final_dest]["raw"], "40")
+
 
 if __name__ == "__main__":
     unittest.main()
