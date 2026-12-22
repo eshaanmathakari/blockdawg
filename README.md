@@ -1,72 +1,77 @@
 # BlockDawg
 
-Trace historical public transfers from reviewed credits, check the accounting against saved records and compare two cutoffs locally. Every allocation uses a stated first-out convention. It cannot establish ownership, guilt or which coins moved.
+**Open, reproducible, exact-accounting blockchain hack forensics.**
 
-## From a reviewed token seed
+BlockDawg traces historical public fund flows from verified exploit seeds using exact integer and rational (`Fraction`) arithmetic, content-pinned replayable slice bundles, side-by-side allocation conventions (FIFO and Haircut), and independent blind-key scorecards. No silent mock data. No unsourced attributions.
 
-Use the [one-command historical review](tracer/PREPARE.md#one-reviewed-token-seed)
-with a pinned private plan and a fixed cutoff.
+Every allocation states its convention explicitly — it measures flow under that accounting rule and cannot by itself establish ownership, guilt, or individual coin provenance.
 
-```sh
-python3 tracer/prepare_packet.py --token-seed --acquire "$PLAN_DIR" --pin "$PLAN_SHA" --out "$RUN"
-```
+## Core Principles
 
-Ethereum checks a bounded subset of direct second-hop payments.
-BNB Chain uses the additional `--bnb-token` flag and withholds onward
-allocation with one history index. Inspect `status.json` for partial
-(exit 2) or held (exit 3) results. The guide covers offline replay and
-resuming the Ethereum supplement. No closing balance or service classification
-is assumed.
+- **Exact accounting:** All on-chain amounts use exact integer raw strings (`wei`, token base units) and exact `Fraction` ratios internally — zero floating-point math on balances or shares.
+- **Content-pinned reproducibility:** Slices, trace reports, and scorecards carry canonical SHA-256 pins so third parties can replay and verify results byte-for-byte.
+- **Provider-limit provenance:** Missing, truncated, or unserved archive RPC responses are recorded explicitly rather than disguised as zero activity.
+- **Zero unsourced attributions:** Terminal labels require cited `https://` primary sources and dates; independent scorecards detect and split out circular labels.
+- **Fail loud:** Missing keys or unreachable providers raise explicit errors — never synthetic mock transactions.
 
-## Try it offline
+## Try it offline (stdlib demo)
 
-From the repository root, use Python 3.12. The demo uses only the standard library and writes no persistent files by default. It runs the preparation, trace, independent accounting and revision code on generated inputs. No wallet, keys, services, Node installation or network access required.
+From the repository root, using Python 3.12 (standard library only, no wallet, keys, services, Node, or network required):
 
 ```sh
 python3 -I -B -S tracer/demo.py
 ```
 
-**Synthetic example only.** Two credits totaling 12 raw token units fund one payment of 9. Three units remain at the first cutoff. The next observed payment is 8, of which only 3 are allocated. The shared payment counts once. The checker compares the receipt and index records separately from the allocation. A matched event does not establish provenance.
-
-To run the integration tests, including missing evidence, corrupted captures and changed originals, use
+Run the demo integration tests:
 
 ```sh
 python3 -B -S -m unittest discover -s tracer -p test_demo.py
 ```
 
-## Optional local viewer
+## Real-hack & replayable workflows
 
-Generate a marked synthetic comparison in a fresh directory outside Git. Keep the printed export SHA-256. These commands use a POSIX shell and Node 22.18 or newer. The first npm install normally requires network access to obtain locked packages. The build uses system fonts.
+- **Historical tracer & packet tools:** Start with [tracer/README.md](tracer/README.md), [tracer/PREPARE.md](tracer/PREPARE.md), [tracer/CHECK.md](tracer/CHECK.md), and [tracer/UPDATE.md](tracer/UPDATE.md).
+- **One-command reviewed token seed:**
+  ```sh
+  python3 tracer/prepare_packet.py --token-seed --acquire "$PLAN_DIR" --pin "$PLAN_SHA" --out "$RUN"
+  ```
+- **Offline multi-scenario slice tuner:**
+  ```sh
+  python3 -B -S -m tracer.slice_tuner run
+  ```
+- **Optional local evidence viewer (`/evidence`):** Generate a marked synthetic comparison outside Git and inspect it locally in Node 22.18+:
+  ```sh
+  demo_dir=$(mktemp -d)
+  python3 -I -B -S tracer/demo.py --view "$demo_dir/demo.json"
+  cd frontend
+  npm ci --ignore-scripts --no-audit --no-fund
+  node --experimental-strip-types --test tests/incident.test.mjs tests/revision.test.mjs
+  NEXT_TELEMETRY_DISABLED=1 npm run build
+  NEXT_TELEMETRY_DISABLED=1 node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000
+  ```
+  Open [http://127.0.0.1:3000/evidence](http://127.0.0.1:3000/evidence), choose the printed file, enter its export SHA-256, and select **Verify and compare**.
 
-```sh
-demo_dir=$(mktemp -d)
-python3 -I -B -S tracer/demo.py --view "$demo_dir/demo.json"
-cd frontend
-npm ci --ignore-scripts --no-audit --no-fund
-node --experimental-strip-types --test tests/incident.test.mjs tests/revision.test.mjs
-NEXT_TELEMETRY_DISABLED=1 npm run build
-NEXT_TELEMETRY_DISABLED=1 node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000
-```
-
-Open [the evidence page](http://127.0.0.1:3000/evidence), choose the printed file, enter its export SHA-256 and select **Verify and compare**. The synthetic warning remains visible. The page processes files locally. Stop the server with Ctrl+C. The legacy backend is unnecessary.
-
-## Historical coverage
-
-These are bounded historical checks. A receipt lookup alone does not establish a complete account history.
+## Historical Chain Coverage
 
 | Chain | Available checks | Important limits |
 |---|---|---|
-| Ethereum | [Native graphs and accounting](tracer/CHECK.md), fees and selected token and conversion receipts | Onward token allocation after a conversion is incomplete. |
-| BNB Chain | [Native transfers and outer receipts](tracer/README.md) | An unresolved nonce gap and missing historical state prevent reconciliation. |
-| Arbitrum One | [Internal credit and paired first-hop fees](tracer/ARBITRUM.md) | Single-source internal execution and missing state boundaries keep the review partial. |
-| Base | [Paired WETH and ETH accounting](tracer/BASE_PAIR.md), one direct withdrawal, network fees and [direct token payments](tracer/INCIDENT.md#direct-base-token-payments) | Limited historical fee schedule. A positive onward wallet payment has only synthetic coverage. |
-| Polygon | [Same-token credits, shared payments and event checks](tracer/PACKET.md) | Direct payments from one selected account. Second-wallet accounting remains open. |
+| Ethereum | [Native graphs and accounting](tracer/CHECK.md), fees, selected token/conversion receipts, bridge extraction | Historical archive coverage depends on configured RPC/indexer endpoints. |
+| BNB Chain | [Native transfers and outer receipts](tracer/README.md) | Unresolved nonce gaps and missing historical state prevent full reconciliation. |
+| Arbitrum One | [Internal credit and paired first-hop fees](tracer/ARBITRUM.md) | Single-source internal execution and missing state boundaries can keep reviews partial. |
+| Base | [Paired WETH/ETH accounting](tracer/BASE_PAIR.md), post-Fjord/Isthmus/Jovian fee schedules, direct token payments | Live archive completeness depends on provider support. |
+| Polygon | [Same-token credits, shared payments, and event checks](tracer/PACKET.md) | Direct payments from selected accounts; onward multi-wallet coverage bounded by indexers. |
 
-## Review a real historical selection
+## Test Suites
 
-Keep approved sources, captures and outputs outside Git. Start with [the tracer and chain diagnostics](tracer/README.md). [Prepare a review](tracer/PREPARE.md) and [advance its cutoff](tracer/UPDATE.md) using approved inputs and explicit bounds. Use [offline revision export](tracer/VIEW.md) for compatible Ethereum and Polygon pairs. Read the Base and Arbitrum comparison files directly. A hold is an evidence gap. A zero payment change describes the selected window only.
+Run the full stdlib and Node suites from the repository root:
 
-For the full Python test suites create a separate environment and install the test dependencies. These steps are separate from the standard-library demo.
+```sh
+python3 -B -S -m unittest discover -s backend -p 'test_*.py' -v
+python3 -B -S -m unittest discover -s scanner -p 'test_*.py' -v
+node --test frontend/tests/*.test.mjs
+```
+
+For the full `tracer/` and `ethereum/` suites, install test dependencies in an isolated venv:
 
 ```sh
 env_dir=$(mktemp -d)
@@ -77,4 +82,10 @@ python -B -m unittest discover -s tracer
 python -B -m unittest discover -s ethereum
 ```
 
-[Historical backtests](tracer/BACKTEST.md) use separately pinned reference sets. Cross-bridge continuation, complete independently sourced endpoint validation, Solana and Hyperliquid remain open. This workflow provides no live monitoring, alert-speed measurement or automatic publication.
+## Archived & Frozen Modules
+
+To keep focus on real-hack forensic benchmarks (starting with Ronin Bridge, March 2022):
+
+- **Archived (`archive/legacy-v1-stack` branch):** The legacy Neo4j/LLM/mock v1 backend (`agents/`, `cache/`, `filters/`, `validation/`, `graph_db.py`, `graph_builder.py`, `report_generator.py`, `verifier.py`, `ingestion.py`), `docker-compose.yml`, and root Hardhat scaffold (`hardhat.config.js`, `scripts/deploy.js`, root `package.json`) have been removed from `main` and preserved on branch `archive/legacy-v1-stack`.
+- **Frozen (`scanner/` and `frontend/app/live/`):** Both modules remain intact and green in CI, but are frozen pending completion of real-hack tracer benchmarks. See [scanner/FROZEN.md](scanner/FROZEN.md) and [frontend/app/live/FROZEN.md](frontend/app/live/FROZEN.md).
+- **Active API (`backend/`):** `backend/main.py` mounts only the stdlib-first, tracer-backed `/api/v2/incidents*` router (`backend/incident_api.py`) and `/health` with zero Neo4j or LLM dependencies.

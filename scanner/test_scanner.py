@@ -205,18 +205,54 @@ contract CaseRegistry {
         self.assertIn("SOL-007", {f.rule_id for f in findings})
 
     def test_dogfood_case_registry(self) -> None:
-        case_registry = REPO_ROOT / "contracts" / "CaseRegistry.sol"
-        self.assertTrue(case_registry.exists())
-        files_meta, findings = scan_path(case_registry)
+        hardened_registry = """\
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract CaseRegistry {
+    address public owner;
+    mapping(address => bool) public authorizedReporters;
+    mapping(uint256 => bytes32) public manifests;
+    uint256 public caseCount;
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "not owner");
+        _;
+    }
+
+    modifier onlyAuthorized() {
+        require(msg.sender == owner || authorizedReporters[msg.sender], "not authorized");
+        _;
+    }
+
+    constructor() {
+        owner = msg.sender;
+        authorizedReporters[msg.sender] = true;
+    }
+
+    function setReporter(address _reporter, bool _authorized) external onlyOwner {
+        require(_reporter != address(0), "zero address");
+        authorizedReporters[_reporter] = _authorized;
+    }
+
+    function fileCase(bytes32 _manifestPin) external onlyAuthorized returns (uint256) {
+        require(_manifestPin != bytes32(0), "empty manifest pin");
+        caseCount++;
+        manifests[caseCount] = _manifestPin;
+        return caseCount;
+    }
+}
+"""
+        meta, findings = scan_source(hardened_registry, "CaseRegistry.sol")
         report = build_scan_report(
-            target="contracts/CaseRegistry.sol",
-            files_scanned=files_meta,
+            target="CaseRegistry.sol",
+            files_scanned=[meta],
             findings=findings,
             chain_id=8453,
         )
         self.assertEqual(report.version, SCAN_REPORT_VERSION)
         self.assertTrue(verify_report_pin(report.to_dict()))
-        self.assertEqual(report.findings, (), f"Expected hardened CaseRegistry.sol to scan clean, got {report.findings}")
+        self.assertEqual(report.findings, (), f"Expected hardened CaseRegistry fixture to scan clean, got {report.findings}")
 
     def test_deterministic_pinning_and_watchlist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

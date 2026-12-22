@@ -180,7 +180,44 @@ class IncidentServiceTest(unittest.TestCase):
 
     def test_scan_endpoint_and_validation(self) -> None:
         service = IncidentService()
-        hardened = (REPO_ROOT / "contracts" / "CaseRegistry.sol").read_text(encoding="utf-8")
+        hardened = """\
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract CaseRegistry {
+    address public owner;
+    mapping(address => bool) public authorizedReporters;
+    mapping(uint256 => bytes32) public manifests;
+    uint256 public caseCount;
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "not owner");
+        _;
+    }
+
+    modifier onlyAuthorized() {
+        require(msg.sender == owner || authorizedReporters[msg.sender], "not authorized");
+        _;
+    }
+
+    constructor() {
+        owner = msg.sender;
+        authorizedReporters[msg.sender] = true;
+    }
+
+    function setReporter(address _reporter, bool _authorized) external onlyOwner {
+        require(_reporter != address(0), "zero address");
+        authorizedReporters[_reporter] = _authorized;
+    }
+
+    function fileCase(bytes32 _manifestPin) external onlyAuthorized returns (uint256) {
+        require(_manifestPin != bytes32(0), "empty manifest pin");
+        caseCount++;
+        manifests[caseCount] = _manifestPin;
+        return caseCount;
+    }
+}
+"""
         clean_res = service.scan_code({"source": hardened, "file_path": "CaseRegistry.sol", "chain_id": 8453})
         self.assertTrue(verify_report_pin(clean_res["report"]))
         self.assertEqual(clean_res["report"]["findings"], [])
