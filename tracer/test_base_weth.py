@@ -171,3 +171,113 @@ class TestReview(unittest.TestCase):
         self.assertFalse(w.check_logs(A,10,210,[],lambda m,q: None if q["fromBlock"]==hex(110) else []))
         with self.assertRaisesRegex(ValueError, "filter disagreement"):
             w.check_logs(A,10,210,[w.event(log(),A)],lambda m,q: [log()])
+
+
+class TestForkSchedules(unittest.TestCase):
+    def test_fork_boundaries(self):
+        cases = [
+            (1710374401, "ecotone", False),
+            (1720627200, "ecotone", False),
+            (1720627201, "fjord", False),
+            (1726070400, "fjord", False),
+            (1726070401, "granite", False),
+            (1736445600, "granite", False),
+            (1736445601, "holocene", False),
+            (1746806400, "holocene", False),
+            (1746806401, "isthmus", True),
+            (1764691200, "isthmus", True),
+            (1764691201, "jovian", True),
+            (1783526400, "jovian", True),
+            (1783526401, "karst", True),
+            (1800000000, "karst", True),
+        ]
+        for ts, name, allows_op in cases:
+            with self.subTest(ts=ts):
+                entry = w.fork_for_timestamp(ts)
+                self.assertEqual((entry[0], entry[3]), (name, allows_op))
+        with self.assertRaises(ValueError):
+            w.fork_for_timestamp(1710374400)
+
+    def test_post_ecotone_without_operator_fee(self):
+        for ts, fork in [(1720627201, "fjord"), (1726070401, "granite"), (1736445601, "holocene")]:
+            blk = dict(BLOCK, timestamp=ts)
+            res = w.fees(REC, blk, schedule="auto")
+            self.assertEqual(res["fork"], fork)
+            self.assertEqual(res["operatorFee"], "0")
+            self.assertEqual(res["total"], "154")
+            self.assertEqual(w.fees(REC, blk, schedule=fork), res)
+            with self.assertRaisesRegex(ValueError, "unexpected fee components"):
+                w.fees(dict(REC, operatorFeeScalar=1), blk, schedule="auto")
+            # Default remains strictly Ecotone-only for backwards compatibility.
+            with self.assertRaisesRegex(ValueError, "outside historical fee schedule"):
+                w.fees(REC, blk)
+
+    def test_isthmus_and_jovian_operator_fees(self):
+        # Isthmus: constant + (gasUsed * operatorFeeScalar // 1_000_000)
+        isthmus_blk = dict(BLOCK, timestamp=1746806401)
+        isthmus_rec = dict(REC, gasUsed=2_000_000, operatorFeeScalar=500_000, operatorFeeConstant=12)
+        res = w.fees(isthmus_rec, isthmus_blk, schedule="auto")
+        expected_op = 12 + (2_000_000 * 500_000 // 1_000_000)
+        self.assertEqual(res["fork"], "isthmus")
+        self.assertEqual(res["operatorFee"], str(expected_op))
+        self.assertEqual(res["total"], str(2_000_000 * 3 + 4 + expected_op))
+        self.assertIsNone(w.fees(dict(isthmus_rec, l1Fee=None), isthmus_blk, schedule="auto")["total"])
+
+        # Jovian & Karst: constant + (gasUsed * operatorFeeScalar * 100)
+        for ts, fork in [(1764691201, "jovian"), (1783526401, "karst")]:
+            blk = dict(BLOCK, timestamp=ts)
+            rec = dict(REC, gasUsed=21_000, operatorFeeScalar=3, operatorFeeConstant=7)
+            out = w.fees(rec, blk, schedule="auto")
+            expected = 7 + (21_000 * 3 * 100)
+            self.assertEqual(out["fork"], fork)
+            self.assertEqual(out["operatorFee"], str(expected))
+            self.assertEqual(out["total"], str(21_000 * 3 + 4 + expected))
+
+        # Reject out-of-range uint32 scalar, uint64 constant, or wrong explicit fork.
+        with self.assertRaisesRegex(ValueError, "unexpected fee components"):
+            w.fees(dict(REC, operatorFeeScalar=2**32), isthmus_blk, schedule="auto")
+        with self.assertRaisesRegex(ValueError, "unexpected fee components"):
+            w.fees(dict(REC, operatorFeeConstant=2**64), isthmus_blk, schedule="auto")
+        with self.assertRaisesRegex(ValueError, "outside historical fee schedule"):
+            w.fees(REC, isthmus_blk, schedule="holocene")
+        with self.assertRaisesRegex(ValueError, "unsupported fee schedule"):
+            w.fees(REC, isthmus_blk, schedule="unknown")
+
+    @patch("base_weth.balance_key", return_value=S)
+    def test_review_auto_post_fjord_and_isthmus(self, _key):
+        ts = 1746806405
+        blk = dict(BLOCK, timestamp=ts)
+        rec = dict(REC, gasUsed=100, operatorFeeScalar=20_000, operatorFeeConstant=9, logs=[log()])
+        tx = dict(REC, hash=T, nonce=0, gasUsed=100)
+        records = []
+
+        def add(provider, url, q, v):
+            records.append(dict(provider=provider, url=url, payload=q, value=v, status=200,
+                                key=digest(encode([url, q]))))
+
+        def rpc(m, v, *params):
+            add("dRPC", "https://base.drpc.org",
+                dict(id=1, jsonrpc="2.0", method=m, params=list(params)), v)
+
+        add("SQD", "https://portal.sqd.dev/datasets/base-mainnet/stream", base_packet.query(A, 12, 12),
+            [dict(header=blk, transactions=[tx],
+                  logs=[{k: v for k, v in log().items() if k not in ("blockNumber", "blockHash", "removed")}])])
+        rpc("eth_chainId", 8453)
+        rpc("eth_blockNumber", 300)
+        for n in [11, 12]:
+            rpc("eth_getBlockByNumber", dict(blk, number=n, timestamp=ts + 2 * (n - 12)), hex(n), False)
+            rpc("eth_getCode", w.RUNTIME, w.WETH, hex(n))
+            rpc("eth_getTransactionCount", n - 11, A, hex(n))
+            rpc("eth_getStorageAt", "0x" + format((n - 11) * 7, "064x"), w.WETH, S, hex(n))
+        rpc("eth_getTransactionReceipt", rec, T)
+        addr = "0x" + A[2:].zfill(64)
+        for topics, events in [([[w.TRANSFER, w.DEPOSIT, w.WITHDRAWAL], addr], []),
+                               ([w.TRANSFER, None, addr], [log()])]:
+            rpc("eth_getLogs", events, dict(fromBlock="0xc", toBlock="0xc", address=w.WETH, topics=topics))
+
+        win = w.review(scope(), *base_packet.observations(scope(), records), schedule="auto")[0]
+        self.assertEqual(win["status"], "reconciled")
+        # 9 + (100 * 20_000 // 1_000_000) == 11
+        self.assertEqual(win["senderFees"]["operatorFee"], "11")
+        self.assertEqual(win["senderFees"]["total"], str(100 * 3 + 4 + 11))
+

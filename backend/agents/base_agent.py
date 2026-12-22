@@ -12,9 +12,9 @@ class BaseAgent(ABC):
         self.provider = None
         self._initialized = False
     
-    def _ensure_initialized(self):
-        """Lazy initialization - only initialize when first used"""
-        if not self._initialized:
+    def _ensure_initialized(self, *, require_model: bool = False):
+        """Lazy initialization - only initialize SDK clients when a call is actually made."""
+        if require_model and not self._initialized:
             self._initialize_model()
             self._initialized = True
     
@@ -46,13 +46,14 @@ class BaseAgent(ABC):
             api_key = os.getenv("GEMINI_API_KEY")
             genai.configure(api_key=api_key)
             
-            # Try newer models first (gemini-2.5-flash, gemini-2.5-pro)
-            model_names = [
-                'gemini-2.5-flash',
-                'gemini-2.5-pro',
-                'gemini-3-pro',
-                'gemini-pro'  # Legacy fallback
-            ]
+            configured_model = os.getenv("BLOCKDAWG_GEMINI_MODEL")
+            if configured_model:
+                model_names = [configured_model]
+            else:
+                model_names = [
+                    'gemini-2.5-flash',
+                    'gemini-2.5-pro',
+                ]
             
             for model_name in model_names:
                 try:
@@ -80,7 +81,7 @@ class BaseAgent(ABC):
             
             api_key = os.getenv("OPENAI_API_KEY")
             self.model = OpenAI(api_key=api_key)
-            self.model_name = 'gpt-4o-mini'  # Cost-effective default
+            self.model_name = os.getenv("BLOCKDAWG_OPENAI_MODEL", "gpt-4o-mini")
             self.provider = 'openai'
             print(f"Initialized OpenAI model: {self.model_name}")
             return True
@@ -93,7 +94,7 @@ class BaseAgent(ABC):
     
     def _generate_content(self, prompt: str) -> str:
         """Generate content using the configured provider"""
-        self._ensure_initialized()
+        self._ensure_initialized(require_model=True)
         
         if self.provider == 'gemini':
             response = self.model.generate_content(prompt)

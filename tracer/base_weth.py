@@ -9,6 +9,25 @@ DEPOSIT = "0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c"
 WITHDRAWAL = "0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65"
 
 
+ECOTONE_START = 1710374401  # 2024-03-14 00:00:01 UTC
+ECOTONE_END = 1720627201    # 2024-07-10 16:00:01 UTC (Fjord activation)
+
+# Official OP Stack / Base mainnet activation timestamps (UTC seconds).
+# Tuple: (name, start_inclusive, end_exclusive_or_None, allows_operator_fee, operator_fee_formula)
+FORK_SCHEDULE = (
+    ("ecotone",  1710374401, 1720627201, False, None),
+    ("fjord",    1720627201, 1726070401, False, None),
+    ("granite",  1726070401, 1736445601, False, None),
+    ("holocene", 1736445601, 1746806401, False, None),
+    ("isthmus",  1746806401, 1764691201, True,  "isthmus"),
+    ("jovian",   1764691201, 1783526401, True,  "jovian"),
+    ("karst",    1783526401, None,       True,  "jovian"),
+)
+FORK_BY_NAME = {entry[0]: entry for entry in FORK_SCHEDULE}
+OPERATOR_FEE_SCALAR_MAX = 2**32 - 1
+OPERATOR_FEE_CONSTANT_MAX = 2**64 - 1
+
+
 def check(ok, reason):
     if not ok:
         raise ValueError(reason)
@@ -31,23 +50,73 @@ def address(topic):
     return "0x"+topic[26:]
 
 
-def fees(receipt, block):
-    """Only ordinary Base user transactions during Ecotone. Include failed execution."""
+def fork_for_timestamp(timestamp):
+    """Return the Base mainnet fork entry tuple active at unix timestamp t."""
+    check(type(timestamp) is int and timestamp >= ECOTONE_START, "outside historical fee schedule")
+    for entry in FORK_SCHEDULE:
+        _, start, end, _, _ = entry
+        if timestamp >= start and (end is None or timestamp < end):
+            return entry
+    raise ValueError("outside historical fee schedule")
+
+
+def _resolve_fork(timestamp, schedule):
+    if schedule == "ecotone":
+        check(ECOTONE_START <= timestamp < ECOTONE_END, "outside historical fee schedule")
+        return FORK_BY_NAME["ecotone"]
+    entry = fork_for_timestamp(timestamp)
+    if schedule == "auto":
+        return entry
+    check(schedule in FORK_BY_NAME, "unsupported fee schedule")
+    check(entry[0] == schedule, "outside historical fee schedule")
+    return entry
+
+
+def operator_fee(receipt, gas_used, fork_entry):
+    """Compute exact integer operator fee in wei for the active Base fork."""
+    _, _, _, allowed, formula = fork_entry
+    raw_scalar = receipt.get("operatorFeeScalar")
+    raw_constant = receipt.get("operatorFeeConstant")
+    scalar = 0 if raw_scalar is None else qty(raw_scalar)
+    constant = 0 if raw_constant is None else qty(raw_constant)
+    if not allowed:
+        check(scalar == 0 and constant == 0, "unexpected fee components")
+        return 0
+    check(scalar <= OPERATOR_FEE_SCALAR_MAX and constant <= OPERATOR_FEE_CONSTANT_MAX,
+          "unexpected fee components")
+    if formula == "isthmus":
+        return constant + (gas_used * scalar // 1_000_000)
+    if formula == "jovian":
+        return constant + (gas_used * scalar * 100)
+    raise ValueError("unsupported operator fee formula")
+
+
+def fees(receipt, block, *, schedule="ecotone"):
+    """Ordinary Base user transactions across Ecotone..Karst. Include failed execution.
+
+    Defaults to schedule="ecotone" for strict backwards compatibility with pinned
+    Ecotone-only captures. Pass schedule="auto" (or a fork name from FORK_SCHEDULE)
+    for Fjord, Granite, Holocene, Isthmus, Jovian, Karst and current receipts.
+    """
     t = qty(block["timestamp"])
-    check(1710374401 <= t < 1720627201, "outside historical fee schedule")
+    fork_entry = _resolve_fork(t, schedule)
     check(qty(receipt["type"]) in (0, 1, 2), "unsupported transaction type")
     check(qty(receipt["status"]) in (0, 1), "invalid receipt status")
     check(qty(receipt["blockNumber"]) == qty(block["number"]) and
           word(receipt["blockHash"]) == word(block["hash"]), "fee block mismatch")
-    check(all(receipt.get(k) is None or qty(receipt[k]) == 0 for k in
-              ("operatorFeeScalar", "operatorFeeConstant")), "unexpected fee components")
     gas, price = qty(receipt["gasUsed"]), qty(receipt["effectiveGasPrice"])
     base = qty(block["baseFeePerGas"])
     check(gas > 0 and 0 < base <= price, "bad receipt gas or price")
+    op_fee = operator_fee(receipt, gas, fork_entry)
     cost = gas * price
     data = None if receipt.get("l1Fee") is None else qty(receipt["l1Fee"])
-    return dict(l2Base=str(gas*base), l2Priority=str(gas*(price-base)), l2Execution=str(cost),
-                l1Data=None if data is None else str(data), total=None if data is None else str(data+cost))
+    result = dict(l2Base=str(gas*base), l2Priority=str(gas*(price-base)), l2Execution=str(cost),
+                  l1Data=None if data is None else str(data),
+                  total=None if data is None else str(data + cost + op_fee))
+    if schedule != "ecotone":
+        result["fork"] = fork_entry[0]
+        result["operatorFee"] = str(op_fee)
+    return result
 
 
 def event(log, wallet):
@@ -144,13 +213,19 @@ def balance_key(wallet):
 
 def totals(rows):
     amounts = {}
-    for key in ["l2Base", "l2Priority", "l2Execution", "l1Data", "total"]:
-        values = [x["fees"][key] for x in rows]
-        amounts[key] = None if None in values else str(sum(map(int, values)))
+    keys = ["l2Base", "l2Priority", "l2Execution", "l1Data", "total"]
+    if any("operatorFee" in x["fees"] for x in rows):
+        keys.append("operatorFee")
+    for key in keys:
+        values = [x["fees"].get(key) for x in rows]
+        if key == "operatorFee":
+            amounts[key] = str(sum(int(v) for v in values if v is not None))
+        else:
+            amounts[key] = None if None in values else str(sum(map(int, values)))
     return dict(attempted=len(rows), failed=sum(x["status"] == 0 for x in rows), **amounts)
 
 
-def receipt_rows(tx, receipt, header, wallet):
+def receipt_rows(tx, receipt, header, wallet, *, schedule="ecotone"):
     h = word(tx["hash"])
     b, i = qty(header["number"]), qty(tx["transactionIndex"])
     check(receipt and h == receipt["transactionHash"] and
@@ -172,7 +247,7 @@ def receipt_rows(tx, receipt, header, wallet):
         return result, None
     check(all(qty(tx[k]) == qty(receipt[k]) for k in ("gasUsed", "effectiveGasPrice")), "gas disagreement")
     return result, dict(tx=h, height=b, index=i, status=qty(tx["status"]), nonce=qty(tx["nonce"]),
-                        fees=fees(receipt, header))
+                        fees=fees(receipt, header, schedule=schedule))
 
 
 def validate_scope(spec):
@@ -194,7 +269,7 @@ def validate_scope(spec):
     return selected
 
 
-def indexed(blocks, wallet, start, end, rpc):
+def indexed(blocks, wallet, start, end, rpc, *, schedule="ecotone"):
     previous = start-1
     positions, hashes = set(), set()
     payments, debits = [], []
@@ -220,7 +295,7 @@ def indexed(blocks, wallet, start, end, rpc):
             check(h not in hashes and pos not in positions, "duplicate transaction")
             hashes.add(h)
             positions.add(pos)
-            events, charge = receipt_rows(tx, rpc("eth_getTransactionReceipt", h), hdr, wallet)
+            events, charge = receipt_rows(tx, rpc("eth_getTransactionReceipt", h), hdr, wallet, schedule=schedule)
             observed.extend(events)
             if charge is not None:
                 debits.append(charge)
@@ -247,18 +322,21 @@ def check_logs(wallet, start, end, events, rpc):
     return complete
 
 
-def review(spec, blocks, rpc):
+def review(spec, blocks, rpc, *, schedule="ecotone"):
     selected = validate_scope(spec)
     start, ends, wallet = spec["first"], spec["cutoffs"], spec["wallet"]
     check(qty(rpc("eth_chainId")) == 8453 and qty(rpc("eth_blockNumber")) > ends[-1]+64, "chain or depth")
-    events, fees_paid = indexed(blocks, wallet, start, ends[-1], rpc)
+    events, fees_paid = indexed(blocks, wallet, start, ends[-1], rpc, schedule=schedule)
     full = check_logs(wallet, start, ends[-1], events, rpc)
     boundaries = {}
     for n in [start-1, *ends]:
         tag = hex(n)
         header = rpc("eth_getBlockByNumber", tag, False)
-        check(header and qty(header["number"]) == n and 1710374401 <= qty(header["timestamp"]) < 1720627201,
-              "unsupported boundary")
+        check(header and qty(header["number"]) == n, "unsupported boundary")
+        try:
+            _resolve_fork(qty(header["timestamp"]), schedule)
+        except ValueError as exc:
+            raise ValueError("unsupported boundary") from exc
         nonce = rpc("eth_getTransactionCount", wallet, tag)
         runtime = rpc("eth_getCode", WETH, tag)
         balance = None
