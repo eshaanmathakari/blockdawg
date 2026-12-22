@@ -352,6 +352,16 @@ class RealScorecardTests(unittest.TestCase):
             self.assertTrue(scored["methods"]["fifo"]["valueWeightedTerminalCoverage"]["meets50PctMilestone"])
             self.assertEqual(scored["methods"]["fifo"]["endpointRecall"]["nonCircular"]["fraction"], "1/7")
 
+    def test_path_independent_scorecard_pin(self) -> None:
+        key = _sample_key()
+        report = _sample_report()
+        c1 = score_report(report, key, report_path="/tmp/dir-a/r.json", key_path="/tmp/dir-a/k.json")
+        c2 = score_report(report, key, report_path="/var/other/rep.json", key_path="/opt/keys/key.json")
+        self.assertEqual(c1["scorecardSha256"], c2["scorecardSha256"])
+        self.assertNotEqual(c1["reproduceCommand"], c2["reproduceCommand"])
+        self.assertTrue(verify_scorecard_pin(c1))
+        self.assertTrue(verify_scorecard_pin(c2))
+
 
 if __name__ == "__main__":
     unittest.main()

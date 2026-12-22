@@ -303,6 +303,111 @@ class DualAccountingTests(unittest.TestCase):
             self.assertEqual(loaded["reportSha256"], r1["reportSha256"])
             self.assertTrue(da.verify_report_pin(loaded))
 
+    def test_out_of_coverage_chains_and_invalid_haircut_mode(self) -> None:
+        sl = make_slice(100, [make_tx(2, 14442001, ATTACKER, MIXER, 100)])
+        sl["outOfCoverageChains"] = ["bitcoin", {"chain": "tron", "note": "TRC-20 leg out of EVM scope"}]
+        r = da.trace_dual(sl, {MIXER: make_label("Tornado", "mixer")})
+        self.assertTrue(r["conserved"])
+        for name in ("fifo", "haircut"):
+            ooc = r["methods"][name]["coverageGaps"]["out_of_coverage_chain"]
+            self.assertEqual(ooc["totalRaw"], "0")
+            self.assertEqual(len(ooc["chains"]), 2)
+        with self.assertRaisesRegex(ValueError, "invalid haircut_mode"):
+            da.trace_dual(sl, {}, haircut_mode="float")
+
+    def _build_dense_mixing_slice(self, rounds: int, wallet_count: int = 12) -> tuple[dict, dict, int]:
+        wallets = [addr(0x500 + i) for i in range(wallet_count)]
+        transfers: list[dict] = []
+        tx_id = 2
+        block = 14442001
+        seed_raw = 1000 * 10**18
+
+        for i, w in enumerate(wallets):
+            transfers.append(make_tx(tx_id, block, CLEAN_SRC, w, (17 + i * 7) * 10**17))
+            tx_id += 1
+        for i in range(6):
+            transfers.append(make_tx(tx_id, block + 1, ATTACKER, wallets[i], 100 * 10**18))
+            tx_id += 1
+        block += 2
+        for rnd in range(rounds):
+            src = wallets[rnd % len(wallets)]
+            dst = wallets[(rnd + 5) % len(wallets)]
+            amt = (31 + (rnd % 13)) * 10**16
+            transfers.append(make_tx(tx_id, block + rnd, src, dst, amt))
+            tx_id += 1
+        for i, w in enumerate(wallets):
+            dest = MIXER if i % 2 == 0 else EXCHANGE
+            transfers.append(make_tx(tx_id, block + rounds + 10 + i, w, dest, 50 * 10**18))
+            tx_id += 1
+
+        labels = {
+            MIXER: make_label("Mixer", "mixer"),
+            EXCHANGE: make_label("Exchange", "exchange"),
+        }
+        return make_slice(seed_raw, transfers), labels, seed_raw
+
+    def test_scaled_haircut_matches_exact_and_scales_on_dense_graph(self) -> None:
+        import time
+
+        # 1. Exact vs scaled parity on a co-mingled dense mixing graph (within Python's 4300-digit cap).
+        sl_small, labels, seed_raw = self._build_dense_mixing_slice(rounds=60)
+        t0 = time.perf_counter()
+        exact = da.trace_dual(sl_small, labels, haircut_mode="exact")
+        t_exact = time.perf_counter() - t0
+
+        t1 = time.perf_counter()
+        scaled = da.trace_dual(sl_small, labels, haircut_mode="scaled")
+        t_scaled = time.perf_counter() - t1
+
+        self.assertTrue(exact["conserved"])
+        self.assertTrue(scaled["conserved"])
+        self.assertEqual(scaled["haircutMode"], "scaled")
+        self.assertEqual(scaled["methods"]["haircut"]["haircutMode"], "scaled")
+        self.assertEqual(scaled["methods"]["haircut"]["haircutScale"], str(da.HAIR_SCALE))
+
+        # FIFO must be 100% identical between exact and scaled modes.
+        self.assertEqual(
+            exact["methods"]["fifo"]["labeledTerminalTotalRaw"],
+            scaled["methods"]["fifo"]["labeledTerminalTotalRaw"],
+        )
+
+        # Haircut exact vs scaled shares must agree to well within 10^-18 relative error (>15 decimals).
+        e_share = Fraction(exact["methods"]["haircut"]["labeledTerminalTotalRaw"]) / Fraction(seed_raw)
+        s_share = Fraction(scaled["methods"]["haircut"]["labeledTerminalTotalRaw"]) / Fraction(seed_raw)
+        self.assertLess(abs(e_share - s_share), Fraction(1, 10**18))
+        self.assertEqual(
+            exact["methods"]["haircut"]["labeledTerminalShareDecimal"],
+            scaled["methods"]["haircut"]["labeledTerminalShareDecimal"],
+        )
+        self.assertLess(t_scaled, t_exact * 2)
+
+        # 2. High-scale 2,000-edge dense mixing graph: scaled stays O(1) and conserved.
+        sl_big, labels_big, _ = self._build_dense_mixing_slice(rounds=1970)
+        t2 = time.perf_counter()
+        big_scaled = da.trace_dual(sl_big, labels_big, haircut_mode="scaled")
+        t_big_scaled = time.perf_counter() - t2
+        self.assertTrue(big_scaled["conserved"])
+        self.assertTrue(da.verify_report_pin(big_scaled))
+        self.assertLess(t_big_scaled, 5.0)
+        # Unbounded exact Fraction hits Python's 4300-digit int string cap on dense mixing.
+        with self.assertRaises(ValueError):
+            da.trace_dual(sl_big, labels_big, haircut_mode="exact")
+
+        # 3. Verify auto mode selects exact below threshold and CLI supports --haircut-mode scaled.
+        auto_small = da.trace_dual(sl_small, labels, haircut_mode="auto")
+        self.assertEqual(auto_small["haircutMode"], "exact")
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "slice.json"
+            lp = Path(tmp) / "labels.json"
+            op = Path(tmp) / "report.json"
+            sp.write_bytes(da.canonical_json(sl_small))
+            lp.write_text(json.dumps(labels), encoding="utf-8")
+            rc = da.main(["--slice", str(sp), "--labels", str(lp), "--out", str(op), "--haircut-mode", "scaled"])
+            self.assertEqual(rc, 0)
+            loaded = json.loads(op.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["haircutMode"], "scaled")
+            self.assertTrue(da.verify_report_pin(loaded))
+
 
 if __name__ == "__main__":
     unittest.main()

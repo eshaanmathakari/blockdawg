@@ -534,6 +534,21 @@ def score_report(
     sanity_out = _evaluate_sanity(report, norm_key["externalSanityCheck"])
     sample_edges = _sample_audit_edges(report["methods"]["fifo"].get("edges") or [], report_sha, limit=30)
 
+    # Compute optional blocks-to-first-labeled-terminal metric when seedBlock is known.
+    seed_block = report.get("seedBlock")
+    out_of_cov = list(report.get("outOfCoverageChains") or [])
+    for m_name, m_res in methods_out.items():
+        first_blk_delta: int | None = None
+        if type(seed_block) is int and seed_block >= 0:
+            term_blocks = [
+                int(t["firstBlock"])
+                for t in (report["methods"][m_name].get("terminals") or [])
+                if t.get("firstBlock") is not None
+            ]
+            if term_blocks:
+                first_blk_delta = max(0, min(term_blocks) - seed_block)
+        m_res["firstTerminalBlockDelta"] = first_blk_delta
+
     body: dict[str, Any] = {
         "version": SCORECARD_VERSION,
         "incidentId": norm_key["incidentId"],
@@ -544,6 +559,7 @@ def score_report(
         "sliceSha256": report.get("sliceSha256"),
         "reportSha256": report_sha,
         "answerKeySha256": key_sha,
+        "outOfCoverageChains": out_of_cov,
         "circularity": circularity,
         "falseAttributionCount": len(false_attributions),
         "falseAttributions": false_attributions,
@@ -551,11 +567,12 @@ def score_report(
         "externalSanity": sanity_out,
         "sampleAuditEdges": sample_edges,
         "sampleAuditRule": "Human audit of up to 30 deterministically sampled edges; target <= 1/30 error.",
-        "reproduceCommand": (
-            f"python3 -m tracer.real_scorecard score --report {report_path} --key {key_path}"
-        ),
     }
+    # Hash content-only payload (excluding display-only reproduceCommand paths).
     body["scorecardSha256"] = sha256_hex(canonical_json(body))
+    body["reproduceCommand"] = (
+        f"python3 -m tracer.real_scorecard score --report {report_path} --key {key_path}"
+    )
     return body
 
 
@@ -564,7 +581,7 @@ def verify_scorecard_pin(scorecard: Mapping[str, Any]) -> bool:
     pin = scorecard.get("scorecardSha256")
     if not isinstance(pin, str) or scorecard.get("version") != SCORECARD_VERSION:
         return False
-    body = {k: v for k, v in scorecard.items() if k != "scorecardSha256"}
+    body = {k: v for k, v in scorecard.items() if k not in ("scorecardSha256", "reproduceCommand")}
     return sha256_hex(canonical_json(body)) == pin
 
 

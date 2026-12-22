@@ -57,6 +57,9 @@ UNSERVED_PROVENANCE_STATUSES: frozenset[str] = frozenset({
     "rate_limited",
     "error",
 })
+HAIRCUT_MODES: tuple[str, ...] = ("exact", "scaled", "auto")
+HAIR_SCALE: int = 10**18  # 10^-18 sub-wei (10^-36 ETH) fixed-point precision, pure integer math
+AUTO_SCALED_TRANSFER_THRESHOLD: int = 5000
 
 _ADDR_RE = re.compile(r"^0x[0-9a-f]{40}$")
 _HASH_RE = re.compile(r"^0x[0-9a-f]{64}$")
@@ -350,6 +353,19 @@ def _extract_slice_components(
     return chain_id, slice_pin, target_asset, seeds, transfers
 
 
+def _extract_out_of_coverage_chains(slice_data: Mapping[str, Any]) -> list[Any]:
+    raw = slice_data.get("outOfCoverageChains")
+    if not raw or not isinstance(raw, list):
+        return []
+    out: list[Any] = []
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            out.append(item.strip())
+        elif isinstance(item, Mapping):
+            out.append(dict(item))
+    return out
+
+
 def _build_method_summary(
     *,
     method_name: str,
@@ -367,6 +383,8 @@ def _build_method_summary(
     unobserved_prior_clean: Fraction,
     edges: list[dict[str, Any]],
     is_exact_int: bool,
+    out_of_coverage_chains: list[Any] = (),
+    haircut_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     fmt = (lambda v: str(v.numerator) if v.denominator == 1 else _fmt_frac(v)) if is_exact_int else _fmt_frac
     principal_frac = Fraction(seed_principal)
@@ -428,23 +446,30 @@ def _build_method_summary(
     conserved = (labeled_total + gap_sum) == principal_frac
     labeled_share = labeled_total / principal_frac
 
-    return {
+    gaps: dict[str, Any] = {
+        "unserved_by_rpc": {"totalRaw": fmt(unserved_total), "accounts": unserved_accounts},
+        "unknown_service": {"totalRaw": fmt(unknown_total), "accounts": unknown_accounts},
+        "still_in_wallet": {"totalRaw": fmt(wallet_total), "accounts": wallet_accounts},
+        "hop_limit": {"totalRaw": fmt(hop_total), "accounts": hop_accounts},
+        "gas_fees": {"totalRaw": fmt(gas_fees_total)},
+    }
+    if out_of_coverage_chains:
+        gaps["out_of_coverage_chain"] = {"totalRaw": "0", "chains": list(out_of_coverage_chains)}
+
+    result: dict[str, Any] = {
         "method": method_name,
         "labeledTerminalTotalRaw": fmt(labeled_total),
         "labeledTerminalShare": _fmt_ratio(labeled_share),
         "labeledTerminalShareDecimal": _fmt_decimal6(labeled_share),
         "terminals": terminals,
-        "coverageGaps": {
-            "unserved_by_rpc": {"totalRaw": fmt(unserved_total), "accounts": unserved_accounts},
-            "unknown_service": {"totalRaw": fmt(unknown_total), "accounts": unknown_accounts},
-            "still_in_wallet": {"totalRaw": fmt(wallet_total), "accounts": wallet_accounts},
-            "hop_limit": {"totalRaw": fmt(hop_total), "accounts": hop_accounts},
-            "gas_fees": {"totalRaw": fmt(gas_fees_total)},
-        },
+        "coverageGaps": gaps,
         "unobservedPriorCleanRaw": fmt(unobserved_prior_clean),
         "edges": edges,
         "conserved": conserved,
     }
+    if haircut_meta is not None:
+        result.update(haircut_meta)
+    return result
 
 
 def _classify_remaining(
@@ -472,8 +497,17 @@ def trace_dual(
     max_hops: int = 12,
     min_transfer_raw: str | int = "0",
     unknown_service_tx_threshold: int = 500,
+    haircut_mode: str = "exact",
 ) -> dict[str, Any]:
     """Run exact FIFO and Haircut accounting side-by-side over the same transfer graph.
+
+    ``haircut_mode``:
+    - ``"exact"`` (default): exact unbounded ``Fraction`` arithmetic.
+    - ``"scaled"``: O(1) per-edge fixed-point integer arithmetic scaled by
+      ``HAIR_SCALE = 10**18`` sub-wei (``10^-36 ETH``), recording any sub-wei
+      fractional remainder explicitly while keeping exact conservation.
+    - ``"auto"``: selects ``"scaled"`` when transfer count exceeds
+      ``AUTO_SCALED_TRANSFER_THRESHOLD``, else ``"exact"``.
 
     Raises ``ValueError`` on unsourced/undated terminal labels, float amounts,
     or invalid slice structures.
@@ -482,13 +516,21 @@ def trace_dual(
     _require(type(max_hops) is int and 1 <= max_hops <= 64, "invalid max_hops")
     _require(type(unknown_service_tx_threshold) is int and unknown_service_tx_threshold >= 1,
              "invalid unknown_service_tx_threshold")
+    _require(haircut_mode in HAIRCUT_MODES, f"invalid haircut_mode: {haircut_mode!r}")
     min_raw = _raw_int(min_transfer_raw, "min_transfer_raw", allow_zero=True)
 
     labels = validate_terminal_labels(terminal_labels)
     chain_id, slice_pin, target_asset, seeds, transfers = _extract_slice_components(slice_data, asset)
     unserved_reasons = _extract_unserved(slice_data)
     contract_addrs = _extract_contract_flags(slice_data)
+    out_of_coverage_chains = _extract_out_of_coverage_chains(slice_data)
     is_native_eth = target_asset == "ETH"
+
+    use_scaled = (
+        haircut_mode == "scaled"
+        or (haircut_mode == "auto" and len(transfers) > AUTO_SCALED_TRANSFER_THRESHOLD)
+    )
+    resolved_hc_mode = "scaled" if use_scaled else "exact"
 
     # FIFO state: per-address deque of [tag ("tainted"|"clean"), amount_int, hop]
     fifo_q: dict[str, deque[list[Any]]] = defaultdict(deque)
@@ -498,21 +540,24 @@ def trace_dual(
     fifo_gas = 0
     fifo_unobserved_clean = 0
 
-    # Haircut state: per-address exact rational (tainted, clean) balances + max hop
-    hc_tainted: dict[str, Fraction] = defaultdict(Fraction)
-    hc_clean: dict[str, Fraction] = defaultdict(Fraction)
+    # Haircut state (exact Fraction or scaled int sub-wei)
+    hc_tainted: dict[str, Any] = defaultdict(int if use_scaled else Fraction)
+    hc_clean: dict[str, Any] = defaultdict(int if use_scaled else Fraction)
     hc_hop: dict[str, int] = defaultdict(int)
-    hc_stopped_tainted: dict[str, list[tuple[Fraction, int]]] = defaultdict(list)
-    hc_term: dict[str, Fraction] = defaultdict(Fraction)
+    hc_stopped_tainted: dict[str, list[tuple[Any, int]]] = defaultdict(list)
+    hc_term: dict[str, Any] = defaultdict(int if use_scaled else Fraction)
     hc_term_stats: dict[str, dict[str, Any]] = {}
-    hc_gas = Fraction(0)
-    hc_unobserved_clean = Fraction(0)
+    hc_gas: Any = 0 if use_scaled else Fraction(0)
+    hc_unobserved_clean: Any = 0 if use_scaled else Fraction(0)
+
+    def _to_frac(v: Any) -> Fraction:
+        return Fraction(v, HAIR_SCALE) if use_scaled else v
 
     def _record_terminal(
-        totals: dict[str, Fraction],
+        totals: dict[str, Any],
         stats: dict[str, dict[str, Any]],
         addr: str,
-        amt: Fraction,
+        amt: Any,
         block: int,
     ) -> None:
         if amt <= 0:
@@ -537,12 +582,13 @@ def trace_dual(
         seed_principal += amt
         seed_txs.add(s["tx"])
         seed_tx_keys.add((s["tx"], to_addr, amt))
+        hc_seed_amt = (amt * HAIR_SCALE) if use_scaled else Fraction(amt)
         if to_addr in labels:
             _record_terminal(fifo_term, fifo_term_stats, to_addr, Fraction(amt), s["block"])
-            _record_terminal(hc_term, hc_term_stats, to_addr, Fraction(amt), s["block"])
+            _record_terminal(hc_term, hc_term_stats, to_addr, hc_seed_amt, s["block"])
         else:
             fifo_q[to_addr].append(["tainted", amt, 0])
-            hc_tainted[to_addr] += Fraction(amt)
+            hc_tainted[to_addr] += hc_seed_amt
 
     def _fifo_consume(addr: str, need: int) -> tuple[int, int, int, int]:
         """Consume up to ``need`` units from FIFO active queue.
@@ -573,7 +619,7 @@ def trace_dual(
                 clean_out += take
         return tainted_out, clean_out, left, max_hop
 
-    def _hc_consume(addr: str, need: int) -> tuple[Fraction, Fraction, Fraction, int]:
+    def _hc_consume(addr: str, need: int) -> tuple[Any, Any, Any, int]:
         """Consume up to ``need`` units pro-rata from Haircut balances.
 
         Returns ``(tainted_out, clean_out, unobserved_shortfall, hop)``.
@@ -581,6 +627,20 @@ def trace_dual(
         t_bal = hc_tainted[addr]
         c_bal = hc_clean[addr]
         total = t_bal + c_bal
+        if use_scaled:
+            need_s = need * HAIR_SCALE
+            if total <= 0:
+                return 0, 0, need_s, 0
+            if need_s >= total:
+                hc_tainted[addr] = 0
+                hc_clean[addr] = 0
+                return t_bal, c_bal, need_s - total, hc_hop[addr]
+            t_out = (need_s * t_bal) // total
+            c_out = need_s - t_out
+            hc_tainted[addr] = t_bal - t_out
+            hc_clean[addr] = c_bal - c_out
+            return t_out, c_out, 0, hc_hop[addr]
+
         need_f = Fraction(need)
         if total <= 0:
             return Fraction(0), Fraction(0), need_f, 0
@@ -668,7 +728,7 @@ def trace_dual(
                     "asset": target_asset,
                     "raw": str(raw),
                     "fifoTaintedRaw": str(ft_out),
-                    "haircutTaintedFraction": _fmt_frac(ht_out),
+                    "haircutTaintedFraction": _fmt_frac(_to_frac(ht_out)),
                     "hop": edge_hop,
                 })
 
@@ -720,11 +780,13 @@ def trace_dual(
     hc_unknown: dict[str, Fraction] = defaultdict(Fraction)
     hc_wallet: dict[str, tuple[Fraction, int]] = {}
     hc_hop_lim: dict[str, tuple[Fraction, int]] = {}
+    hc_term_frac: dict[str, Fraction] = {a: _to_frac(v) for a, v in hc_term.items()}
 
     for addr, parked in hc_stopped_tainted.items():
-        amt = sum((p[0] for p in parked), Fraction(0))
-        if amt <= 0:
+        raw_amt = sum((p[0] for p in parked), 0 if use_scaled else Fraction(0))
+        if raw_amt <= 0:
             continue
+        amt = _to_frac(raw_amt)
         m_hop = max(p[1] for p in parked)
         if addr in unserved_reasons:
             hc_unserved[addr] += amt
@@ -732,9 +794,10 @@ def trace_dual(
             prev_a, prev_h = hc_hop_lim.get(addr, (Fraction(0), 0))
             hc_hop_lim[addr] = (prev_a + amt, max(prev_h, m_hop))
 
-    for addr, amt in hc_tainted.items():
-        if amt <= 0:
+    for addr, raw_amt in hc_tainted.items():
+        if raw_amt <= 0:
             continue
+        amt = _to_frac(raw_amt)
         m_hop = hc_hop[addr]
         bucket = _classify_remaining(addr, labels, unserved_reasons, contract_addrs, tx_counts, unknown_service_tx_threshold)
         if bucket == "unserved_by_rpc":
@@ -744,6 +807,24 @@ def trace_dual(
         else:
             prev_a, prev_h = hc_wallet.get(addr, (Fraction(0), 0))
             hc_wallet[addr] = (prev_a + amt, max(prev_h, m_hop))
+
+    hc_meta: dict[str, Any] | None = None
+    if use_scaled:
+        all_sub_buckets = (
+            list(hc_term.values())
+            + [int(v.numerator * HAIR_SCALE // v.denominator) for v in hc_unserved.values()]
+            + [int(v.numerator * HAIR_SCALE // v.denominator) for v in hc_unknown.values()]
+            + [int(v[0].numerator * HAIR_SCALE // v[0].denominator) for v in hc_wallet.values()]
+            + [int(v[0].numerator * HAIR_SCALE // v[0].denominator) for v in hc_hop_lim.values()]
+            + [int(hc_gas)]
+        )
+        dust_sub_wei = sum(v % HAIR_SCALE for v in all_sub_buckets if v > 0)
+        hc_meta = {
+            "haircutMode": "scaled",
+            "haircutScale": str(HAIR_SCALE),
+            "roundingDustSubWei": str(dust_sub_wei),
+            "roundingDustWei": _fmt_frac(Fraction(dust_sub_wei, HAIR_SCALE)),
+        }
 
     fifo_summary = _build_method_summary(
         method_name="fifo",
@@ -761,11 +842,12 @@ def trace_dual(
         unobserved_prior_clean=Fraction(fifo_unobserved_clean),
         edges=edges,
         is_exact_int=True,
+        out_of_coverage_chains=out_of_coverage_chains,
     )
     haircut_summary = _build_method_summary(
         method_name="haircut",
         seed_principal=seed_principal,
-        terminal_totals=hc_term,
+        terminal_totals=hc_term_frac,
         terminal_stats=hc_term_stats,
         validated_labels=labels,
         unserved_totals=hc_unserved,
@@ -774,10 +856,12 @@ def trace_dual(
         tx_counts=tx_counts,
         wallet_totals=hc_wallet,
         hop_limit_totals=hc_hop_lim,
-        gas_fees_total=hc_gas,
-        unobserved_prior_clean=hc_unobserved_clean,
+        gas_fees_total=_to_frac(hc_gas),
+        unobserved_prior_clean=_to_frac(hc_unobserved_clean),
         edges=edges,
         is_exact_int=False,
+        out_of_coverage_chains=out_of_coverage_chains,
+        haircut_meta=hc_meta,
     )
 
     report: dict[str, Any] = {
@@ -797,6 +881,8 @@ def trace_dual(
         },
         "conserved": fifo_summary["conserved"] and haircut_summary["conserved"],
     }
+    if haircut_mode != "exact":
+        report["haircutMode"] = resolved_hc_mode
     report["reportSha256"] = sha256_hex(report)
     return report
 
@@ -836,6 +922,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--asset", default=None, help="Optional asset filter (e.g. ETH or ERC-20 address)")
     parser.add_argument("--max-hops", type=int, default=12)
     parser.add_argument("--min-transfer-raw", default="0")
+    parser.add_argument("--haircut-mode", choices=HAIRCUT_MODES, default="exact",
+                        help="Haircut arithmetic mode: exact (default Fraction), scaled (O(1) 1e18 sub-wei), or auto")
     args = parser.parse_args(argv)
 
     slice_data = _load_json_file(args.slice_path)
@@ -846,6 +934,7 @@ def main(argv: list[str] | None = None) -> int:
         asset=args.asset,
         max_hops=args.max_hops,
         min_transfer_raw=args.min_transfer_raw,
+        haircut_mode=args.haircut_mode,
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

@@ -1,0 +1,173 @@
+name: Arena Blind Score
+
+# Opt-in workflow for scoring BlockDawg against held-out real-hack answer keys
+# without storing keys in this repository or requiring a local laptop.
+#
+# To run automatically on pull requests once secrets are configured, add:
+#   pull_request:
+#     branches: [main]
+#     paths:
+#       - "tracer/**"
+
+on:
+  workflow_dispatch:
+    inputs:
+      arena_manifest:
+        description: "Path inside workspace/bundle to arena manifest JSON (e.g., arena-manifest.json)"
+        required: false
+        default: ""
+        type: string
+      slice_bundle_url:
+        description: "Optional HTTPS URL to a .tar.gz bundle containing captured arena slices and dual reports"
+        required: false
+        default: ""
+        type: string
+      keys_repo:
+        description: "Optional override for private answer-key repo (owner/repo); defaults to vars.EVAL_KEYS_REPO"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  blind-arena-score:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare external temporary directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$RUNNER_TEMP/eval-keys" "$RUNNER_TEMP/arena-slices"
+
+      - name: Load blind answer keys (Mode A secret bundle or Mode B private repo)
+        id: load-keys
+        shell: bash
+        env:
+          KEYS_BUNDLE: ${{ secrets.ARENA_ANSWER_KEYS_BUNDLE }}
+          KEYS_TOKEN: ${{ secrets.EVAL_KEYS_TOKEN }}
+          KEYS_REPO: ${{ inputs.keys_repo || vars.EVAL_KEYS_REPO }}
+        run: |
+          set -euo pipefail
+          set +x
+          KEYS_DIR="$RUNNER_TEMP/eval-keys"
+
+          if [ -n "${KEYS_BUNDLE:-}" ]; then
+            echo "keys_mode=secret_bundle" >> "$GITHUB_OUTPUT"
+            printf '%s' "$KEYS_BUNDLE" | base64 --decode > "$RUNNER_TEMP/keys-raw.bin"
+            if python3 -c "import gzip,sys; d=open(sys.argv[1],'rb').read(2); sys.exit(0 if d==b'\\x1f\\x8b' else 1)" "$RUNNER_TEMP/keys-raw.bin"; then
+              tar -xzf "$RUNNER_TEMP/keys-raw.bin" -C "$KEYS_DIR"
+            else
+              mv "$RUNNER_TEMP/keys-raw.bin" "$KEYS_DIR/answer-keys.json"
+            fi
+            rm -f "$RUNNER_TEMP/keys-raw.bin"
+            echo "keys_ready=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "${KEYS_TOKEN:-}" ] && [ -n "${KEYS_REPO:-}" ]; then
+            echo "keys_mode=private_repo" >> "$GITHUB_OUTPUT"
+            AUTH_B64="$(printf 'x-access-token:%s' "$KEYS_TOKEN" | base64 | tr -d '\n')"
+            GIT_TERMINAL_PROMPT=0 \
+              git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
+              clone --depth 1 "https://github.com/${KEYS_REPO}.git" "$KEYS_DIR/repo" >/dev/null 2>&1
+            unset AUTH_B64
+            echo "keys_ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "keys_ready=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Arena Blind Score — Setup Required"
+              echo ""
+              echo "No blind answer-key source is configured yet. Configure either:"
+              echo "- **Mode A:** Repository secret \`ARENA_ANSWER_KEYS_BUNDLE\` (base64-encoded JSON or \`.tar.gz\`), or"
+              echo "- **Mode B:** Repository variable \`EVAL_KEYS_REPO\` (\`owner/repo\`) + read-only secret \`EVAL_KEYS_TOKEN\`."
+              echo ""
+              echo "See [tracer/ARENA.md](tracer/ARENA.md) for setup details."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Fetch optional slice bundle
+        id: load-slices
+        if: steps.load-keys.outputs.keys_ready == 'true'
+        shell: bash
+        env:
+          SLICE_BUNDLE_URL: ${{ inputs.slice_bundle_url }}
+          MANIFEST_INPUT: ${{ inputs.arena_manifest }}
+        run: |
+          set -euo pipefail
+          SLICE_DIR="$RUNNER_TEMP/arena-slices"
+          if [ -n "${SLICE_BUNDLE_URL:-}" ]; then
+            case "$SLICE_BUNDLE_URL" in
+              https://*) ;;
+              *) echo "::error::slice_bundle_url must use https://"; exit 1 ;;
+            esac
+            curl -fsSL "$SLICE_BUNDLE_URL" -o "$RUNNER_TEMP/slices.tar.gz"
+            tar -xzf "$RUNNER_TEMP/slices.tar.gz" -C "$SLICE_DIR"
+            rm -f "$RUNNER_TEMP/slices.tar.gz"
+          fi
+
+          MANIFEST_PATH=""
+          if [ -n "${MANIFEST_INPUT:-}" ]; then
+            if [ -f "$MANIFEST_INPUT" ]; then
+              MANIFEST_PATH="$MANIFEST_INPUT"
+            elif [ -f "$SLICE_DIR/$MANIFEST_INPUT" ]; then
+              MANIFEST_PATH="$SLICE_DIR/$MANIFEST_INPUT"
+            fi
+          elif [ -f "$SLICE_DIR/arena-manifest.json" ]; then
+            MANIFEST_PATH="$SLICE_DIR/arena-manifest.json"
+          fi
+
+          if [ -z "$MANIFEST_PATH" ]; then
+            echo "manifest_ready=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Arena Blind Score — No Manifest Provided"
+              echo ""
+              echo "Answer keys loaded successfully (\`${{ steps.load-keys.outputs.keys_mode }}\`),"
+              echo "but no arena manifest was supplied via \`arena_manifest\` or \`slice_bundle_url\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "manifest_ready=true" >> "$GITHUB_OUTPUT"
+            echo "manifest_path=$MANIFEST_PATH" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run blind arena scorer and publish aggregate summary
+        if: steps.load-keys.outputs.keys_ready == 'true' && steps.load-slices.outputs.manifest_ready == 'true'
+        shell: bash
+        env:
+          KEYS_MODE: ${{ steps.load-keys.outputs.keys_mode }}
+          MANIFEST_PATH: ${{ steps.load-slices.outputs.manifest_path }}
+        run: |
+          set -euo pipefail
+          KEYS_DIR="$RUNNER_TEMP/eval-keys"
+          if [ "$KEYS_MODE" = "private_repo" ]; then
+            KEYS_DIR="$RUNNER_TEMP/eval-keys/repo"
+          fi
+
+          python3 -B -S -m tracer.arena_runner \
+            --manifest "$MANIFEST_PATH" \
+            --keys-dir "$KEYS_DIR" \
+            --out "$RUNNER_TEMP/arena-scorecard.json" \
+            --markdown > "$RUNNER_TEMP/arena-summary.md"
+
+          # Publish ONLY aggregate metrics and SHA-256 pins — never raw answer keys.
+          cat "$RUNNER_TEMP/arena-summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Scrub temporary answer keys and artifacts
+        if: always()
+        shell: bash
+        run: |
+          rm -rf \
+            "$RUNNER_TEMP/eval-keys" \
+            "$RUNNER_TEMP/keys-raw.bin" \
+            "$RUNNER_TEMP/arena-slices" \
+            "$RUNNER_TEMP/slices.tar.gz" \
+            "$RUNNER_TEMP/arena-scorecard.json" \
+            "$RUNNER_TEMP/arena-summary.md"
