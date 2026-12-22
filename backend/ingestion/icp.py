@@ -1,100 +1,139 @@
-import requests
+"""Internet Computer Protocol (ICP) ingestor with fail-loud errors and exact e8s amounts."""
+
+from __future__ import annotations
+
 import os
-from typing import List, Dict, Any
+import re
+from typing import Any, Callable, Dict, List, Optional
+
 from .base import Ingestor
-from graph_db import db
+
+_ICP_ADDRESS_RE = re.compile(r"^[a-z0-9-]+$", re.IGNORECASE)
+
+
+class IngestionError(RuntimeError):
+    """Explicit failure raised when ICP ingestion cannot complete reliably."""
+
+    def __init__(self, message: str, *, code: str = "ingestion_error"):
+        super().__init__(message)
+        self.code = code
+
+
+def _get_requests():
+    try:
+        import requests  # type: ignore
+    except ImportError as exc:
+        raise IngestionError("requests package is required for live ICP ingestion", code="missing_dependency") from exc
+    return requests
+
+
+def _get_db():
+    try:
+        from graph_db import db  # type: ignore
+    except ImportError as exc:
+        raise IngestionError("graph_db is required to persist ICP transactions", code="missing_dependency") from exc
+    return db
+
+
+def _format_e8s(raw_e8s: int | str) -> str:
+    amount = int(raw_e8s)
+    sign = "-" if amount < 0 else ""
+    digits = str(abs(amount)).zfill(9)
+    whole, frac = digits[:-8], digits[-8:].rstrip("0")
+    return f"{sign}{whole}.{frac}" if frac else f"{sign}{whole}"
+
 
 class ICPIngestor(Ingestor):
-    """Ingestor for Internet Computer Protocol (ICP) blockchain"""
-    
-    def __init__(self):
-        self.icp_api_url = os.getenv("ICP_API_URL", "https://icp-api.io/v2")
+    """Ingestor for Internet Computer Protocol (ICP) blockchain."""
+
+    def __init__(
+        self,
+        *,
+        icp_api_url: Optional[str] = None,
+        http_get: Optional[Callable[..., Any]] = None,
+        db_client: Any = None,
+    ):
+        self.icp_api_url = (icp_api_url or os.getenv("ICP_API_URL", "https://icp-api.io/v2")).rstrip("/")
+        self._http_get = http_get
+        self._db_client = db_client
 
     def validate_address(self, address: str) -> bool:
-        """Validate ICP address format (Base32 with checksum, typically 63-64 chars)"""
-        # ICP addresses are Base32 encoded with checksum
-        # Format: typically starts with specific prefixes and is 63-64 characters
-        if not address or len(address) < 50:
+        """Validate ICP principal/account format."""
+        if not isinstance(address, str) or len(address) < 50:
             return False
-        # Basic validation - ICP addresses are alphanumeric with hyphens
-        import re
-        pattern = re.compile(r'^[a-z0-9-]+$', re.IGNORECASE)
-        return bool(pattern.match(address))
+        return bool(_ICP_ADDRESS_RE.match(address))
 
     def get_chain_name(self) -> str:
         return "Internet Computer (ICP)"
 
-    def fetch_transactions(self, address: str, limit: int = 20) -> int:
-        """Fetch transactions from ICP blockchain"""
+    def fetch_parsed_transfers(self, address: str, limit: int = 20) -> List[Dict[str, Any]]:
+        """Fetch and normalize ICP transactions with exact integer e8s raw values."""
         if not self.validate_address(address):
-            print(f"Invalid ICP address format: {address}")
-            return 0
+            raise IngestionError(f"Invalid ICP address format: {address!r}", code="invalid_address")
 
+        get_fn = self._http_get or _get_requests().get
+        url = f"{self.icp_api_url}/accounts/{address}/transactions"
         try:
-            print(f"Fetching transactions for {address} from ICP...")
-            
-            # ICP API call to get account transactions
-            # Note: ICP uses a different API structure
-            url = f"{self.icp_api_url}/accounts/{address}/transactions"
-            params = {"limit": limit}
-            
-            response = requests.get(url, params=params, timeout=30)
-            response.raise_for_status()
+            response = get_fn(url, params={"limit": limit}, timeout=30)
+            status = getattr(response, "status_code", 200)
+            if status >= 400:
+                raise IngestionError(f"ICP API HTTP {status} from {url}", code=f"http_{status}")
             data = response.json()
-            
-            if "error" in data:
-                print(f"ICP API Error: {data['error']}")
-                return 0
-            
-            transactions = data.get("data", [])
-            
-            for tx in transactions:
-                self._process_icp_transaction(address, tx)
-            
-            return len(transactions)
-            
-        except Exception as e:
-            print(f"Error fetching from ICP: {e}")
-            # ICP API might not be publicly available, return mock for now
-            return self._fetch_mock_data(address)
+        except IngestionError:
+            raise
+        except Exception as exc:
+            raise IngestionError(f"ICP API request failed for {url}: {exc}", code="api_error") from exc
 
-    def _process_icp_transaction(self, address: str, tx: Dict):
-        """Process an ICP transaction and extract transfer information"""
-        try:
-            tx_hash = tx.get("hash", "")
-            from_addr = tx.get("from", "")
-            to_addr = tx.get("to", "")
-            amount = tx.get("amount", 0)
-            timestamp = tx.get("timestamp", "")
-            
-            # Convert e8s (ICP's smallest unit) to ICP
-            icp_amount = amount / 1e8 if amount else 0
-            
-            db.add_transaction(
-                tx_hash,
-                from_addr if from_addr else address,
-                to_addr,
-                f"{icp_amount} ICP",
-                str(timestamp)
+        if not isinstance(data, dict):
+            raise IngestionError("ICP API returned a non-object payload", code="invalid_payload")
+        if "error" in data:
+            raise IngestionError(f"ICP API error: {data['error']}", code="api_error")
+
+        transactions = data.get("data", [])
+        if not isinstance(transactions, list):
+            raise IngestionError("ICP API returned non-list 'data' field", code="invalid_payload")
+
+        normalized: List[Dict[str, Any]] = []
+        for tx in transactions:
+            if not isinstance(tx, dict):
+                continue
+            tx_hash = str(tx.get("hash", ""))
+            from_addr = str(tx.get("from") or address)
+            to_addr = str(tx.get("to", ""))
+            raw_val = tx.get("amount", 0)
+            if isinstance(raw_val, bool):
+                raise IngestionError(f"Invalid boolean ICP amount in tx {tx_hash}", code="invalid_amount")
+            raw_e8s = str(int(raw_val))
+            normalized.append(
+                {
+                    "hash": tx_hash,
+                    "from": from_addr,
+                    "to": to_addr,
+                    "raw_value": raw_e8s,
+                    "decimals": 8,
+                    "value": _format_e8s(raw_e8s),
+                    "asset": "ICP",
+                    "timestamp": str(tx.get("timestamp", "")),
+                    "chain": self.get_chain_name(),
+                    "direction": "outgoing" if from_addr == address else "incoming",
+                }
             )
-        except Exception as e:
-            print(f"Error processing ICP transaction: {e}")
+        return normalized
 
-    def _fetch_mock_data(self, address: str) -> int:
-        """Mock data for ICP when API is unavailable"""
-        print(f"Fetching MOCK ICP transactions for {address}...")
-        mock_txs = [
-            {"hash": "icp_tx_001", "from": address, "to": "icp_scammer", "value": "10.0 ICP", "timeStamp": "2023-01-01T00:00:00Z"},
-            {"hash": "icp_tx_002", "from": "icp_scammer", "to": "icp_exchange", "value": "9.9 ICP", "timeStamp": "2023-01-01T01:00:00Z"},
-        ]
-        
-        for tx in mock_txs:
-            db.add_transaction(
-                tx["hash"], 
-                tx["from"], 
-                tx["to"], 
-                tx["value"], 
-                tx["timeStamp"]
+    def fetch_transactions(self, address: str, limit: int = 20) -> int:
+        """Fetch ICP transactions and store them in Neo4j. Never returns mock data."""
+        transfers = self.fetch_parsed_transfers(address, limit=limit)
+        db = self._db_client or _get_db()
+        stored = 0
+        for tx in transfers:
+            ok = db.add_transaction(
+                tx["hash"],
+                tx["from"],
+                tx["to"],
+                f"{tx['value']} ICP",
+                tx["timestamp"],
+                direction=tx["direction"],
             )
-        return len(mock_txs)
-
+            if ok is not False:
+                stored += 1
+        return stored

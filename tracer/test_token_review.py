@@ -123,3 +123,60 @@ class ContinuationReview(unittest.TestCase):
             (root/"support"/"note").write_text("extra")
             with self.assertRaises(ValueError):
                 inputs(root)
+
+    def test_configurable_max_recipients(self):
+        from token_review import recipients
+        seed = dict(raw="1000")
+        carriers = {f"0x{i:040x}": 100 - i for i in range(1, 13)}
+        nodes = {a: dict(label=None, checks=dict(code=False)) for a in carriers}
+        report = dict(nodes=nodes)
+        self.assertEqual(len(recipients(carriers, seed, report)), 4)
+        self.assertEqual(len(recipients(carriers, seed, report, max_recipients=10)), 10)
+        self.assertEqual(len(recipients(carriers, seed, report, max_recipients=16)), 12)
+        with self.assertRaisesRegex(ValueError, "recipient limit"):
+            recipients(carriers, seed, report, max_recipients=0)
+
+    def test_isolate_unclassified_preserves_valid_direct_payments(self):
+        credits = [dict(entry(1, 100), recipient="w")]
+        payments = [dict(entry(2, 30), sender="w"), dict(entry(4, 50), sender="w")]
+        excluded = [dict(entry(3, 40), sender="w")]
+
+        # Strict default holds the entire branch.
+        strict = branch("w", [dict(c) for c in credits], [dict(p) for p in payments], 0,
+                        [dict(x) for x in excluded], "unsupported")
+        self.assertEqual(strict["state"], "unsupported")
+        self.assertEqual([p["allocated"] for p in strict["payments"]], ["0", "0"])
+
+        # Isolated mode deducts excluded debit (40) and allocates valid direct sends (30, then 30 left).
+        iso = branch("w", [dict(c) for c in credits], [dict(p) for p in payments], 0,
+                     [dict(x) for x in excluded], "unsupported", isolate_unclassified=True)
+        self.assertEqual(iso["state"], "isolated")
+        self.assertEqual([p["allocated"] for p in iso["payments"]], ["30", "30"])
+        self.assertEqual(iso["unclassifiedRaw"], "40")
+        self.assertEqual(iso["credits"][0]["remaining"], "0")
+        self.assertEqual(30 + 30 + 40 + int(iso["credits"][0]["remaining"]), 100)
+
+    def test_review_accepts_deeper_max_hops_and_provisional(self):
+        import token_review as tr
+        from test_bnb_token import word, addr
+        seed = dict(tx=word(1), block=10, index=0, location="log:0", raw="100",
+                    asset=addr(3), ok=True, confidence="Confirmed",
+                    **{"from": addr(1), "to": addr(2)})
+        report = dict(
+            version="first-pass-1", chainId=1, notice=tr.WARNING,
+            seed=seed, cutoff=10, maxHops=6, aggregateFloor="1/1000", movements=[],
+        )
+        fake_data = ([], 0, 0, word(99), 1700000000)
+        with patch.object(tr, "ethereum", return_value=fake_data) as mock_eth:
+            # Default max_hops=2 rejects maxHops=6 report.
+            with self.assertRaisesRegex(ValueError, "review scope"):
+                tr.review(Path("."), [], Path("."), report, False, "a" * 64)
+            # Configurable max_hops=6 + provisional=True succeeds and tags output.
+            res = tr.review(Path("."), [], Path("."), report, False, "a" * 64,
+                            max_hops=6, max_recipients=16, isolate_unclassified=True, provisional=True)
+            self.assertEqual(res["finality"], "provisional")
+            self.assertEqual(res["unclassified"], "0")
+            self.assertEqual(mock_eth.call_args.kwargs["max_recipients"], 16)
+            self.assertTrue(mock_eth.call_args.kwargs["isolate_unclassified"])
+            self.assertTrue(mock_eth.call_args.kwargs["provisional"])
+

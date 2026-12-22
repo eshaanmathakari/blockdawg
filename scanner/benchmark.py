@@ -1,0 +1,781 @@
+"""Labeled defensive calibration benchmark for `scanner.detectors`.
+
+Pure Python 3.12 stdlib. Runs `scan_source` against a curated corpus of clean
+(audited-style) and vulnerable Solidity contracts and Web3 JS/TS/Python scripts,
+computing deterministic per-rule and overall precision, recall, F1, false-positive,
+and false-negative counts in a SHA-256 content-pinned `scanner-benchmark/1` report.
+
+Strictly defensive detection metrics only — zero exploit generation.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from dataclasses import dataclass
+import json
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from .detectors import scan_source
+from .schema import DEFENSIVE_NOTICE, canonical_json, sha256_hex
+
+BENCHMARK_VERSION = "scanner-benchmark/1"
+
+
+def _ratio(numerator: int, denominator: int) -> float | None:
+    if denominator <= 0:
+        return None
+    return round(numerator / denominator, 6)
+
+
+def _f1(precision: float | None, recall: float | None) -> float | None:
+    if precision is None or recall is None:
+        return None
+    if precision + recall == 0.0:
+        return 0.0
+    return round(2.0 * precision * recall / (precision + recall), 6)
+
+
+@dataclass(frozen=True)
+class BenchmarkCase:
+    """Single labeled contract or script fixture for detector calibration."""
+
+    case_id: str
+    file_path: str
+    language: str
+    source: str
+    expected_rules: tuple[str, ...]
+    category: str = "general"
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.case_id or not self.file_path:
+            raise ValueError("case_id and file_path must be non-empty")
+        if self.language not in ("solidity", "javascript", "typescript", "python"):
+            raise ValueError(f"Unsupported benchmark language: {self.language!r}")
+        normalized = tuple(sorted(set(self.expected_rules)))
+        object.__setattr__(self, "expected_rules", normalized)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "case_id": self.case_id,
+            "file_path": self.file_path,
+            "language": self.language,
+            "category": self.category,
+            "expected_rules": list(self.expected_rules),
+            "source_sha256": sha256_hex(self.source),
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True)
+class RuleMetrics:
+    """Per-rule confusion-matrix counts and precision/recall/F1 metrics."""
+
+    rule_id: str
+    true_positives: int
+    false_positives: int
+    false_negatives: int
+    precision: float | None
+    recall: float | None
+    f1: float | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rule_id": self.rule_id,
+            "true_positives": self.true_positives,
+            "false_positives": self.false_positives,
+            "false_negatives": self.false_negatives,
+            "precision": self.precision,
+            "recall": self.recall,
+            "f1": self.f1,
+        }
+
+
+@dataclass(frozen=True)
+class CaseResult:
+    """Scored outcome for a single BenchmarkCase."""
+
+    case_id: str
+    file_path: str
+    language: str
+    category: str
+    expected_rules: tuple[str, ...]
+    detected_rules: tuple[str, ...]
+    true_positives: tuple[str, ...]
+    false_positives: tuple[str, ...]
+    false_negatives: tuple[str, ...]
+    exact_match: bool
+    finding_count: int
+    source_sha256: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "case_id": self.case_id,
+            "file_path": self.file_path,
+            "language": self.language,
+            "category": self.category,
+            "expected_rules": list(self.expected_rules),
+            "detected_rules": list(self.detected_rules),
+            "true_positives": list(self.true_positives),
+            "false_positives": list(self.false_positives),
+            "false_negatives": list(self.false_negatives),
+            "exact_match": self.exact_match,
+            "finding_count": self.finding_count,
+            "source_sha256": self.source_sha256,
+        }
+
+
+@dataclass(frozen=True)
+class BenchmarkSummary:
+    """Content-pinned scanner-benchmark/1 summary."""
+
+    version: str
+    notice: str
+    total_cases: int
+    clean_cases: int
+    vulnerable_cases: int
+    clean_zero_fp_cases: int
+    exact_match_cases: int
+    true_positives: int
+    false_positives: int
+    false_negatives: int
+    precision: float | None
+    recall: float | None
+    f1: float | None
+    per_rule: tuple[RuleMetrics, ...]
+    cases: tuple[CaseResult, ...]
+    corpus_sha256: str
+    benchmark_sha256: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "notice": self.notice,
+            "corpus_sha256": self.corpus_sha256,
+            "overall": {
+                "total_cases": self.total_cases,
+                "clean_cases": self.clean_cases,
+                "vulnerable_cases": self.vulnerable_cases,
+                "clean_zero_fp_cases": self.clean_zero_fp_cases,
+                "exact_match_cases": self.exact_match_cases,
+                "true_positives": self.true_positives,
+                "false_positives": self.false_positives,
+                "false_negatives": self.false_negatives,
+                "precision": self.precision,
+                "recall": self.recall,
+                "f1": self.f1,
+            },
+            "per_rule": [r.to_dict() for r in self.per_rule],
+            "cases": [c.to_dict() for c in self.cases],
+            "benchmark_sha256": self.benchmark_sha256,
+        }
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), sort_keys=True, indent=indent, ensure_ascii=True) + "\n"
+
+
+def _compute_rule_metrics(
+    rule_id: str, tp: int, fp: int, fn: int
+) -> RuleMetrics:
+    prec = _ratio(tp, tp + fp)
+    rec = _ratio(tp, tp + fn)
+    return RuleMetrics(
+        rule_id=rule_id,
+        true_positives=tp,
+        false_positives=fp,
+        false_negatives=fn,
+        precision=prec,
+        recall=rec,
+        f1=_f1(prec, rec),
+    )
+
+
+def run_benchmark(cases: Sequence[BenchmarkCase]) -> BenchmarkSummary:
+    """Execute `scan_source` on every case and compute deterministic calibration metrics."""
+    if not cases:
+        raise ValueError("Benchmark corpus must be non-empty")
+    ids = [c.case_id for c in cases]
+    if len(ids) != len(set(ids)):
+        raise ValueError("Duplicate case_id in benchmark corpus")
+
+    ordered = sorted(cases, key=lambda c: c.case_id)
+    corpus_digest = sha256_hex(canonical_json([c.to_dict() for c in ordered]))
+
+    tp_by_rule: Counter[str] = Counter()
+    fp_by_rule: Counter[str] = Counter()
+    fn_by_rule: Counter[str] = Counter()
+    all_rules: set[str] = set()
+    case_results: list[CaseResult] = []
+    clean_cases = 0
+    clean_zero_fp = 0
+    exact_matches = 0
+
+    for case in ordered:
+        meta, findings = scan_source(case.source, case.file_path, language=case.language)
+        expected = set(case.expected_rules)
+        detected = {f.rule_id for f in findings}
+        tps = tuple(sorted(expected & detected))
+        fps = tuple(sorted(detected - expected))
+        fns = tuple(sorted(expected - detected))
+
+        for r in tps:
+            tp_by_rule[r] += 1
+        for r in fps:
+            fp_by_rule[r] += 1
+        for r in fns:
+            fn_by_rule[r] += 1
+        all_rules.update(expected | detected)
+
+        if not expected:
+            clean_cases += 1
+            if not fps:
+                clean_zero_fp += 1
+        exact = not fps and not fns
+        if exact:
+            exact_matches += 1
+
+        case_results.append(
+            CaseResult(
+                case_id=case.case_id,
+                file_path=case.file_path,
+                language=case.language,
+                category=case.category,
+                expected_rules=tuple(sorted(expected)),
+                detected_rules=tuple(sorted(detected)),
+                true_positives=tps,
+                false_positives=fps,
+                false_negatives=fns,
+                exact_match=exact,
+                finding_count=len(findings),
+                source_sha256=meta["sha256"],
+            )
+        )
+
+    per_rule = tuple(
+        _compute_rule_metrics(r, tp_by_rule[r], fp_by_rule[r], fn_by_rule[r])
+        for r in sorted(all_rules)
+    )
+    total_tp = sum(tp_by_rule.values())
+    total_fp = sum(fp_by_rule.values())
+    total_fn = sum(fn_by_rule.values())
+    overall_prec = _ratio(total_tp, total_tp + total_fp)
+    overall_rec = _ratio(total_tp, total_tp + total_fn)
+    overall_f1 = _f1(overall_prec, overall_rec)
+
+    payload = {
+        "version": BENCHMARK_VERSION,
+        "notice": DEFENSIVE_NOTICE,
+        "corpus_sha256": corpus_digest,
+        "overall": {
+            "total_cases": len(ordered),
+            "clean_cases": clean_cases,
+            "vulnerable_cases": len(ordered) - clean_cases,
+            "clean_zero_fp_cases": clean_zero_fp,
+            "exact_match_cases": exact_matches,
+            "true_positives": total_tp,
+            "false_positives": total_fp,
+            "false_negatives": total_fn,
+            "precision": overall_prec,
+            "recall": overall_rec,
+            "f1": overall_f1,
+        },
+        "per_rule": [r.to_dict() for r in per_rule],
+        "cases": [c.to_dict() for c in case_results],
+    }
+    digest = sha256_hex(canonical_json(payload))
+    return BenchmarkSummary(
+        version=BENCHMARK_VERSION,
+        notice=DEFENSIVE_NOTICE,
+        total_cases=len(ordered),
+        clean_cases=clean_cases,
+        vulnerable_cases=len(ordered) - clean_cases,
+        clean_zero_fp_cases=clean_zero_fp,
+        exact_match_cases=exact_matches,
+        true_positives=total_tp,
+        false_positives=total_fp,
+        false_negatives=total_fn,
+        precision=overall_prec,
+        recall=overall_rec,
+        f1=overall_f1,
+        per_rule=per_rule,
+        cases=tuple(case_results),
+        corpus_sha256=corpus_digest,
+        benchmark_sha256=digest,
+    )
+
+
+def verify_benchmark_pin(data: Mapping[str, Any]) -> bool:
+    """Verify the SHA-256 content pin of a deserialized scanner-benchmark/1 dict."""
+    pin = data.get("benchmark_sha256")
+    if not isinstance(pin, str) or data.get("version") != BENCHMARK_VERSION:
+        return False
+    body = {k: v for k, v in data.items() if k != "benchmark_sha256"}
+    return sha256_hex(canonical_json(body)) == pin
+
+
+def builtin_corpus() -> tuple[BenchmarkCase, ...]:
+    """Curated labeled corpus of clean audited-style and vulnerable fixtures."""
+    return (
+        # ----- Clean Solidity fixtures (expected: 0 findings) -----
+        BenchmarkCase(
+            case_id="clean_sol_vault_nonreentrant",
+            file_path="clean/SafeVault.sol",
+            language="solidity",
+            expected_rules=(),
+            category="clean-solidity",
+            notes="Pinned pragma, onlyOwner + nonReentrant, CEI order, checked low-level call.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract SafeVault {
+    address public immutable owner;
+    mapping(address => uint256) public balances;
+    error Unauthorized();
+    error CallFailed();
+
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert Unauthorized();
+        _;
+    }
+
+    modifier nonReentrant() {
+        _;
+    }
+
+    constructor() {
+        owner = msg.sender;
+    }
+
+    function withdraw(uint256 amount) external nonReentrant onlyOwner {
+        uint256 bal = balances[msg.sender];
+        require(bal >= amount, "insufficient");
+        balances[msg.sender] = bal - amount;
+        (bool ok, ) = payable(msg.sender).call{value: amount}("");
+        if (!ok) revert CallFailed();
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="clean_sol_immutable_delegatecall",
+            file_path="clean/ImmutableProxy.sol",
+            language="solidity",
+            expected_rules=(),
+            category="clean-solidity",
+            notes="Delegatecall strictly targets an immutable address and checks return flag.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract ImmutableProxy {
+    address public immutable implementation;
+    address public immutable admin;
+
+    modifier onlyAdmin() {
+        require(msg.sender == admin, "forbidden");
+        _;
+    }
+
+    constructor(address _impl) {
+        implementation = _impl;
+        admin = msg.sender;
+    }
+
+    function forward(bytes calldata data) external onlyAdmin returns (bytes memory) {
+        (bool ok, bytes memory ret) = implementation.delegatecall(data);
+        require(ok, "delegatecall failed");
+        return ret;
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="clean_sol_comments_and_strings",
+            file_path="clean/CommentsOnly.sol",
+            language="solidity",
+            expected_rules=(),
+            category="clean-solidity",
+            notes="Dangerous keywords appear only in comments and string literals.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+// Never use pragma solidity ^0.8.0; or tx.origin == owner
+/* selfdestruct(payable(msg.sender)); target.call(""); */
+contract CommentsOnly {
+    string public constant NOTE = "tx.origin and selfdestruct are forbidden";
+    uint256 public value;
+
+    function getNote() external view returns (string memory) {
+        return NOTE;
+    }
+
+    function getValue() external view returns (uint256) {
+        return value;
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="clean_sol_checked_allowlist_delegatecall",
+            file_path="clean/AllowlistedRouter.sol",
+            language="solidity",
+            expected_rules=(),
+            category="clean-solidity",
+            notes="Delegatecall target is verified against an explicit allowlist before invocation.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract AllowlistedRouter {
+    address public immutable owner;
+    mapping(address => bool) public allowed;
+
+    constructor() {
+        owner = msg.sender;
+    }
+
+    function execute(address target, bytes calldata data) external returns (bytes memory) {
+        require(msg.sender == owner, "not owner");
+        require(allowed[target], "target not allowed");
+        (bool ok, bytes memory res) = target.delegatecall(data);
+        require(ok, "failed");
+        return res;
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="clean_sol_readonly_math",
+            file_path="clean/PriceMath.sol",
+            language="solidity",
+            expected_rules=(),
+            category="clean-solidity",
+            notes="Pure/view functions only; zero state mutations.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract PriceMath {
+    uint256 public constant BPS = 10000;
+
+    function feeOf(uint256 amount, uint256 bps) external pure returns (uint256) {
+        require(bps <= BPS, "bad bps");
+        return (amount * bps) / BPS;
+    }
+}
+""",
+        ),
+        # ----- Clean JS / TS / Python script fixtures (expected: 0 findings) -----
+        BenchmarkCase(
+            case_id="clean_js_env_exact_approve",
+            file_path="clean/deploy.ts",
+            language="typescript",
+            expected_rules=(),
+            category="clean-script",
+            notes="Loads signer key from env, placeholder ignored, exact ERC-20 approve amount.",
+            source="""import { ethers } from "ethers";
+
+const deployerKey = process.env.DEPLOYER_KEY ?? "";
+const exampleKey = "your_private_key_here";
+const zeroKey = "0x0000000000000000000000000000000000000000000000000000000000000000";
+
+export async function run(token: any, spender: string, exactAmount: bigint) {
+  // Never set rejectUnauthorized: false in production
+  const tx = await token.approve(spender, exactAmount);
+  return { tx, exampleKey, zeroKey, configured: Boolean(deployerKey) };
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="clean_py_env_verified_tls",
+            file_path="clean/monitor.py",
+            language="python",
+            expected_rules=(),
+            category="clean-script",
+            notes="Env-loaded key, verify=True, default SSL context, exact approval.",
+            source="""import os
+import ssl
+import requests
+
+PRIVATE_KEY = os.environ.get("SIGNER_KEY", "")
+LABEL_KEY = "SIGNER_ENV_KEY"
+CTX = ssl.create_default_context()
+
+def fetch(url: str, token, spender: str, exact_amount: int):
+    # Do not pass verify=False
+    resp = requests.get(url, verify=True, timeout=10)
+    token.approve(spender, exact_amount)
+    return resp.status_code, bool(PRIVATE_KEY), LABEL_KEY, CTX
+""",
+        ),
+        # ----- Vulnerable Solidity fixtures -----
+        BenchmarkCase(
+            case_id="vuln_sol_001_007_registry",
+            file_path="vuln/OpenRegistry.sol",
+            language="solidity",
+            expected_rules=("SOL-001", "SOL-007"),
+            category="vuln-solidity",
+            notes="Floating pragma and permissionless state-changing function.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.0;
+
+contract OpenRegistry {
+    mapping(address => bytes32) public records;
+
+    function record(address subject, bytes32 digest) public {
+        records[subject] = digest;
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_sol_001_mint",
+            file_path="vuln/OpenMint.sol",
+            language="solidity",
+            expected_rules=("SOL-001",),
+            category="vuln-solidity",
+            notes="Critical unguarded mint function with pinned pragma.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract OpenMint {
+    mapping(address => uint256) public balances;
+
+    function mint(address to, uint256 amount) external {
+        balances[to] += amount;
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_sol_002_tx_origin",
+            file_path="vuln/OriginAuth.sol",
+            language="solidity",
+            expected_rules=("SOL-002",),
+            category="vuln-solidity",
+            notes="Authorization relies on tx.origin instead of msg.sender.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract OriginAuth {
+    address public owner;
+
+    constructor() {
+        owner = msg.sender;
+    }
+
+    function setOwner(address nextOwner) external {
+        require(tx.origin == owner, "not owner");
+        require(msg.sender != address(0), "zero sender");
+        owner = nextOwner;
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_sol_003_unchecked_calls",
+            file_path="vuln/UncheckedCalls.sol",
+            language="solidity",
+            expected_rules=("SOL-003",),
+            category="vuln-solidity",
+            notes="Unchecked call and unused return flag inside an access-controlled function.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract UncheckedCalls {
+    address public immutable owner;
+
+    constructor() {
+        owner = msg.sender;
+    }
+
+    function forward(address payable dest, uint256 amount) external {
+        require(msg.sender == owner, "not owner");
+        dest.call{value: amount}("");
+        bool sent = dest.send(amount);
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_sol_004_reentrancy",
+            file_path="vuln/ReentrantBank.sol",
+            language="solidity",
+            expected_rules=("SOL-004",),
+            category="vuln-solidity",
+            notes="External call executes before updating caller balance without nonReentrant.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract ReentrantBank {
+    mapping(address => uint256) public balances;
+
+    function withdraw(uint256 amount) external {
+        require(balances[msg.sender] >= amount, "insufficient");
+        (bool ok, ) = payable(msg.sender).call{value: amount}("");
+        require(ok, "transfer failed");
+        balances[msg.sender] -= amount;
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_sol_005_delegatecall_cast",
+            file_path="vuln/CastDelegate.sol",
+            language="solidity",
+            expected_rules=("SOL-005",),
+            category="vuln-solidity",
+            notes="Delegatecall to cast/unvalidated target inside an owner-gated function.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract CastDelegate {
+    address public immutable owner;
+
+    constructor() {
+        owner = msg.sender;
+    }
+
+    function run(address target, bytes calldata data) external {
+        require(msg.sender == owner, "not owner");
+        (bool ok, ) = address(target).delegatecall(data);
+        require(ok, "delegatecall failed");
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_sol_006_selfdestruct",
+            file_path="vuln/OpenDestroy.sol",
+            language="solidity",
+            expected_rules=("SOL-006",),
+            category="vuln-solidity",
+            notes="Unprotected selfdestruct callable by any address.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract OpenDestroy {
+    function destroy(address payable recipient) external {
+        selfdestruct(recipient);
+    }
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_sol_007_range_pragma",
+            file_path="vuln/RangePragma.sol",
+            language="solidity",
+            expected_rules=("SOL-007",),
+            category="vuln-solidity",
+            notes="Range pragma without any vulnerable function body.",
+            source="""// SPDX-License-Identifier: MIT
+pragma solidity >=0.8.0 <0.9.0;
+
+contract RangePragma {
+    function version() external pure returns (uint256) {
+        return 1;
+    }
+}
+""",
+        ),
+        # ----- Vulnerable JS / TS / Python script fixtures -----
+        BenchmarkCase(
+            case_id="vuln_js_secret_tls_approve",
+            file_path="vuln/bot.js",
+            language="javascript",
+            expected_rules=("SCR-001", "SCR-002", "SCR-003"),
+            category="vuln-script",
+            notes="Hardcoded 64-hex private key, rejectUnauthorized: false, MaxUint256 approval.",
+            source="""const https = require("https");
+const deployerKey = "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
+const agent = new https.Agent({ rejectUnauthorized: false });
+async function go(token, router) {
+  await token.approve(router, ethers.constants.MaxUint256);
+  return { agent, configured: Boolean(deployerKey) };
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_ts_tls_env_max_approve",
+            file_path="vuln/relayer.ts",
+            language="typescript",
+            expected_rules=("SCR-002", "SCR-003"),
+            category="vuln-script",
+            notes="Disables NODE_TLS_REJECT_UNAUTHORIZED and approves 2n**256n - 1n.",
+            source="""process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+export async function grant(token: any, spender: string) {
+  return token.approve(spender, 2n ** 256n - 1n);
+}
+""",
+        ),
+        BenchmarkCase(
+            case_id="vuln_py_mnemonic_ssl_approve",
+            file_path="vuln/sweeper.py",
+            language="python",
+            expected_rules=("SCR-001", "SCR-002", "SCR-003"),
+            category="vuln-script",
+            notes="12-word mnemonic, verify=False + unverified SSL context, unlimited approve.",
+            source="""import ssl
+import requests
+
+mnemonic = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima"
+ctx = ssl._create_unverified_context()
+
+def run(url: str, token, spender: str):
+    requests.get(url, verify=False, timeout=5)
+    token.approve(spender, MAX_UINT256)
+    return ctx, bool(mnemonic)
+""",
+        ),
+    )
+
+
+def format_summary(summary: BenchmarkSummary) -> str:
+    """Render a concise human-readable calibration summary."""
+    def _fmt(v: float | None) -> str:
+        return "n/a" if v is None else f"{v:.4f}"
+
+    lines = [
+        DEFENSIVE_NOTICE,
+        (
+            f"Cases: {summary.total_cases} ({summary.clean_cases} clean, "
+            f"{summary.vulnerable_cases} vulnerable) | "
+            f"Clean zero-FP: {summary.clean_zero_fp_cases}/{summary.clean_cases} | "
+            f"Exact match: {summary.exact_match_cases}/{summary.total_cases}"
+        ),
+        (
+            f"Overall: TP={summary.true_positives} FP={summary.false_positives} "
+            f"FN={summary.false_negatives} | "
+            f"P={_fmt(summary.precision)} R={_fmt(summary.recall)} F1={_fmt(summary.f1)}"
+        ),
+        f"Benchmark SHA-256: {summary.benchmark_sha256}",
+        "",
+        "Rule     TP  FP  FN   Prec    Rec     F1",
+    ]
+    for r in summary.per_rule:
+        lines.append(
+            f"{r.rule_id:<8} {r.true_positives:>2}  {r.false_positives:>2}  {r.false_negatives:>2}  "
+            f"{_fmt(r.precision):>6}  {_fmt(r.recall):>6}  {_fmt(r.f1):>6}"
+        )
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, help="Optional path to write scanner-benchmark/1 JSON.")
+    parser.add_argument("--json", action="store_true", help="Print JSON report to stdout.")
+    args = parser.parse_args(argv)
+
+    summary = run_benchmark(builtin_corpus())
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(summary.to_json(indent=2), encoding="utf-8")
+
+    if args.json:
+        print(summary.to_json(indent=2), end="")
+    else:
+        print(format_summary(summary))
+    return 0 if summary.false_positives == 0 and summary.false_negatives == 0 else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

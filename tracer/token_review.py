@@ -221,20 +221,65 @@ def credit(m):
     return dict(e, assigned=str(number(m["amount"])), tier=m["confidence"])
 
 
-def branch(w, credits, payments, other, excluded, state):
-    require(len(credits) + len(payments) + len(excluded) <= 4000, "branch size")
+def _distribute_isolated(credits, payments, excluded):
+    """Allocate FIFO across chronological direct payments and excluded debits.
+
+    Excluded/unsupported debits consume available capacity as explicit
+    ``unclassifiedRaw`` deductions rather than freezing the entire branch.
+    """
+    for rows in (credits, payments, excluded):
+        require(all(order(a) < order(b) for a, b in zip(rows, rows[1:])), "unordered branch")
+    all_out = payments + excluded
+    require(len({identity(e) for e in credits + all_out}) == len(credits) + len(all_out), "event reuse")
+    for c in credits:
+        c["remaining"] = c["assigned"]
+    timeline = [(order(p), 0, p) for p in payments] + [(order(x), 1, x) for x in excluded]
+    timeline.sort(key=lambda item: (item[0], item[1]))
+    unclassified = 0
+    for _, kind, item in timeline:
+        left = int(item["raw"])
+        item["claims"] = []
+        for c in credits:
+            if not left or order(c)[:2] >= order(item)[:2]:
+                break
+            require(item["tx"] != c["tx"], "same transaction")
+            amount = min(left, int(c["remaining"]))
+            if amount:
+                c["remaining"] = str(int(c["remaining"]) - amount)
+                item["claims"].append(dict(tx=c["tx"], log=c["log"], amount=str(amount)))
+                left -= amount
+        used = int(item["raw"]) - left
+        if kind == 0:
+            item["allocated"] = str(used)
+        else:
+            item["unclassifiedRaw"] = str(used)
+            unclassified += used
+    return unclassified
+
+
+def branch(w, credits, payments, other, excluded, state, *, isolate_unclassified=False, max_events=4000):
+    require(type(max_events) is int and max_events >= 1, "event limit")
+    require(len(credits) + len(payments) + len(excluded) <= max_events, "branch size")
     require(credits and all(c["recipient"] == w for c in credits)
             and all(p["sender"] == w for p in payments), "branch scope")
+    if isolate_unclassified and state == "unsupported" and excluded:
+        unclassified = _distribute_isolated(credits, payments, excluded)
+        return dict(wallet=w, credits=credits, payments=payments, otherRaw=str(other),
+                    excluded=excluded, unclassifiedRaw=str(unclassified), state="isolated")
     distribute(credits, payments, state == "checked")
-    return dict(wallet=w, credits=credits, payments=payments, otherRaw=str(other),
-                excluded=excluded, state=state)
+    result = dict(wallet=w, credits=credits, payments=payments, otherRaw=str(other),
+                  excluded=excluded, state=state)
+    if isolate_unclassified:
+        result["unclassifiedRaw"] = "0"
+    return result
 
 
-def recipients(carriers, seed, r):
+def recipients(carriers, seed, r, *, max_recipients=4):
+    require(type(max_recipients) is int and 1 <= max_recipients <= 64, "recipient limit")
     return sorted((a for a, x in carriers.items() if 1000*x >= int(seed["raw"])
                       and r["nodes"][a]["label"] is None
                       and (r["nodes"][a]["checks"] or {}).get("code") is False),
-                     key=lambda a: (-carriers[a], a))[:4]
+                     key=lambda a: (-carriers[a], a))[:max_recipients]
 
 
 def records(root, files):
@@ -262,12 +307,14 @@ def records(root, files):
     return rows, tape, rpc
 
 
-def ethereum(root, files, r, seed, asset, end):
+def ethereum(root, files, r, seed, asset, end, *, max_recipients=4, isolate_unclassified=False,
+             provisional=False, max_events=4000):
     rows, tape, rpc = records(root, files)
     start, wallet = seed["block"], seed["recipient"]
     header = rpc("eth_getBlockByNumber", hex(end), False)
     cutoff = identifier(header["hash"], 64)
-    require(number(header["number"]) == end and number(rpc("eth_blockNumber")) > end+64, "boundary")
+    head = number(rpc("eth_blockNumber"))
+    require(number(header["number"]) == end and (head >= end if provisional else head > end+64), "boundary")
     logs = compare(rows, rpc, wallet, asset, start, end, start, cutoff)
     selected = [l for l in logs if binding(seed, l)]
     require(len(selected) == 1, "seed mismatch")
@@ -310,7 +357,7 @@ def ethereum(root, files, r, seed, asset, end):
             assigned[dest].append(c)
             carriers[dest] += int(c["assigned"])
     require({k for k, m in reported.items() if m["from"] == wallet} == seen, "extra root debit")
-    choices = recipients(carriers, seed, r)
+    choices = recipients(carriers, seed, r, max_recipients=max_recipients)
     branches = []
     for w in choices:
         lots = assigned[w]
@@ -335,14 +382,18 @@ def ethereum(root, files, r, seed, asset, end):
                 if (h, j) in reported:
                     m, _ = matched(l, 2)
                     require(m["confidence"] == "Probable" or "swapOutput" not in m, "conversion tier")
-                excluded.append(dict(tx=h, log=j, raw=str(x)))
+                item = dict(tx=h, log=j, raw=str(x))
+                if isolate_unclassified:
+                    item.update(block=n, index=i)
+                excluded.append(item)
                 continue
             m, p = matched(l, 2)
             require("swapOutput" not in m, "unsupported conversion")
             payments.append(dict(event(m), feeWei=fee, tier=p["tier"]))
         require({k for k, m in reported.items() if m["from"] == w} <= debits, "extra debit")
         state = "unsupported" if excluded else "checked"
-        b = branch(w, lots, payments, extra, excluded, state)
+        b = branch(w, lots, payments, extra, excluded, state,
+                   isolate_unclassified=isolate_unclassified, max_events=max_events)
         if not excluded:
             for p in payments:
                 require(number(reported[identity(p)]["amount"]) == int(p["allocated"]), "second allocation")
@@ -372,7 +423,11 @@ def bnb(root, work, r, report_pin):
     return branches, number(d["grossDebitRaw"]), number(d["otherIndexedRaw"]), plan["throughHash"], d["cutoffUnix"]
 
 
-def review(root, files, work, r, bsc, report_pin):
+def review(root, files, work, r, bsc, report_pin, *, max_hops=2, max_recipients=4,
+           isolate_unclassified=False, provisional=False, max_events=4000):
+    require(type(max_hops) is int and 1 <= max_hops <= 16, "hop limit")
+    require(type(max_recipients) is int and 1 <= max_recipients <= 64, "recipient limit")
+    require(type(max_events) is int and max_events >= 1, "event limit")
     seed = event(r["seed"])
     asset = identifier(r["seed"]["asset"])
     end, chain = r["cutoff"], 56 if bsc else 1
@@ -382,27 +437,37 @@ def review(root, files, work, r, bsc, report_pin):
     if bsc:
         data = bnb(root, work, r, report_pin)
     else:
-        require(r["maxHops"] == 2 and r["aggregateFloor"] == "1/1000", "review scope")
-        data = ethereum(root, files, r, seed, asset, end)
+        hop_ok = (r["maxHops"] == 2) if max_hops == 2 else (1 <= r["maxHops"] <= max_hops)
+        require(hop_ok and r["aggregateFloor"] == "1/1000", "review scope")
+        data = ethereum(root, files, r, seed, asset, end,
+                        max_recipients=max_recipients, isolate_unclassified=isolate_unclassified,
+                        provisional=provisional, max_events=max_events)
     branches, gross, extra, cutoff, timestamp = data
     require(0 <= timestamp <= 253402300799 and type(timestamp) is int and identifier(cutoff, 64), "cutoff")
     credits = [e for b in branches for e in b["credits"]]
     payments = [e for b in branches for e in b["payments"]]
     excluded = [e for b in branches for e in b["excluded"]]
     events = [seed]+credits+payments+excluded
-    require(len(events) <= 4000 and len({identity(e) for e in events}) == len(events)
-            and len({b["wallet"] for b in branches}) == len(branches) <= 64, "event reuse")
+    require(len(events) <= max_events and len({identity(e) for e in events}) == len(events)
+            and len({b["wallet"] for b in branches}) == len(branches) <= max(64, max_recipients), "event reuse")
     total = sum(int(p["allocated"]) for p in payments)
+    unclassified = sum(int(b.get("unclassifiedRaw", "0")) for b in branches)
     principal = int(seed["raw"])
     reviewed = sum(int(c["assigned"]) for c in credits)
-    require(total <= reviewed <= min(principal, gross) and
-            total+sum(int(c["remaining"]) for c in credits) == reviewed, "conservation")
-    return dict(status="partial" if any(b["state"] == "checked" for b in branches) else "held",
-                reason=None, chainId=chain, seed=seed, seedTier=r["seed"]["confidence"], asset=asset,
-                cutoff=end, blockHash=cutoff, timestamp=timestamp, openingRaw=None, terminalRaw=None,
-                rootGross=str(gross), otherRaw=str(extra), reviewed=str(reviewed), branches=branches,
-                observed=str(sum(int(p["raw"]) for p in payments)), allocated=str(total),
-                unextended=str(principal-total), feesWei=str(sum(int(p["feeWei"]) for p in payments)))
+    require(total + unclassified <= reviewed <= min(principal, gross) and
+            total + unclassified + sum(int(c["remaining"]) for c in credits) == reviewed, "conservation")
+    active = any(b["state"] in ("checked", "isolated") for b in branches)
+    result = dict(status="partial" if active else "held",
+                  reason=None, chainId=chain, seed=seed, seedTier=r["seed"]["confidence"], asset=asset,
+                  cutoff=end, blockHash=cutoff, timestamp=timestamp, openingRaw=None, terminalRaw=None,
+                  rootGross=str(gross), otherRaw=str(extra), reviewed=str(reviewed), branches=branches,
+                  observed=str(sum(int(p["raw"]) for p in payments)), allocated=str(total),
+                  unextended=str(principal-total), feesWei=str(sum(int(p["feeWei"]) for p in payments)))
+    if isolate_unclassified:
+        result["unclassified"] = str(unclassified)
+    if provisional:
+        result["finality"] = "provisional"
+    return result
 
 
 def build(root, pin, work, stage):

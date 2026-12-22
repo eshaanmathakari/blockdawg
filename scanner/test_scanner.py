@@ -172,6 +172,38 @@ class ScannerDetectorsTest(unittest.TestCase):
             self.assertNotIn("abcdef0123456789abcdef0123456789", f.snippet)
             self.assertNotIn("abandon abandon abandon", f.snippet)
 
+    def test_legacy_unhardened_registry_still_detected(self) -> None:
+        legacy_registry = """\
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.0;
+
+contract CaseRegistry {
+    struct Case {
+        uint256 id;
+        string suspectAddress;
+        string reportHash;
+        uint256 timestamp;
+        address investigator;
+    }
+
+    mapping(uint256 => Case) public cases;
+    uint256 public caseCount;
+
+    event CaseFiled(uint256 indexed caseId, string suspectAddress, string reportHash, address investigator);
+
+    function fileCase(string memory _suspectAddress, string memory _reportHash) public {
+        caseCount++;
+        cases[caseCount] = Case(caseCount, _suspectAddress, _reportHash, block.timestamp, msg.sender);
+        emit CaseFiled(caseCount, _suspectAddress, _reportHash, msg.sender);
+    }
+}
+"""
+        _, findings = scan_source(legacy_registry, "LegacyCaseRegistry.sol")
+        sol_001 = [f for f in findings if f.rule_id == "SOL-001" and "fileCase" in f.title]
+        self.assertEqual(len(sol_001), 1, f"Expected SOL-001 on fileCase, got {findings}")
+        self.assertEqual(sol_001[0].line, 18)
+        self.assertIn("SOL-007", {f.rule_id for f in findings})
+
     def test_dogfood_case_registry(self) -> None:
         case_registry = REPO_ROOT / "contracts" / "CaseRegistry.sol"
         self.assertTrue(case_registry.exists())
@@ -184,10 +216,7 @@ class ScannerDetectorsTest(unittest.TestCase):
         )
         self.assertEqual(report.version, SCAN_REPORT_VERSION)
         self.assertTrue(verify_report_pin(report.to_dict()))
-        sol_001 = [f for f in report.findings if f.rule_id == "SOL-001" and "fileCase" in f.title]
-        self.assertEqual(len(sol_001), 1, f"Expected SOL-001 on fileCase, got {report.findings}")
-        self.assertEqual(sol_001[0].line, 18)
-        self.assertIn("SOL-007", {f.rule_id for f in report.findings})
+        self.assertEqual(report.findings, (), f"Expected hardened CaseRegistry.sol to scan clean, got {report.findings}")
 
     def test_deterministic_pinning_and_watchlist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

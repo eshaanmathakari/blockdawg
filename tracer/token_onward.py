@@ -79,30 +79,62 @@ def evidence(t, e):
     return tx, result
 
 
-def allocate(credits, payments, stop):
+def allocate(credits, payments, stop, *, excluded=None, isolate_unclassified=False):
     # A residual is an unextended allocation, never a balance observation.
     lots = [dict(tx=c["tx"], location=c["location"], assignedRaw=str(c["amount"]),
                  remainingRaw=str(c["amount"])) for c in credits]
-    for p in payments:
-        available = int(p["raw"])
-        p["claims"] = []
+    can_isolate = (isolate_unclassified and excluded is not None
+                   and all(r == "ambiguous-debit" for r in stop))
+    if not can_isolate:
+        for p in payments:
+            available = int(p["raw"])
+            p["claims"] = []
+            for c, lot in zip(credits, lots):
+                if stop or not available or (c["block"], c["index"]) >= (p["block"], p["index"]):
+                    break
+                amount = min(available, int(lot["remainingRaw"]))
+                if amount:
+                    lot["remainingRaw"] = str(int(lot["remainingRaw"])-amount)
+                    p["claims"].append(dict(tx=c["tx"], location=c["location"], raw=str(amount)))
+                    available -= amount
+            p["allocatedRaw"] = str(int(p["raw"])-available)
+        return lots
+
+    def _log_seq(row):
+        if "sequence" in row:
+            return row["sequence"]
+        loc = row.get("location", "")
+        return int(loc[4:]) if loc.startswith("log:") else 0
+
+    timeline = [(p["block"], p["index"], _log_seq(p), 0, p) for p in payments]
+    timeline += [(x["block"], x["index"], _log_seq(x), 1, x) for x in excluded]
+    timeline.sort(key=lambda item: item[:4])
+    for _, _, _, kind, row in timeline:
+        available = int(row["raw"])
+        row["claims"] = []
         for c, lot in zip(credits, lots):
-            if stop or not available or (c["block"], c["index"]) >= (p["block"], p["index"]):
+            if not available or (c["block"], c["index"]) >= (row["block"], row["index"]):
                 break
             amount = min(available, int(lot["remainingRaw"]))
             if amount:
                 lot["remainingRaw"] = str(int(lot["remainingRaw"])-amount)
-                p["claims"].append(dict(tx=c["tx"], location=c["location"], raw=str(amount)))
+                row["claims"].append(dict(tx=c["tx"], location=c["location"], raw=str(amount)))
                 available -= amount
-        p["allocatedRaw"] = str(int(p["raw"])-available)
+        used = int(row["raw"]) - available
+        if kind == 0:
+            row["allocatedRaw"] = str(used)
+        else:
+            row["unclassifiedRaw"] = str(used)
     return lots
 
 
-def review(t, plan, first):
+def review(t, plan, first, *, max_wallets=64, max_hops=2, isolate_unclassified=False, provisional=False):
+    require(type(max_wallets) is int and 1 <= max_wallets <= 512, "wallet limit")
+    require(type(max_hops) is int and 1 <= max_hops <= 16, "hop limit")
     parents = sorted(first["movements"], key=lambda e: (e["block"], e["index"], e["sequence"]))
     wallets = {m["to"] for m in parents}
     asset, root = plan["asset"], plan["recipient"]
-    require(set(plan["observeOnly"]) <= wallets and len(wallets) <= 64, "recipient scope")
+    require(set(plan["observeOnly"]) <= wallets and len(wallets) <= max_wallets, "recipient scope")
     t.stage, t.cursor = "second-history", None
     events = history(t, wallets, plan, parents[0]["block"]) if parents else []
     indexed = {identity(e): e for e in events}
@@ -151,26 +183,38 @@ def review(t, plan, first):
             payments.append(item)
         if excluded:
             reasons.append("ambiguous-debit")
-        lots = allocate(credits, payments, reasons)
-        branches.append(dict(wallet=w, credits=lots, payments=payments, excluded=excluded,
-                             otherIndexedCredits=len(unrelated),
-                             otherIndexedRaw=str(sum(e["raw"] for e in unrelated)),
-                             holds=sorted(set(reasons)), state="unknown"))
+        lots = allocate(credits, payments, reasons,
+                        excluded=excluded, isolate_unclassified=isolate_unclassified)
+        isolated = (isolate_unclassified and bool(excluded)
+                    and all(r == "ambiguous-debit" for r in reasons))
+        entry = dict(wallet=w, credits=lots, payments=payments, excluded=excluded,
+                     otherIndexedCredits=len(unrelated),
+                     otherIndexedRaw=str(sum(e["raw"] for e in unrelated)),
+                     holds=sorted(set(reasons)), state="isolated" if isolated else "unknown")
+        if isolate_unclassified:
+            entry["unclassifiedRaw"] = str(sum(int(x.get("unclassifiedRaw", "0")) for x in excluded))
+        branches.append(entry)
     sends = [p for b in branches for p in b["payments"]]
     allocated = sum(int(p["allocatedRaw"]) for p in sends)
+    unclassified = sum(int(b.get("unclassifiedRaw", "0")) for b in branches)
     unresolved = sum(int(c["remainingRaw"]) for b in branches for c in b["credits"])
-    require(allocated+unresolved == int(first["directToken"]["allocatedRaw"]), "capacity")
-    return dict(version="bnb-token-continuation/1", notice=WARNING, status="partial",
-                chainId=56, through=plan["through"], asset=asset, selectedRaw=plan["raw"],
-                directPayments=len(sends), allocatedRaw=str(allocated),
-                observedRaw=str(sum(int(p["raw"]) for p in sends)),
-                unextendedRaw=str(int(plan["raw"])-allocated),
-                feeBNBWei=str(sum(int(p["feeBNBWei"]) for p in sends)),
-                terminalShare=None, branches=branches,
-                method="Same-token observations only. Direct later sends use selected credits first, "
-                "FIFO per log. Other credits add no capacity. Reviewed stops and ambiguous branches "
-                "receive no onward allocation. Gross observations are not additional principal. "
-                "Fees cover listed sends only. One index cannot prove history, balances or provenance.")
+    require(allocated + unclassified + unresolved == int(first["directToken"]["allocatedRaw"]), "capacity")
+    out = dict(version="bnb-token-continuation/1", notice=WARNING, status="partial",
+               chainId=56, through=plan["through"], asset=asset, selectedRaw=plan["raw"],
+               directPayments=len(sends), allocatedRaw=str(allocated),
+               observedRaw=str(sum(int(p["raw"]) for p in sends)),
+               unextendedRaw=str(int(plan["raw"])-allocated),
+               feeBNBWei=str(sum(int(p["feeBNBWei"]) for p in sends)),
+               terminalShare=None, branches=branches,
+               method="Same-token observations only. Direct later sends use selected credits first, "
+               "FIFO per log. Other credits add no capacity. Reviewed stops and ambiguous branches "
+               "receive no onward allocation. Gross observations are not additional principal. "
+               "Fees cover listed sends only. One index cannot prove history, balances or provenance.")
+    if isolate_unclassified:
+        out["unclassifiedRaw"] = str(unclassified)
+    if provisional:
+        out["finality"] = "provisional"
+    return out
 
 
 def markdown(r):

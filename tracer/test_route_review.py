@@ -139,3 +139,71 @@ class RoutescanFirst(TestCase):
     def test_missing_state(self):
         with self.assertRaisesRegex(ValueError, "wallet state"):
             check_nonce([], dict(code=False, priorWei=1, nonceStart=None, nonceEnd=0))
+
+    def test_pagination_dedup_and_max_pages_cap(self):
+        def make_row(i):
+            return {"hash": ident(i + 1), "blockNumber": str(1 + i // 100), "transactionIndex": str(i % 100),
+                    "nonce": str(i), "from": A, "to": B, "value": "1"}
+
+        page1 = [make_row(i) for i in range(10000)]
+        # Boundary overlap: last row of page1 repeats as first row of page2.
+        page2 = [make_row(9999), make_row(10000), make_row(10001)]
+        t = ReviewTape(self.root, False, 5, paginate=True, max_pages=3)
+        t.pages[A] = {}
+        with patch.object(t, "ask", side_effect=[page1, page2]):
+            rows = t.history(A, "txlist", 1, 200)
+        self.assertEqual(len(rows), 10002)
+        meta = t.pages[A]["txlist"]
+        self.assertTrue(meta["shortPage"])
+        self.assertEqual(meta["pagesFetched"], 2)
+        self.assertEqual(meta["duplicatesDropped"], 1)
+
+        # Exhausting max_pages must still hold cleanly with explicit reason.
+        t_cap = ReviewTape(self.root, False, 5, paginate=True, max_pages=2)
+        t_cap.pages[A] = {}
+        full1 = [make_row(i) for i in range(10000)]
+        full2 = [make_row(10000 + i) for i in range(10000)]
+        with patch.object(t_cap, "ask", side_effect=[full1, full2]):
+            with self.assertRaisesRegex(ValueError, "max account pages exhausted"):
+                t_cap.history(A, "txlist", 1, 500)
+        self.assertFalse(t_cap.pages[A]["txlist"]["shortPage"])
+        self.assertEqual(t_cap.pages[A]["txlist"]["pagesFetched"], 2)
+
+    def test_provisional_cutoff_bypasses_age_gate_and_tags_output(self):
+        import time as _time
+        recent_ts = int(_time.time())
+        t = ReviewTape(self.root, False, 20, provisional=True)
+        seed_tx = dict(hash=ident(1), blockNumber=hex(100), blockHash=ident(100),
+                       transactionIndex="0x0", to=A, value="0x5", **{"from": B})
+        seed_rec = dict(transactionHash=ident(1), blockNumber=hex(100), blockHash=ident(100),
+                        transactionIndex="0x0", status="0x1", gasUsed="0x5208",
+                        effectiveGasPrice="0x1", to=A, logs=[], **{"from": B})
+        header = dict(number=hex(100), hash=ident(100), timestamp=hex(recent_ts))
+
+        def fake_rpc(method, *args):
+            if method == "eth_chainId":
+                return "0x1"
+            if method == "eth_blockNumber":
+                return hex(102)  # Only 2 blocks ahead — well below 64-block depth gate.
+            if method == "eth_getTransactionByHash":
+                return seed_tx
+            if method == "eth_getTransactionReceipt":
+                return seed_rec
+            raise AssertionError(method)
+
+        with patch.object(t, "rpc", side_effect=fake_rpc), \
+             patch.object(t, "blocks", side_effect=lambda nums: t.headers.update({100: header})):
+            credit = t.seed(ident(1), A, 100)
+            self.assertEqual(credit["raw"], 5)
+
+        # Strict default must reject the same recent cutoff.
+        t_strict = ReviewTape(self.root, False, 20, provisional=False)
+        with patch.object(t_strict, "rpc", side_effect=fake_rpc):
+            with self.assertRaisesRegex(ValueError, "wrong chain or cutoff"):
+                t_strict.seed(ident(1), A, 100)
+
+        # Provisional review() output tags finality="provisional".
+        self.assertEqual(self.invoke("prov", "--provisional"), 0)
+        report = json.loads((self.root/"prov/report.json").read_bytes())
+        self.assertEqual(report["routeReview"]["finality"], "provisional")
+

@@ -34,6 +34,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Mount tracer-backed v2 Incident & Defensive Scanner API (works without Neo4j or LLM keys)
+try:
+    from incident_api import create_fastapi_router as _create_v2_router
+except ImportError:
+    from backend.incident_api import create_fastapi_router as _create_v2_router
+
+_v2_router = _create_v2_router()
+if _v2_router is not None:
+    app.include_router(_v2_router)
+
 class InvestigationRequest(BaseModel):
     address: str
 

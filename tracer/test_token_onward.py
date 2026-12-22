@@ -112,3 +112,44 @@ class SecondWallet(unittest.TestCase):
         r = self.run_case()
         self.assertEqual((r["directPayments"], r["status"], r["branches"][0]["state"]),
                          (0, "partial", "unknown"))
+
+    def test_isolate_unclassified_debit_keeps_direct_allocation(self):
+        # Block 11 (tx 60) becomes delegated/excluded; blocks 14 (20) and 15 (90) remain valid direct sends.
+        # Selected credits: 40 (block 10) + 60 (block 13) = 100.
+        # Chronology: blk11 excluded consumes 40 -> blk14 allocates 20 (from blk13's 60) -> blk15 allocates 40.
+        self.t.blocks[1]["transactions"][0]["from"] = addr(8)
+        strict = self.run_case()
+        self.assertEqual((strict["directPayments"], strict["allocatedRaw"]), (2, "0"))
+        self.assertEqual(strict["branches"][0]["state"], "unknown")
+
+        iso = onward.review(
+            self.t, self.plan, dict(movements=self.t.parents, directToken=dict(allocatedRaw="100")),
+            isolate_unclassified=True, provisional=True, max_hops=6,
+        )
+        b, = iso["branches"]
+        self.assertEqual(b["state"], "isolated")
+        self.assertEqual(b["unclassifiedRaw"], "40")
+        self.assertEqual([p["allocatedRaw"] for p in b["payments"]], ["20", "40"])
+        self.assertEqual(iso["allocatedRaw"], "60")
+        self.assertEqual(iso["unclassifiedRaw"], "40")
+        self.assertEqual(iso["finality"], "provisional")
+        self.assertIn("ambiguous-debit", b["holds"])
+
+    def test_isolate_respects_reviewed_stop(self):
+        self.t.blocks[1]["transactions"][0]["from"] = addr(8)
+        self.plan["observeOnly"] = [addr(3)]
+        iso = onward.review(
+            self.t, self.plan, dict(movements=self.t.parents, directToken=dict(allocatedRaw="100")),
+            isolate_unclassified=True,
+        )
+        self.assertEqual(iso["allocatedRaw"], "0")
+        self.assertEqual(iso["unclassifiedRaw"], "0")
+        self.assertEqual(iso["branches"][0]["state"], "unknown")
+
+    def test_max_wallets_limit_enforced(self):
+        with self.assertRaisesRegex(ValueError, "wallet limit"):
+            onward.review(
+                self.t, self.plan, dict(movements=self.t.parents, directToken=dict(allocatedRaw="100")),
+                max_wallets=0,
+            )
+

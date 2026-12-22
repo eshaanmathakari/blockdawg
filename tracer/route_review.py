@@ -59,9 +59,13 @@ def check_payment(row, tx, receipt, header):
 class ReviewTape(Tape):
     route_review = True
 
-    def __init__(self, path, live, budget):
+    def __init__(self, path, live, budget, *, paginate=False, max_pages=10, provisional=False):
+        require(type(max_pages) is int and 1 <= max_pages <= 100, "invalid page limit")
         self.pages, self.headers, self.verified = {}, {}, {}
         self.used = set()
+        self.paginate = bool(paginate)
+        self.max_pages = max_pages
+        self.provisional = bool(provisional)
         super().__init__(path, live, budget, 1)
         require(self.calls <= budget and not self.down and all(r["status"] == 200
                 for r in self.cache.values()), "refusal or unresolved cached request")
@@ -101,10 +105,15 @@ class ReviewTape(Tape):
                 self.headers[b] = header
 
     def seed(self, h, owner, end):
-        require(number(self.rpc("eth_chainId")) == 1 and
-                0 < end < number(self.rpc("eth_blockNumber"))-64, "wrong chain or cutoff")
+        head = number(self.rpc("eth_blockNumber"))
+        require(number(self.rpc("eth_chainId")) == 1, "wrong chain or cutoff")
+        if self.provisional:
+            require(0 < end <= head, "wrong chain or cutoff")
+        else:
+            require(0 < end < head-64, "wrong chain or cutoff")
         self.blocks([end])
-        require(number(self.headers[end]["timestamp"]) <= time.time()-7*86400, "historical cutoff required")
+        if not self.provisional:
+            require(number(self.headers[end]["timestamp"]) <= time.time()-7*86400, "historical cutoff required")
         tx = self.rpc("eth_getTransactionByHash", h)
         b = number(tx["blockNumber"])
         require(tx["hash"] == h and 0 < b <= end and end-b <= 1_000_000, "seed outside window")
@@ -123,17 +132,59 @@ class ReviewTape(Tape):
         self.seed_pair = tx, receipt
         return credit
 
+    @staticmethod
+    def _row_identity(action, r):
+        if action == "tokentx":
+            return (r.get("hash"), r.get("blockNumber"), r.get("transactionIndex"),
+                    r.get("logIndex"), r.get("contractAddress"), r.get("from"), r.get("to"), r.get("value"))
+        if action == "txlistinternal":
+            return (r.get("hash"), r.get("blockNumber"), r.get("transactionIndex"),
+                    r.get("traceId"), r.get("from"), r.get("to"), r.get("value"))
+        return (r.get("hash"), r.get("blockNumber"), r.get("transactionIndex"),
+                r.get("nonce"), r.get("from"), r.get("to"), r.get("value"))
+
     def history(self, owner, action, start, end):
-        query = dict(module="account", action=action, address=owner, startblock=start,
-                     endblock=end, page=1, offset=10000, sort="asc")
-        rows = self.ask("Routescan", "?"+urlencode(query))
-        require(type(rows) is list and len(rows) <= 10000, "invalid account response")
-        self.pages[owner][action] = dict(rows=len(rows), shortPage=len(rows) < 10000)
-        require(len(rows) < 10000, "full account page, history incomplete")
-        for r in rows:
-            require(owner in (r["from"], r["to"]) and start <= number(r["blockNumber"]) <= end
-                    and re.fullmatch("0x[a-f0-9]{64}", r["hash"]), "outside account scope")
-        return rows
+        if not self.paginate:
+            query = dict(module="account", action=action, address=owner, startblock=start,
+                         endblock=end, page=1, offset=10000, sort="asc")
+            rows = self.ask("Routescan", "?"+urlencode(query))
+            require(type(rows) is list and len(rows) <= 10000, "invalid account response")
+            self.pages[owner][action] = dict(rows=len(rows), shortPage=len(rows) < 10000)
+            require(len(rows) < 10000, "full account page, history incomplete")
+            for r in rows:
+                require(owner in (r["from"], r["to"]) and start <= number(r["blockNumber"]) <= end
+                        and re.fullmatch("0x[a-f0-9]{64}", r["hash"]), "outside account scope")
+            return rows
+
+        deduped = []
+        seen_prev_pages = set()
+        duplicates = 0
+        for page in range(1, self.max_pages + 1):
+            query = dict(module="account", action=action, address=owner, startblock=start,
+                         endblock=end, page=page, offset=10000, sort="asc")
+            rows = self.ask("Routescan", "?"+urlencode(query))
+            require(type(rows) is list and len(rows) <= 10000, "invalid account response")
+            this_page = set()
+            for r in rows:
+                require(owner in (r["from"], r["to"]) and start <= number(r["blockNumber"]) <= end
+                        and re.fullmatch("0x[a-f0-9]{64}", r["hash"]), "outside account scope")
+                key = self._row_identity(action, r)
+                if key in seen_prev_pages:
+                    # Drop overlapping boundary row carried across consecutive pages.
+                    duplicates += 1
+                    continue
+                this_page.add(key)
+                deduped.append(r)
+            seen_prev_pages.update(this_page)
+            if len(rows) < 10000:
+                self.pages[owner][action] = dict(
+                    rows=len(deduped), shortPage=True, pagesFetched=page, duplicatesDropped=duplicates
+                )
+                return deduped
+        self.pages[owner][action] = dict(
+            rows=len(deduped), shortPage=False, pagesFetched=self.max_pages, duplicatesDropped=duplicates
+        )
+        raise ValueError("max account pages exhausted, history incomplete")
 
     def review_history(self, book, active, states, start, end):
         for owner in active:
@@ -209,6 +260,8 @@ class ReviewTape(Tape):
                                      otherHistory="unverified", externalTransactions=len(self.verified),
                                      observedNetworkFeesWei=str(sum(r["fee"] for r in self.verified.values())),
                                      verifiedHashes=sorted(self.verified))
+        if self.provisional:
+            report["routeReview"]["finality"] = "provisional"
         return report
 
 
@@ -222,6 +275,12 @@ def main():
     p.add_argument("--budget", type=int, default=5000)
     p.add_argument("--hops", type=int, default=8)
     p.add_argument("--floor", type=Fraction, default=Fraction(1, 1000))
+    p.add_argument("--paginate", action="store_true",
+                   help="fetch multiple Routescan pages with boundary deduplication")
+    p.add_argument("--max-pages", type=int, default=10,
+                   help="maximum Routescan pages per account action when --paginate is set")
+    p.add_argument("--provisional", action="store_true",
+                   help="allow recent unfinalized cutoffs and tag output as provisional")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--pin", help="SHA256 inventory, required for replay or an approved prefix")
     mode = p.add_mutually_exclusive_group(required=True)
@@ -230,7 +289,8 @@ def main():
     a = p.parse_args()
     out, path = a.out.absolute(), (a.live or a.replay).absolute()
     if not (re.fullmatch("0x[a-f0-9]{64}", a.tx) and address(a.recipient) and
-            0 < a.through < 2**63 and 1 <= a.budget <= 5000 and 1 <= a.hops <= 16 and 0 <= a.floor <= 1):
+            0 < a.through < 2**63 and 1 <= a.budget <= 5000 and 1 <= a.hops <= 16 and 0 <= a.floor <= 1
+            and 1 <= a.max_pages <= 100):
         p.error("invalid historical review scope")
     try:
         private(out.parent)
@@ -247,7 +307,8 @@ def main():
     out.mkdir(mode=0o700)
     t = None
     try:
-        t = ReviewTape(path, bool(a.live), a.budget)
+        t = ReviewTape(path, bool(a.live), a.budget,
+                       paginate=a.paginate, max_pages=a.max_pages, provisional=a.provisional)
         report = t.review(a.tx, a.recipient, a.through, a.hops, a.floor)
         report["routeReview"]["historyPin"] = fingerprint(path)
         text = markdown(report).replace("RPC cross-check sample", "Outgoing transactions checked")
@@ -260,6 +321,8 @@ def main():
         reason = str(exc) if isinstance(exc, ValueError) and re.fullmatch("[a-z ,]+", str(exc)) else "invalid or missing records"
         hold = dict(notice=WARNING, status="held", reason=reason, scope=LIMITS,
                     attempts=t.calls if t else None, pages=t.pages if t else {})
+        if a.provisional:
+            hold["finality"] = "provisional"
         try:
             hold["historyPin"] = fingerprint(path)
         except (ValueError, OSError):
