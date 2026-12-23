@@ -1,0 +1,222 @@
+{
+  "asset": "DEMO",
+  "chainId": 31337,
+  "conserved": true,
+  "filteredDustCount": 0,
+  "labelSetIds": [
+    "SYNTHETIC DEMO"
+  ],
+  "labelSources": [
+    "https://example.org/"
+  ],
+  "maxHops": 12,
+  "methods": {
+    "fifo": {
+      "conserved": true,
+      "coverageGaps": {
+        "gas_fees": {
+          "totalRaw": "0"
+        },
+        "hop_limit": {
+          "accounts": [],
+          "totalRaw": "0"
+        },
+        "still_in_wallet": {
+          "accounts": [],
+          "totalRaw": "0"
+        },
+        "unknown_service": {
+          "accounts": [
+            {
+              "address": "0x0000000000000000000000000000000000000005",
+              "amountRaw": "20",
+              "txCount": 1
+            }
+          ],
+          "totalRaw": "20"
+        },
+        "unserved_by_rpc": {
+          "accounts": [
+            {
+              "address": "0x0000000000000000000000000000000000000006",
+              "amountRaw": "20",
+              "reason": "Illustrative index timeout"
+            }
+          ],
+          "totalRaw": "20"
+        }
+      },
+      "edges": [
+        {
+          "asset": "DEMO",
+          "block": 3,
+          "fifoTaintedRaw": "60",
+          "from": "0x0000000000000000000000000000000000000002",
+          "haircutTaintedFraction": "30",
+          "hop": 1,
+          "location": "outer",
+          "raw": "60",
+          "to": "0x0000000000000000000000000000000000000004",
+          "tx": "0x0000000000000000000000000000000000000000000000000000000000000003",
+          "txIndex": 0
+        },
+        {
+          "asset": "DEMO",
+          "block": 4,
+          "fifoTaintedRaw": "20",
+          "from": "0x0000000000000000000000000000000000000002",
+          "haircutTaintedFraction": "10",
+          "hop": 1,
+          "location": "outer",
+          "raw": "20",
+          "to": "0x0000000000000000000000000000000000000005",
+          "tx": "0x0000000000000000000000000000000000000000000000000000000000000004",
+          "txIndex": 0
+        },
+        {
+          "asset": "DEMO",
+          "block": 5,
+          "fifoTaintedRaw": "20",
+          "from": "0x0000000000000000000000000000000000000002",
+          "haircutTaintedFraction": "10",
+          "hop": 1,
+          "location": "outer",
+          "raw": "20",
+          "to": "0x0000000000000000000000000000000000000006",
+          "tx": "0x0000000000000000000000000000000000000000000000000000000000000005",
+          "txIndex": 0
+        }
+      ],
+      "labeledTerminalShare": "3/5",
+      "labeledTerminalShareDecimal": "0.600000",
+      "labeledTerminalTotalRaw": "60",
+      "method": "fifo",
+      "terminals": [
+        {
+          "address": "0x0000000000000000000000000000000000000004",
+          "amountRaw": "60",
+          "category": "bridge",
+          "date": "2025-01-01",
+          "firstBlock": 3,
+          "label": "Example bridge",
+          "labelSetId": "SYNTHETIC DEMO",
+          "lastBlock": 3,
+          "share": "3/5",
+          "shareDecimal": "0.600000",
+          "source": "https://example.org/",
+          "txCount": 1
+        }
+      ],
+      "unobservedPriorCleanRaw": "100"
+    },
+    "haircut": {
+      "conserved": true,
+      "coverageGaps": {
+        "gas_fees": {
+          "totalRaw": "0"
+        },
+        "hop_limit": {
+          "accounts": [],
+          "totalRaw": "0"
+        },
+        "still_in_wallet": {
+          "accounts": [
+            {
+              "address": "0x0000000000000000000000000000000000000002",
+              "amountRaw": "50",
+              "hop": 0
+            }
+          ],
+          "totalRaw": "50"
+        },
+        "unknown_service": {
+          "accounts": [
+            {
+              "address": "0x0000000000000000000000000000000000000005",
+              "amountRaw": "10",
+              "txCount": 1
+            }
+          ],
+          "totalRaw": "10"
+        },
+        "unserved_by_rpc": {
+          "accounts": [
+            {
+              "address": "0x0000000000000000000000000000000000000006",
+              "amountRaw": "10",
+              "reason": "Illustrative index timeout"
+            }
+          ],
+          "totalRaw": "10"
+        }
+      },
+      "edges": [
+        {
+          "asset": "DEMO",
+          "block": 3,
+          "fifoTaintedRaw": "60",
+          "from": "0x0000000000000000000000000000000000000002",
+          "haircutTaintedFraction": "30",
+          "hop": 1,
+          "location": "outer",
+          "raw": "60",
+          "to": "0x0000000000000000000000000000000000000004",
+          "tx": "0x0000000000000000000000000000000000000000000000000000000000000003",
+          "txIndex": 0
+        },
+        {
+          "asset": "DEMO",
+          "block": 4,
+          "fifoTaintedRaw": "20",
+          "from": "0x0000000000000000000000000000000000000002",
+          "haircutTaintedFraction": "10",
+          "hop": 1,
+          "location": "outer",
+          "raw": "20",
+          "to": "0x0000000000000000000000000000000000000005",
+          "tx": "0x0000000000000000000000000000000000000000000000000000000000000004",
+          "txIndex": 0
+        },
+        {
+          "asset": "DEMO",
+          "block": 5,
+          "fifoTaintedRaw": "20",
+          "from": "0x0000000000000000000000000000000000000002",
+          "haircutTaintedFraction": "10",
+          "hop": 1,
+          "location": "outer",
+          "raw": "20",
+          "to": "0x0000000000000000000000000000000000000006",
+          "tx": "0x0000000000000000000000000000000000000000000000000000000000000005",
+          "txIndex": 0
+        }
+      ],
+      "labeledTerminalShare": "3/10",
+      "labeledTerminalShareDecimal": "0.300000",
+      "labeledTerminalTotalRaw": "30",
+      "method": "haircut",
+      "terminals": [
+        {
+          "address": "0x0000000000000000000000000000000000000004",
+          "amountRaw": "30",
+          "category": "bridge",
+          "date": "2025-01-01",
+          "firstBlock": 3,
+          "label": "Example bridge",
+          "labelSetId": "SYNTHETIC DEMO",
+          "lastBlock": 3,
+          "share": "3/10",
+          "shareDecimal": "0.300000",
+          "source": "https://example.org/",
+          "txCount": 1
+        }
+      ],
+      "unobservedPriorCleanRaw": "100"
+    }
+  },
+  "reportSha256": "39c16a6be027081436f3c54a83c76eebe90b76fe9109f58800ed2924b689e6d2",
+  "seedPrincipalRaw": "100",
+  "seedTxCount": 1,
+  "sliceSha256": "10b7e9f92c3e857617c3f82372a86e66c2488af868f29a5c232002b0babb87c2",
+  "version": "dual-trace-report/1"
+}

@@ -1,0 +1,193 @@
+.arenaView {
+  color: #dbe6fa;
+  font:
+    14px/1.6 system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.arenaView p {
+  color: #b3c3dc;
+  margin: 10px 0;
+}
+.arenaView .notice {
+  display: block;
+  background: #342c20;
+  color: #ffe3a1;
+  border: 1px solid #80612c;
+  padding: 12px 16px;
+  border-radius: 10px;
+  font-weight: 650;
+}
+.arenaView strong,
+.arenaView h2,
+.arenaView h3 {
+  color: white;
+  font-weight: 620;
+}
+.arenaView h2 {
+  font-size: 21px;
+  margin-bottom: 6px;
+  letter-spacing: -0.025em;
+}
+.arenaView h3 {
+  font-size: 15px;
+}
+.arenaView section {
+  margin: 36px 0;
+}
+.arenaView .pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin: 14px 0;
+}
+.arenaView article,
+.arenaView .gap {
+  padding: 19px;
+  border: 1px solid #273756;
+  border-radius: 12px;
+  background: #0f1a31;
+}
+.arenaView .big {
+  display: block;
+  font-size: 32px;
+  letter-spacing: -0.04em;
+  font-weight: 600;
+  color: #a5bcff;
+}
+.arenaView article + article .big,
+.arenaView a,
+.arenaView .verified {
+  color: #67ebd1;
+}
+.arenaView .track {
+  background: #263550;
+  border-radius: 8px;
+  height: 8px;
+  overflow: hidden;
+  margin-top: 6px;
+}
+.arenaView .track div {
+  background: #789aff;
+  height: 100%;
+  border-radius: inherit;
+}
+.arenaView .secondary div {
+  background: #38cfbb;
+}
+.arenaView .tags,
+.arenaView .toolbar {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  margin: 14px 0;
+}
+.arenaView .tags > *,
+.arenaView .tag,
+.arenaView button,
+.arenaView .search {
+  border: 1px solid #2a3b57;
+  border-radius: 7px;
+  background: #101d35;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+.arenaView .tag {
+  padding: 2px 5px;
+  color: #bfccff;
+}
+.arenaView .digest {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.arenaView .digest button {
+  padding: 4px;
+  background: none;
+  border: none;
+}
+.arenaView .digest code {
+  font-size: 12px;
+}
+.arenaView button,
+.arenaView summary {
+  cursor: pointer;
+}
+.arenaView button:hover,
+.arenaView summary:hover {
+  color: #72ffd8;
+}
+.arenaView button:disabled {
+  opacity: 0.4;
+  cursor: auto;
+}
+.arenaView .scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid #273756;
+  border-radius: 10px;
+}
+.arenaView table {
+  font-size: 13px;
+  width: 100%;
+  text-align: left;
+}
+.arenaView :is(th, td) {
+  padding: 13px 14px;
+  min-width: 110px;
+  max-width: 290px;
+  border-bottom: 1px solid #243454;
+  vertical-align: top;
+}
+.arenaView th {
+  color: #c6d3ed;
+  background: #15213c;
+  white-space: nowrap;
+  font-weight: 520;
+}
+.arenaView td:first-child,
+.arenaView td:has(.digest) {
+  min-width: 178px;
+}
+.arenaView small {
+  color: #a4b6d0;
+  font-size: 12px;
+  display: block;
+}
+.arenaView a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.arenaView a svg {
+  display: inline;
+}
+.arenaView .gap {
+  padding: 13px 16px;
+  margin: 8px 0;
+}
+.arenaView .gap .pair {
+  margin: 6px 0;
+  font-size: 13px;
+}
+.arenaView .gap h3 {
+  margin: 12px 0;
+}
+.arenaView .toolbar {
+  align-items: center;
+  justify-content: flex-end;
+}
+.arenaView .search {
+  width: min(470px, 100%);
+  margin-bottom: 14px;
+  padding: 12px;
+}
+@media (max-width: 640px) {
+  .arenaView .pair {
+    grid-template-columns: 1fr;
+  }
+  .arenaView .big {
+    font-size: 26px;
+  }
+}

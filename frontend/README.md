@@ -1,36 +1,41 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# BlockDawg forensic showcase and evidence viewer
 
-## Getting Started
+Run locally with Node 22.18+ from this directory.
 
-First, run the development server:
-
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+node --experimental-strip-types --test tests/*.test.mjs
+NEXT_TELEMETRY_DISABLED=1 npm run build
+NEXT_TELEMETRY_DISABLED=1 node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+1. Open [the showcase](http://127.0.0.1:3000/). The Replay Arena snapshot contains fixed project figures. The browser does not recompute those benchmarks.
+2. Choose **Explore demo** for a small, fictional chain 31337 report. It includes an illustrative example.org citation. In this example, 100 selected units and 100 other units fund a transfer of 60. FIFO assigns 60 selected units to that payment and proportional Haircut assigns 30.
+3. Open [Evidence](http://127.0.0.1:3000/evidence) and choose a local JSON file. Web Crypto needs localhost or a secure context. File reading and verification run in the browser, without an upload, backend, API key or wallet. Following a citation or transaction link opens an external website. Only follow links you trust.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Make a dual report
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+With Python 3.12 and an existing pinned historical ETH slice, run these commands from the repository root. Use new output paths outside Git. See [Arena instructions](../tracer/ARENA.md) for the producer workflow.
 
-## Learn More
+```sh
+python3 -B -S -m tracer.protocol_labels --out /tmp/arena-labels.json
+python3 -B -S -m tracer.dual_accounting \
+  --slice /tmp/slice.json.gz --labels /tmp/arena-labels.json \
+  --asset ETH --haircut-mode scaled --out /tmp/dual.json
+```
 
-To learn more about Next.js, take a look at the following resources:
+Choose `/tmp/dual.json` in the viewer. Compare destination amounts, expand a coverage gap or filter transfers by hash or address. Deltas are Haircut minus FIFO in raw units. Multiple hops can carry the same principal. Summing edge amounts would count it repeatedly.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## What the browser can verify
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+The worker recomputes SHA-256 over the producer's sorted, compact, ASCII-escaped JSON projection. A matching embedded digest checks integrity only. Anyone able to alter the file can also replace its digest. Check the full digest against a separately trusted record. References to other files, including a slice, remain unverified.
 
-## Deploy on Vercel
+| Format | Digest scope | Other checks and limits |
+| --- | --- | --- |
+| `dual-trace-report/1` | All fields except `reportSha256` | Exact BigInt rational checks of both terminal sums, account breakdowns, shares and principal conservation across reported gaps. The viewer checks duplicated edge lists agree. It does not rerun the allocation algorithm. |
+| `real-hack-scorecard/1` | Excludes `scorecardSha256` and `reproduceCommand` | Checks ratios and totals. Compare overall and non-circular metrics. Use the supplied sample of up to 30 edges for manual review. Its selection and the underlying references cannot be verified from this file alone. |
+| `arena-scorecard/1` | Stable aggregate and entries under `arenaScorecardSha256`. Excludes per-row and total timing, budget outcome and integrity gate result. | Shows reported coverage, cluster recall, circularity and exceptions. The budget itself is covered. Aggregate rows cannot prove the underlying reports. |
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Inputs are bounded to 96 MB, 100,000 edges per method, 5,000 terminals per method and 2,000 Arena rows. Tables show up to 50 rows at once. Fractions allow up to 4,096 digits per component, with separate work limits for intermediate denominators and canonical JSON. Exceeding a limit rejects the file. Large files still require memory for decoding and hashing. Earlier packets, ledgers and revisions keep their existing checks and smaller limits.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Percentages are rounded for display. Conservation accounts for the selected amount within each model. It cannot establish complete history, coin provenance or ownership. A wallet residual is a model balance at cutoff. Check the content and date of every citation independently.
