@@ -41,20 +41,72 @@ python3 -B -S -m tracer.ronin_capture \
   --out /tmp/arena-slices/ronin-full.json.gz
 ```
 
-For standard Replay Arena windows (`30m`, `48h`, `extended`):
+For a bounded native-ETH run, use the reviewed seed and recipient for both
+windows. Use an empty private checkpoint directory outside the checkout and
+keep it for the second run. Commands below use the block-based windows above.
 
 ```sh
-python3 -B -S -m tracer.arena_capture \
-  --incident bybit-2025 \
-  --seed-tx 0xb61413c495fdad6114a7aa863a00b2e3c28945979a10885b12b30316ea9f072c \
-  --seed-address 0x47666fab8bd0ac7003bce3f5c3585383f09486e2 \
-  --window 48h \
-  --out /tmp/arena-slices/bybit-48h.json.gz
+work=$(mktemp -d /tmp/arena.XXXXXXXX)
+python3 -B -S -m tracer.protocol_labels --out "$work/labels.json"
+capture() {
+  window=$1
+  shift
+  python3 -B -S -m tracer.arena_capture \
+    --incident "$INCIDENT" --seed-tx "$SEED_TX" --seed-address "$RECIPIENT" \
+    --window "$window" --actions txlist,txlistinternal \
+    --max-addresses 300 --max-hops 10 --max-txs 5000 --min-expand-wei 10000000000000000 \
+    --workers 24 --checkpoint-dir "$work/cache" --max-pages 7 --event-checks 6 \
+    --index-timeout 24 --index-retries 1 --out "$work/$window.json.gz" "$@" &&
+  python3 -B -S -m tracer.dual_accounting --slice "$work/$window.json.gz" \
+    --asset ETH --haircut-mode scaled --labels "$work/labels.json" --out "$work/$window-report.json"
+}
+capture extended
+# Set EXTENDED_END to cutoffBlock from the preceding capture.
+capture 48h --reuse-through "$EXTENDED_END"
 ```
 
-Every capture logs `providerProvenance` and `unservedAccounts` so RPC timeouts,
-archive limits, or `offset=10000` truncations are never silently disguised as zero
-activity.
+- Restart with identical options to rebuild the priority queue from cached successful
+  requests. Failed attempts preserve their gap status for offline use only. Add `--offline` to forbid network access. Preserve prior outputs before
+  rerunning. Checkpoint misses remain visible and can change a partial slice pin.
+  Use `--offline-index` to freeze the Routescan checkpoint while still fetching
+  missing receipt, trace and code evidence via dRPC. Full offline takes precedence.
+  For exact accounting replay, rerun only the dual command on the original slice.
+  `--reuse-through` filters **unsaturated** cached histories with the same start
+  block and query settings to the shorter cutoff. Code is checked at the new cutoff.
+- Keyless Routescan uses at most two starts per second across workers. Run one
+  process at a time and respect the shared 10,000 daily allowance across runs.
+  The local per-process ceiling is 9,500 attempts per provider. Retries share
+  provider backoff, honor Retry-After, and stop on access refusal or excessive
+  cooldown. Workers overlap latency only. CLI HTTP counts include retries and
+  speculative reads. `indexRequests` counts logical history reads for visited
+  accounts including cache hits and range probes.
+- At the offset ceiling (default 10,000), replace a full page with disjoint
+  ranges. `--max-pages` counts probes per account and action. Single-block
+  saturation or exhaustion leaves a gap. `addressesWithRequestedHistory` counts
+  usable index results, never proof of comprehensive history. Internal rows
+  without a transaction position borrow a matching transaction index when
+  available, otherwise retain the legacy zero fallback. See
+  `transactionsMissingIndex` for ordering uncertainty. `index:` locations are
+  local occurrence ranks, not verified log or trace paths.
+- Queue priority is aggregate observed incoming wei, not attributed principal.
+  Non-seed accounts above the distinct-transaction ceiling stop at
+  `unknown_service`. Known infrastructure never expands. Below the ceiling,
+  bytecode alone does not prevent expansion. Unserved history, address budget
+  and below-floor stops have separate reasons within `unserved_by_rpc`.
+  `still_in_wallet` denotes a modeled residual including expanded contracts.
+  It cannot establish control or inactivity.
+- A terminal denotes an observed transfer to a sourced protocol address.
+  New native THORChain v4.1.1 records require a matching historical deposit
+  method, input prefix and index description or a matched deposit event.
+  Payouts, ambiguous directions and contradictory sampled receipts stay in
+  `unknown_service`. Counts by operation include all observed traffic. Earlier
+  slices without direction metadata retain address-based behavior.
+  No destination-chain completion is inferred. Swap hops do not become
+  terminals when exported. `--event-checks N` (0–100) records a bounded
+  receipt sample for native THORChain deposits and WETH withdrawals, with
+  successful call ancestry for internal value. These annotations never create
+  new transfers, infer exchanges between assets, or credit a memo as a second
+  terminal. The two accounting methods model flows, not coin provenance.
 
 ### 3. Run side-by-side FIFO + Haircut accounting
 

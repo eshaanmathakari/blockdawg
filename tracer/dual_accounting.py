@@ -180,6 +180,10 @@ def _location_sort_key(location: str) -> tuple[int, tuple[int, ...], str]:
         tail = location[4:]
         if tail.isdigit():
             return (1, (int(tail),), location)
+    if location.startswith("internal:"):
+        parts = location[9:].replace("_", ".").split(".")
+        if all(p.isdigit() for p in parts):
+            return (2, tuple(map(int, parts)), location)
     if location.startswith("trace:"):
         parts = location[6:].split(".")
         if parts and all(p.isdigit() for p in parts):
@@ -238,10 +242,12 @@ def _extract_unserved(slice_data: Mapping[str, Any]) -> dict[str, str]:
                     item.get("reason") or item.get("status") or "unserved_by_rpc"
                 )
     for prov in slice_data.get("providerProvenance", ()) or ():
-        if not isinstance(prov, Mapping):
+        if not isinstance(prov, Mapping) or prov.get("supplemental") is True:
             continue
         status = prov.get("status")
         addr = prov.get("address")
+        if prov.get("limitNote") == "activity ceiling":
+            continue
         if status in UNSERVED_PROVENANCE_STATUSES and isinstance(addr, str) and _ADDR_RE.fullmatch(addr.lower()):
             norm = addr.lower()
             note = str(prov.get("limitNote") or status)
@@ -347,6 +353,7 @@ def _extract_slice_components(
             "to": _norm_addr(t["to"], "transfer to"),
             "asset": t_asset,
             "raw": _raw_int(t.get("raw", t.get("rawAmount")), "transfer raw", allow_zero=True),
+            "routerOperation": t.get("routerOperation"),
             "gasFeeWei": _raw_int(gas_raw, "gasFeeWei", allow_zero=True) if gas_raw is not None else 0,
         })
 
@@ -523,6 +530,20 @@ def trace_dual(
     chain_id, slice_pin, target_asset, seeds, transfers = _extract_slice_components(slice_data, asset)
     unserved_reasons = _extract_unserved(slice_data)
     contract_addrs = _extract_contract_flags(slice_data)
+    # A bytecode observation is not a service label. Keep legacy slices unchanged.
+    expanded = {_norm_addr(a) for a in slice_data.get("expandedContracts", ())}
+    infrastructure = {_norm_addr(a) for a in slice_data.get("infrastructureStops", ())}
+    depth_stops = {_norm_addr(a) for a in slice_data.get("depthStops", ())}
+    _require(expanded <= contract_addrs and not expanded & infrastructure, "invalid intermediary metadata")
+    contract_addrs = (contract_addrs - expanded) | infrastructure
+    # Other accounts' histories may contain incidental debits of a stopped account.
+    # Do not spend its parked principal through those observations.
+    blocked = infrastructure | depth_stops | set(slice_data.get("unexpandedAccounts", ()))
+    for address in slice_data.get("unverifiedStops", ()):
+        labels.pop(_norm_addr(address), None)
+    for a, meta in terminal_labels.items():
+        if meta.get("role") == "swap_hop":
+            labels.pop(_norm_addr(a), None)
     out_of_coverage_chains = _extract_out_of_coverage_chains(slice_data)
     is_native_eth = target_asset == "ETH"
 
@@ -573,15 +594,9 @@ def trace_dual(
             if block > st["lastBlock"]:
                 st["lastBlock"] = block
 
-    seed_principal = 0
-    seed_tx_keys: set[tuple[str, str, int]] = set()
-    seed_txs: set[str] = set()
-    for s in seeds:
+    def credit_seed(s):
         amt = s["raw"]
         to_addr = s["to"]
-        seed_principal += amt
-        seed_txs.add(s["tx"])
-        seed_tx_keys.add((s["tx"], to_addr, amt))
         hc_seed_amt = (amt * HAIR_SCALE) if use_scaled else Fraction(amt)
         if to_addr in labels:
             _record_terminal(fifo_term, fifo_term_stats, to_addr, Fraction(amt), s["block"])
@@ -654,9 +669,16 @@ def trace_dual(
         hc_clean[addr] = c_bal - c_out
         return t_out, c_out, Fraction(0), hc_hop[addr]
 
+    # Insert seed lots at their ledger positions. Earlier debits cannot spend
+    # later deposits, even when multiple reviewed credits share an account.
+    def seed_key(t):
+        return t["tx"], t["location"], t["to"], t["raw"]
+    seed_keys = {seed_key(s) for s in seeds}
+    _require(len(seed_keys) == len(seeds), "duplicate seed credit")
+    seed_principal = sum(s["raw"] for s in seeds)
     transfers_sorted = sorted(
-        transfers,
-        key=lambda t: (t["block"], t["txIndex"], _location_sort_key(t["location"]), t["tx"], t["from"], t["to"], t["raw"]),
+        [t for t in transfers if seed_key(t) not in seed_keys] + seeds,
+        key=lambda t: (t["block"], t["txIndex"], _location_sort_key(t["location"]), t["tx"], t["from"] or "", t["to"], t["raw"]),
     )
 
     edges: list[dict[str, Any]] = []
@@ -664,16 +686,22 @@ def trace_dual(
     tx_counts: Counter[str] = Counter()
     filtered_dust = 0
 
+    fifo_unknown: dict[str, Fraction] = defaultdict(Fraction)
+    hc_unknown: dict[str, Fraction] = defaultdict(Fraction)
     for t in transfers_sorted:
+        if seed_key(t) in seed_keys:
+            credit_seed(t)
+            continue
         tx_hash = t["tx"]
         src, dst = t["from"], t["to"]
         raw = t["raw"]
         gas_fee = t["gasFeeWei"] if is_native_eth else 0
 
-        # Skip seed deposit entries themselves so principal is never double-credited.
-        if (tx_hash, dst, raw) in seed_tx_keys or tx_hash in seed_txs:
-            if (tx_hash, dst, raw) in seed_tx_keys:
-                continue
+        if src in blocked:
+            if raw and dst != src and dst not in labels:
+                fifo_q[dst].append(["clean", raw, 0])
+                hc_clean[dst] += raw * HAIR_SCALE if use_scaled else Fraction(raw)
+            continue
 
         if raw > 0 and min_raw > 0 and raw < min_raw:
             filtered_dust += 1
@@ -684,12 +712,17 @@ def trace_dual(
 
         # 1. Process value transfer (skipping self-transfers for balance changes).
         if raw > 0 and src != dst and src not in labels:
+            # A sourced bidirectional router address alone cannot establish
+            # a deposit. Legacy slices have no operation metadata.
+            held = dst in labels and t["routerOperation"] not in (None, "deposit-call", "deposit-event")
             # FIFO
             ft_out, fc_out, f_unobs, f_hop = _fifo_consume(src, raw)
             fifo_unobserved_clean += f_unobs
             if ft_out > 0:
                 next_hop = f_hop + 1
-                if dst in labels:
+                if held:
+                    fifo_unknown[dst] += ft_out
+                elif dst in labels:
                     _record_terminal(fifo_term, fifo_term_stats, dst, Fraction(ft_out), t["block"])
                 elif next_hop >= max_hops:
                     fifo_stopped[dst].append(["tainted", ft_out, next_hop])
@@ -704,7 +737,9 @@ def trace_dual(
             hc_unobserved_clean += h_unobs
             if ht_out > 0:
                 next_h_hop = h_hop + 1
-                if dst in labels:
+                if held:
+                    hc_unknown[dst] += _to_frac(ht_out)
+                elif dst in labels:
                     _record_terminal(hc_term, hc_term_stats, dst, ht_out, t["block"])
                 elif next_h_hop >= max_hops:
                     hc_stopped_tainted[dst].append((ht_out, next_h_hop))
@@ -727,6 +762,7 @@ def trace_dual(
                     "to": dst,
                     "asset": target_asset,
                     "raw": str(raw),
+                    **({"routerOperation": t["routerOperation"]} if t["routerOperation"] else {}),
                     "fifoTaintedRaw": str(ft_out),
                     "haircutTaintedFraction": _fmt_frac(_to_frac(ht_out)),
                     "hop": edge_hop,
@@ -745,7 +781,6 @@ def trace_dual(
 
     # 3. Bucket remaining FIFO tainted lots cleanly (zero drift).
     fifo_unserved: dict[str, Fraction] = defaultdict(Fraction)
-    fifo_unknown: dict[str, Fraction] = defaultdict(Fraction)
     fifo_wallet: dict[str, tuple[Fraction, int]] = {}
     fifo_hop_lim: dict[str, tuple[Fraction, int]] = {}
 
@@ -767,8 +802,15 @@ def trace_dual(
         amt = Fraction(sum(item[1] for item in tainted_lots))
         m_hop = max(item[2] for item in tainted_lots)
         bucket = _classify_remaining(addr, labels, unserved_reasons, contract_addrs, tx_counts, unknown_service_tx_threshold)
+        if addr in depth_stops and addr not in unserved_reasons:
+            bucket = "hop_limit"
+        elif addr in expanded and bucket == "unknown_service":
+            bucket = "still_in_wallet"
         if bucket == "unserved_by_rpc":
             fifo_unserved[addr] += amt
+        elif bucket == "hop_limit":
+            prev_a, prev_h = fifo_hop_lim.get(addr, (Fraction(0), 0))
+            fifo_hop_lim[addr] = (prev_a + amt, max(prev_h, m_hop))
         elif bucket == "unknown_service":
             fifo_unknown[addr] += amt
         else:
@@ -777,7 +819,6 @@ def trace_dual(
 
     # 4. Bucket remaining Haircut tainted balances cleanly (zero drift).
     hc_unserved: dict[str, Fraction] = defaultdict(Fraction)
-    hc_unknown: dict[str, Fraction] = defaultdict(Fraction)
     hc_wallet: dict[str, tuple[Fraction, int]] = {}
     hc_hop_lim: dict[str, tuple[Fraction, int]] = {}
     hc_term_frac: dict[str, Fraction] = {a: _to_frac(v) for a, v in hc_term.items()}
@@ -800,8 +841,15 @@ def trace_dual(
         amt = _to_frac(raw_amt)
         m_hop = hc_hop[addr]
         bucket = _classify_remaining(addr, labels, unserved_reasons, contract_addrs, tx_counts, unknown_service_tx_threshold)
+        if addr in depth_stops and addr not in unserved_reasons:
+            bucket = "hop_limit"
+        elif addr in expanded and bucket == "unknown_service":
+            bucket = "still_in_wallet"
         if bucket == "unserved_by_rpc":
             hc_unserved[addr] += amt
+        elif bucket == "hop_limit":
+            prev_a, prev_h = hc_hop_lim.get(addr, (Fraction(0), 0))
+            hc_hop_lim[addr] = (prev_a + amt, max(prev_h, m_hop))
         elif bucket == "unknown_service":
             hc_unknown[addr] += amt
         else:
@@ -927,6 +975,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     slice_data = _load_json_file(args.slice_path)
+    if slice_data.get("version") == "historical-graph-slice/1" and "sliceSha256" in slice_data:
+        body = {k: v for k, v in slice_data.items() if k != "sliceSha256"}
+        _require(sha256_hex(body) == str(slice_data["sliceSha256"]).removeprefix("0x"), "slice pin mismatch")
     labels_data = _extract_labels_mapping(_load_json_file(args.labels))
     report = trace_dual(
         slice_data,

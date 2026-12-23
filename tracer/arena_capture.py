@@ -15,6 +15,8 @@ or ``.json.gz``) consumable directly by ``tracer/dual_accounting.py`` and
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import re
 from collections import Counter
 import heapq
 import json
@@ -27,6 +29,9 @@ if _TRACER_DIR not in sys.path:
     sys.path.insert(0, _TRACER_DIR)
 
 import ronin_capture as rc
+import arena_events
+from arena_reads import Readers
+from protocol_labels import list_roles
 
 # Standard Ethereum mainnet (~12s/block) evaluation windows.
 WINDOW_BLOCKS: dict[str, int] = {
@@ -42,6 +47,7 @@ PUBLIC_BRIDGE_ROUTER_STOPS: dict[str, str] = {
     "0xf5e10380213880111522dd0efd3dbb45b9f62bcc": "Chainflip Vault",
     "0x5c7bcd6e7de5423a257d81b442095a1a6ced35c5": "Across V3 SpokePool",
     "0xbd3fa81b58ba92a82136038b25adec7066af3155": "Circle CCTP TokenMessenger V1",
+    "0x28b5a0e9c621a5badaa536219b3a228c8168cf5d": "Circle CCTP TokenMessenger V2",
     "0x3ee18b2214aff97000d974cf647e7c347e8fa585": "Wormhole Token Bridge",
     "0x8731d54e9d02c286767d56ac03e8037c07e01e98": "Stargate Router",
 }
@@ -84,7 +90,52 @@ def resolve_seed_block(
     tx_obj, status, note = rpc_call("eth_getTransactionByHash", [norm_tx])
     if status != "complete" or not isinstance(tx_obj, dict) or not tx_obj.get("blockNumber"):
         raise ValueError(f"unable to resolve seed tx {norm_tx}: status={status} note={note}")
+    if tx_obj.get("hash") != norm_tx:
+        raise ValueError("seed hash disagreement")
     return int(str(tx_obj["blockNumber"]), 0), tx_obj
+
+
+def _history(fetch, action, addr, start, end, size, max_requests, activity_cap=None):
+    """Replace saturated parent ranges with disjoint children. Never merge a prefix twice."""
+    pending = [(start, end)]
+    rows, reads = [], []
+    observed = {}
+    while pending:
+        lo, hi = pending.pop()
+        if len(reads) == max_requests:
+            return rows, "truncated", "range split limit", reads
+        page, status, note = fetch(action, addr, lo, hi, 1, size)
+        full = status in ("complete", "truncated") and len(page) >= size
+        reads.append((lo, hi, "truncated" if full else status, len(page), note))
+        try:
+            if any(not lo <= int(str(r["blockNumber"]), 0) <= hi for r in page):
+                return rows, "error", "index ignored range", reads
+            for row in page:
+                tx = rc._norm_hash(row.get("hash") or row.get("transactionHash"))
+                observed.setdefault(tx, row)
+        except (AttributeError, TypeError, KeyError, ValueError):
+            return rows, "error", "invalid index record", reads
+        if activity_cap and len(observed) > activity_cap:
+            # Unique tx lower bound across overlapping split probes. Never
+            # ingest the parent prefix or treat this as a complete history.
+            return list(observed.values()), "truncated", "activity ceiling", reads
+        if full and lo < hi:
+            mid = (lo + hi) // 2
+            pending.extend([(mid + 1, hi), (lo, mid)])
+            continue
+        if full or status != "complete":
+            return rows, "truncated" if full else status, note or "single block saturated", reads
+        rows.extend(page)
+    return rows, "complete", "", reads
+
+
+def _prefetch(pool, queue, limit, submit):
+    # Each task reads one account independently. Commit only in priority order.
+    for addr in queue:
+        if addr not in pool:
+            if len(pool) >= limit:
+                break
+            pool[addr] = submit(addr)
 
 
 def capture_arena_slice(
@@ -103,7 +154,10 @@ def capture_arena_slice(
     stop_addresses: Sequence[str] | set[str] | frozenset[str] = ARENA_DEFAULT_STOP_ADDRESSES,
     extra_stop_addresses: Sequence[str] | set[str] | frozenset[str] = (),
     max_hops: int = 6,
-    max_addresses: int = 120,
+    max_addresses: int = 300,
+    workers: int = 1,
+    max_pages: int = 31,
+    event_checks: int = 0,
     max_txs_per_address: int = 2000,
     page_size: int = 10000,
     min_expand_wei: int = 10**16,
@@ -153,133 +207,214 @@ def capture_arena_slice(
     dropped_unwatched_tokens = 0
 
     candidate_inflow: Counter[str] = Counter({seed_addr: 1})
+    # Keep incomparable raw units out of ETH priority. Other assets still get a queue slot.
+    token_recipients = set()
     candidate_hop: dict[str, int] = {seed_addr: 0}
     heap: list[tuple[int, int, str]] = [(-1, 0, seed_addr)]
 
-    while heap and len(visited) < max_addresses:
-        neg_val, hop, addr = heapq.heappop(heap)
-        if addr in visited:
-            continue
-        if addr != seed_addr and addr in stops:
-            stopped_terminal.add(addr)
-            continue
-        if hop > max_hops:
-            stopped_depth.add(addr)
-            continue
-        if -neg_val < candidate_inflow[addr]:
-            heapq.heappush(heap, (-candidate_inflow[addr], candidate_hop[addr], addr))
-            continue
+    expanded_contracts = set()
+    split_requests = 0
+    infrastructure = set(rc.INFRA_STOP_CONTRACTS) | set(list_roles()["swap_hop"])
+    infrastructure_stops = set()
+    stops |= infrastructure
+    unchecked_stops = set()
+    if not 0 <= event_checks <= 100:
+        raise ValueError("invalid receipt sample size")
+    if not 1 <= workers <= 32 or not 1 <= page_size <= 10000 or max_pages < 1:
+        raise ValueError("invalid worker, page size or split budget")
+    if min(max_hops, max_addresses, max_txs_per_address) < 1:
+        raise ValueError("positive hop, address and activity limits required")
+    if not actions or len(set(actions)) != len(actions) or set(actions) - {"txlist", "txlistinternal", "tokentx"}:
+        raise ValueError("invalid history actions")
+    pending = {}
+    seen_payments = set()
+    incomplete_accounts = set()
+    positions = {}
+    conflicts = {}
+    missing_positions = set()
+    index_locations = set()
 
-        visited.add(addr)
-        if progress is not None:
-            hint = candidate_inflow[addr] // 10**18 if addr != seed_addr else 0
-            progress(f"[{incident}/{window}] [{len(visited)}/{max_addresses}] hop={hop} {addr} (~{hint} units)")
+    def submit(account):
+        jobs = {}
+        if check_code_hashes and rpc_call:
+            jobs["code"] = executor.submit(rpc_call, "eth_getCode", [account, hex(to_block)])
+        for method in actions:
+            jobs[method] = executor.submit(_history, index_fetch, method, account, from_block,
+                                           to_block, page_size, max_pages,
+                                           None if account == seed_addr else max_txs_per_address)
+        return jobs
 
-        if check_code_hashes and rpc_call is not None and addr not in contract_flags:
-            code_res, code_status, code_note = rpc_call("eth_getCode", [addr, hex(to_block)])
-            provenance.append(
-                rc._make_provenance(
-                    "dRPC", "eth_getCode", addr, to_block, to_block, code_status,
-                    rows_returned=1 if code_res is not None else 0, limit_note=code_note,
-                )
-            )
-            if code_status == "complete" and isinstance(code_res, str):
-                is_contract = code_res.lower() not in ("0x", "0x0", "")
-                contract_flags[addr] = is_contract
-                if is_contract:
-                    known_code_hashes[addr] = rc.sha256_hex(code_res.lower().encode("utf-8"))
-                    if addr != seed_addr:
-                        stopped_terminal.add(addr)
-                        continue
+    def gap(account, method, status, reason, provider="Routescan"):
+        unserved_map[(account, method)] = dict(address=account, provider=provider, method=method,
+                                                status=status, reason=reason or status)
 
-        addr_rows: list[dict[str, Any]] = []
-        eth_truncated = False
-        token_truncated = False
-        for action in actions:
-            rows, status, note = index_fetch(action, addr, from_block, to_block, 1, page_size)
-            provenance.append(
-                rc._make_provenance(
-                    "Routescan", action, addr, from_block, to_block, status,
-                    rows_returned=len(rows), limit_note=note,
-                )
-            )
-            if status != "complete":
-                unserved_map[(addr, action)] = {
-                    "address": addr,
-                    "provider": "Routescan",
-                    "method": action,
-                    "status": status,
-                    "reason": note or status,
-                }
-                if status == "truncated":
-                    if action == "tokentx":
-                        token_truncated = True
-                    else:
-                        eth_truncated = True
-            if action == "txlist" and len(rows) > max_txs_per_address:
-                stopped_high_activity.add(addr)
-                eth_truncated = True
-                provenance.append(
-                    rc._make_provenance(
-                        "Routescan", action, addr, from_block, to_block, "truncated",
-                        rows_returned=len(rows),
-                        limit_note=f"exceeded max_txs_per_address={max_txs_per_address}; halted expansion",
-                    )
-                )
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        while heap and len(visited) < max_addresses:
+            neg_val, hop, addr = heapq.heappop(heap)
+            if addr in visited or -neg_val != candidate_inflow[addr]:
                 continue
+            hop = candidate_hop[addr]
+            if hop > max_hops:
+                stopped_depth.add(addr)
+                continue
+            if addr not in pending:
+                # A newly discovered, higher value recipient may preempt queued jobs.
+                pending[addr] = submit(addr)
+            jobs = pending.pop(addr)
+            visited.add(addr)
+            if workers > 1:
+                capacity = min(workers, max_addresses - len(visited))
+                upcoming = (a for value, depth, a in sorted(heap)
+                            if a not in visited and -value == candidate_inflow[a] and depth <= max_hops)
+                _prefetch(pending, upcoming, capacity, submit)
+            if progress:
+                progress(f"[{incident}/{window}] [{len(visited)}/{max_addresses}] hop={hop}")
 
-            for idx, raw_row in enumerate(rows):
-                t = rc._row_to_transfer(action, raw_row, idx)
-                if t is None:
+            if "code" in jobs:
+                code, status, note = jobs["code"].result()
+                if status == "complete" and not (isinstance(code, str) and re.fullmatch(r"0x(?:[0-9a-fA-F]{2})*|0x0", code)):
+                    status, note = "error", "invalid code reply"
+                provenance.append(rc._make_provenance("dRPC", "eth_getCode", addr, to_block, to_block,
+                                                       status, rows_returned=int(code is not None), limit_note=note))
+                if status == "complete":
+                    contract_flags[addr] = code not in ("0x", "0x0")
+                    if contract_flags[addr]:
+                        known_code_hashes[addr] = rc.sha256_hex(code.lower().encode())
+                else:
+                    gap(addr, "eth_getCode", status, note, "dRPC")
+
+            records = {}
+            incomplete = False
+            for action in actions:
+                rows, status, note, reads = jobs[action].result()
+                split_requests += len(reads) - 1
+                proof = rc._make_provenance("Routescan", action, addr, from_block, to_block, status,
+                                            rows_returned=len(rows), limit_note=note)
+                if len(reads) > 1 or status != "complete":
+                    proof["requests"] = [dict(start=a, end=b, status=s, rows=count, note=n)
+                                         for a, b, s, count, n in reads]
+                provenance.append(proof)
+                if status != "complete" and note != "activity ceiling":
+                    incomplete = True
+                    gap(addr, action, status, note)
+                records[action] = rows
+            count = len({r.get("hash") or r.get("transactionHash")
+                         for rows in records.values() for r in rows})
+            if addr != seed_addr and count > max_txs_per_address:
+                stopped_high_activity.add(addr)
+                continue
+            if incomplete:
+                incomplete_accounts.add(addr)
+                if addr != seed_addr:
                     continue
-                if not (from_block <= t["block"] <= to_block):
-                    continue
-                if t["asset"] != "ETH" and watched_set and t["asset"] not in watched_set:
-                    dropped_unwatched_tokens += 1
-                    continue
+            addr_rows = []
+            for action, rows in records.items():
+                occurrences = Counter()
+                for idx, row in enumerate(rows):
+                    try:
+                        t = rc._row_to_transfer(action, row, idx)
+                    except (TypeError, ValueError, KeyError):
+                        gap(addr, action, "error", "malformed index row")
+                        incomplete = True
+                        continue
+                    if t is None:
+                        continue
+                    if addr not in (t["from"], t["to"]):
+                        gap(addr, action, "error", "unrelated index row")
+                        incomplete = True
+                        continue
+                    if t["asset"] != "ETH" and watched_set and t["asset"] not in watched_set:
+                        dropped_unwatched_tokens += 1
+                        continue
+                    if t["asset"] == "ETH" and t["to"] == arena_events.ROUTER and int(t["raw"]):
+                        t["routerOperation"] = (arena_events.router_operation(row)
+                                                if action == "txlist" else "unresolved")
+                    if "transactionIndex" in row:
+                        position = t["block"], t["txIndex"]
+                        if positions.setdefault(t["tx"], position) != position:
+                            conflicts.setdefault(t["tx"], []).append(t)
+                    else:
+                        missing_positions.add(t["tx"])
+                    field = {"txlistinternal": "traceId", "tokentx": "logIndex"}.get(action)
+                    if field and row.get(field) in (None, ""):
+                        # Rank identical records locally, never by a wallet's global
+                        # row offset (which differs between the two accounts).
+                        key = (t["tx"], t["from"], t["to"], t["asset"], t["raw"])
+                        t["location"] = f"index:{occurrences[key]}"
+                        occurrences[key] += 1
+                        index_locations.add(rc._dedup_key(t))
+                    addr_rows.append(t)
+            if incomplete:
+                incomplete_accounts.add(addr)
+            if not incomplete and contract_flags.get(addr):
+                expanded_contracts.add(addr)
+            for t in addr_rows:
                 dk = rc._dedup_key(t)
                 transfers_by_key.setdefault(dk, t)
-                addr_rows.append(t)
-                if addr == seed_addr and t["to"] == seed_addr and int(t["raw"]) > 0:
-                    if t["tx"] in seed_filter:
-                        seed_transfers_map.setdefault(dk, t)
-
-        if eth_truncated:
-            continue
-
-        if hop < max_hops:
-            seen_out: set[tuple[str, str, str, str, str, str]] = set()
-            for t in addr_rows:
-                if t["from"] != addr or int(t["raw"]) == 0:
+                if addr == seed_addr and t["to"] == seed_addr and int(t["raw"]) and t["tx"] in seed_filter:
+                    seed_transfers_map.setdefault(dk, t)
+                if incomplete or t["from"] != addr or t["block"] < seed_block or dk in seen_payments:
                     continue
-                dk = rc._dedup_key(t)
-                if dk in seen_out:
-                    continue
-                seen_out.add(dk)
-                if t["asset"] != "ETH" and token_truncated and not watched_set:
-                    continue
-                amt = int(t["raw"])
-                nxt = t["to"]
-                if t["asset"] == "ETH" and amt < min_expand_wei:
-                    if nxt not in stops and nxt not in visited:
-                        skipped_dust_recipients.add(nxt)
+                seen_payments.add(dk)
+                amt, nxt = int(t["raw"]), t["to"]
+                if not amt or nxt in visited:
                     continue
                 if nxt in stops:
-                    stopped_terminal.add(nxt)
+                    (infrastructure_stops if nxt in infrastructure else stopped_terminal).add(nxt)
                     continue
-                if nxt in visited:
+                if hop >= max_hops:
+                    stopped_depth.add(nxt)
                     continue
+                candidate_hop[nxt] = min(candidate_hop.get(nxt, hop + 1), hop + 1)
                 if t["asset"] == "ETH":
                     candidate_inflow[nxt] += amt
                 else:
-                    # Ensure ERC-20 hops still get visited with non-zero priority.
-                    candidate_inflow[nxt] += max(1, amt)
-                prev_hop = candidate_hop.get(nxt)
-                if prev_hop is None or hop + 1 < prev_hop:
-                    candidate_hop[nxt] = hop + 1
+                    token_recipients.add(nxt)
+                if nxt not in token_recipients and candidate_inflow[nxt] < min_expand_wei:
+                    skipped_dust_recipients.add(nxt)
+                    continue
+                skipped_dust_recipients.discard(nxt)
                 heapq.heappush(heap, (-candidate_inflow[nxt], candidate_hop[nxt], nxt))
+    stopped_depth -= visited | set(candidate_hop)
+    for recipient in sorted(skipped_dust_recipients):
+        gap(recipient, "frontier", "truncated", "below expansion floor", "arena")
+    budget_stops = set(candidate_hop) - visited - skipped_dust_recipients
+    for recipient in sorted(budget_stops):
+        gap(recipient, "frontier", "truncated", "address budget exhausted", "arena")
 
-    # Fallback: cross-verify every requested seed tx via archive RPC.
+    def check(method, edge):
+        result, status, note = rpc_call(method, [edge["tx"]])
+        if result is None and status == "complete":
+            status, note = "error", "missing response"
+        item = rc._make_provenance("dRPC", method, edge["from"], edge["block"], edge["block"],
+                                   status, rows_returned=int(result is not None), limit_note=note)
+        item.update(transaction=edge["tx"], supplemental=True)
+        provenance.append(item)
+        return result if status == "complete" else None
+
+    if check_code_hashes and rpc_call:
+        for addr in sorted((stopped_terminal | infrastructure_stops) & set(ARENA_DEFAULT_STOP_ADDRESSES | infrastructure)):
+            code, status, note = rpc_call("eth_getCode", [addr, hex(to_block)])
+            if status == "complete" and isinstance(code, str) and re.fullmatch("0x(?:[a-fA-F0-9]{2})+", code):
+                contract_flags[addr] = True
+                known_code_hashes[addr] = rc.sha256_hex(code.lower().encode())
+            else:
+                if status == "complete" and code in ("0x", "0x0"):
+                    contract_flags[addr] = False
+                unchecked_stops.add(addr)
+                if status == "complete":
+                    status, note = "error", "no deployed bytecode at cutoff"
+                gap(addr, "eth_getCode", status, note, "dRPC")
+            provenance.append(rc._make_provenance("dRPC", "eth_getCode", addr, to_block, to_block, status,
+                                                   rows_returned=int(code is not None), limit_note=note))
+
+    else:
+        for addr in sorted(stopped_terminal & ARENA_DEFAULT_STOP_ADDRESSES):
+            unchecked_stops.add(addr)
+            gap(addr, "eth_getCode", "error", "cutoff bytecode not checked", "dRPC")
+
+    # Match a unique successful internal seed to the receipt's transaction position.
+    # Retain the original index position in case an independent trace is unavailable.
     if rpc_call is not None:
         for txh in sorted(seed_filter):
             rc_obj, rc_status, rc_note = rpc_call("eth_getTransactionReceipt", [txh])
@@ -289,19 +424,83 @@ def capture_arena_slice(
                     rows_returned=1 if isinstance(rc_obj, dict) else 0, limit_note=rc_note,
                 )
             )
-            rc_ok = isinstance(rc_obj, dict) and str(rc_obj.get("status", "")).lower() in ("0x1", "1")
+            rc_ok = (rc_status == "complete" and isinstance(rc_obj, dict)
+                     and str(rc_obj.get("status", "")).lower() in ("0x1", "1")
+                     and rc_obj.get("transactionHash", txh) == txh)
+            if rc_ok and "blockNumber" in rc_obj:
+                if any(v["tx"] == txh and v["block"] != int(str(rc_obj["blockNumber"]), 0)
+                       for v in seed_transfers_map.values()):
+                    raise ValueError("seed block disagreement")
+            if not rc_ok:
+                gap(seed_addr, "eth_getTransactionReceipt", rc_status if rc_status != "complete" else "error",
+                    rc_note or "missing or unsuccessful seed receipt", "dRPC")
+                if isinstance(rc_obj, dict) and rc_obj.get("status") is not None:
+                    raise ValueError("seed receipt conflict")
             seed_tx_verified[txh] = {
                 "receiptStatus": rc_status,
                 "receiptOk": rc_ok,
                 "logCount": len(rc_obj.get("logs", [])) if isinstance(rc_obj, dict) else 0,
             }
 
+            internal = [v for v in seed_transfers_map.values()
+                        if v["tx"] == txh and v["asset"] == "ETH" and v["location"] != "outer"]
+            if internal and rc_ok and "blockHash" in rc_obj:
+                traces = check("trace_transaction", internal[0])
+                matched_paths = set()
+                for entry in internal:
+                    try:
+                        path = arena_events.internal_path(entry, rc_obj, traces)
+                    except (TypeError, KeyError, ValueError):
+                        path = None
+                    if path is not None:
+                        entry["txIndex"] = int(str(rc_obj["transactionIndex"]), 0)
+                        positions[txh] = entry["block"], entry["txIndex"]
+                        entry["location"] = "trace:" + ".".join(map(str, path))
+                        if tuple(path) in matched_paths:
+                            raise ValueError("repeated seed execution path")
+                        matched_paths.add(tuple(path))
+                seed_tx_verified[txh]["internalMatches"] = len(matched_paths)
+                if len(matched_paths) != len(internal):
+                    gap(seed_addr, "trace_transaction", "error", "internal seed not independently matched", "dRPC")
+
+    # Some account responses retain a stale block position. Never choose
+    # between two versions based on discovery order. Resolve only a pure
+    # position discrepancy with the same, successful outer receipt.
+    unresolved = set()
+    if conflicts:
+        for t in transfers_by_key.values():
+            if t["tx"] in conflicts:
+                conflicts[t["tx"]].append(t)
+    for i, (tx, observed) in enumerate(sorted(conflicts.items())):
+        receipt = check("eth_getTransactionReceipt", observed[0]) if rpc_call and i < 16 else None
+        try:
+            position = (int(str(receipt["blockNumber"]), 0), int(str(receipt["transactionIndex"]), 0))
+            if (receipt["transactionHash"] != tx or receipt["status"] != "0x1"
+                    or position not in {(v["block"], v["txIndex"]) for v in observed}
+                    or len({rc._dedup_key(v) for v in observed}) != 1
+                    or any(v["location"] != "outer" or v["from"] != receipt["from"]
+                           or v["to"] != receipt["to"] for v in observed)
+                    or len({v["gasFeeWei"] for v in observed}) != 1):
+                raise ValueError
+        except (ValueError, TypeError, KeyError):
+            if tx in seed_filter:
+                raise ValueError("conflicting seed transaction positions")
+            unresolved.add(tx)
+            for t in observed:
+                for account in (t["from"], t["to"]):
+                    incomplete_accounts.add(account)
+                    gap(account, "position", "error", "conflicting index positions")
+        else:
+            positions[tx] = position
+    for transfer in transfers_by_key.values():
+        if transfer["tx"] in positions:
+            transfer["block"], transfer["txIndex"] = positions[transfer["tx"]]
     seed_transfers = sorted(
         seed_transfers_map.values(),
         key=lambda x: (x["block"], x["txIndex"], x["location"], x["tx"]),
     )
     transfers = sorted(
-        transfers_by_key.values(),
+        (t for t in transfers_by_key.values() if t["tx"] not in unresolved),
         key=lambda x: (x["block"], x["txIndex"], x["location"], x["tx"]),
     )
     eth_seeds = [t for t in seed_transfers if t["asset"] == "ETH"]
@@ -335,12 +534,31 @@ def capture_arena_slice(
         "seedTotalsByAsset": {k: str(v) for k, v in sorted(seed_totals_by_asset.items())},
         "seedVerification": seed_tx_verified,
         "transfers": transfers,
+        "expandedContracts": sorted(expanded_contracts),
+        "unverifiedStops": sorted(unchecked_stops),
+        "infrastructureStops": sorted(infrastructure_stops | stopped_high_activity),
+        "unexpandedAccounts": sorted(budget_stops | incomplete_accounts | skipped_dust_recipients),
+        "depthStops": sorted(stopped_depth),
         "contractFlags": dict(sorted(contract_flags.items())),
         "knownCodeHashes": dict(sorted(known_code_hashes.items())),
         "providerProvenance": provenance,
         "unservedAccounts": sorted(unserved_map.values(), key=lambda x: (x["address"], x["method"])),
         "crawlStats": {
+            "maxAddresses": max_addresses,
+            "maxHops": max_hops,
+            "maxTxsPerAddress": max_txs_per_address,
+            "expandedContracts": len(expanded_contracts),
+            "stoppedInfrastructure": len(infrastructure_stops),
+            "addressBudgetStops": len(budget_stops),
+            "rangeSplitRequests": split_requests,
+            "indexRequests": len(visited) * len(actions) + split_requests,
+            "prefetchedUnused": len(pending),
             "addressesCrawled": len(visited),
+            "addressesWithRequestedHistory": len(visited - incomplete_accounts - stopped_high_activity),
+            "positionConflicts": len(conflicts),
+            "positionsUnresolved": len(unresolved),
+            "transactionsMissingIndex": len(missing_positions - positions.keys()),
+            "eventsWithoutLogOrTraceId": len(index_locations),
             "addressesStoppedAtTerminal": len(stopped_terminal),
             "addressesStoppedAtDepth": len(stopped_depth),
             "addressesStoppedHighActivity": len(stopped_high_activity),
@@ -354,6 +572,16 @@ def capture_arena_slice(
             "unservedCount": len(unserved_map),
         },
     }
+    if event_checks and rpc_call:
+        # Only check payments from expanded sources and observed WETH payouts
+        # into those accounts. Do not annotate unrelated activity of a pool.
+        scope = visited - incomplete_accounts - stopped_high_activity
+        eligible = [t for t in transfers if t["from"] in scope or
+                    (t["from"] == arena_events.WETH and t["to"] in scope)]
+        slice_body["eventSample"] = arena_events.sample(eligible, event_checks, check)
+    slice_body["crawlStats"]["routerOperations"] = dict(sorted(Counter(
+        t["routerOperation"] for t in transfers if "routerOperation" in t
+    ).items()))
     pinned = rc._pin_slice(slice_body)
     if out_path is not None:
         rc.save_historical_slice(pinned, out_path)
@@ -374,18 +602,36 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--stop-addresses", action="append", default=[], help="Extra terminal stop address(es)")
     parser.add_argument("--out-of-coverage-chain", action="append", default=[], help="Non-EVM/uncovered chain name (repeatable)")
     parser.add_argument("--max-hops", type=int, default=6)
-    parser.add_argument("--max-addresses", type=int, default=120)
+    parser.add_argument("--max-addresses", type=int, default=300)
+    parser.add_argument("--event-checks", type=int, default=0, help="Sample up to 100 historical deposit/unwrap receipts")
+    parser.add_argument("--workers", type=int, default=12)
+    parser.add_argument("--max-pages", type=int, default=31)
+    parser.add_argument("--checkpoint-dir", type=Path)
+    parser.add_argument("--offline", action="store_true", help="Read checkpoint only. Hold missing history.")
+    parser.add_argument("--offline-index", action="store_true",
+                        help="Freeze Routescan history at the checkpoint, allow missing dRPC reads")
+    parser.add_argument("--reuse-through", type=int, help="Reuse shorter prefix of a complete cached index range")
     parser.add_argument("--max-txs", type=int, default=2000)
     parser.add_argument("--page-size", type=int, default=10000)
     parser.add_argument("--min-expand-wei", type=int, default=10**16)
-    parser.add_argument("--index-timeout", type=float, default=12.0)
+    parser.add_argument("--index-timeout", type=int, default=45)
     parser.add_argument("--index-retries", type=int, default=2)
     parser.add_argument("--no-code-check", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
 
-    rpc_call = rc.make_archive_rpc_client()
+    if args.checkpoint_dir and args.checkpoint_dir.resolve().is_relative_to(Path(_TRACER_DIR).parent):
+        parser.error("keep private checkpoints outside the repository")
+    if not 0 <= args.index_retries <= 5 or args.index_timeout <= 0:
+        parser.error("use 0–5 retries and a positive timeout")
+    if (args.offline or args.offline_index or args.reuse_through) and not args.checkpoint_dir:
+        parser.error("cache options require --checkpoint-dir")
+    readers = Readers(args.checkpoint_dir, args.index_timeout, args.index_retries,
+                      offline=args.offline, reuse_through=args.reuse_through, offline_index=args.offline_index)
+    rpc_call = readers.rpc
+    if rpc_call("eth_chainId", [])[0] != "0x1":
+        parser.error("Ethereum archive unavailable or wrong chain")
     seed_block = args.seed_block
     if seed_block is None:
         seed_block, _ = resolve_seed_block(args.seed_tx[0], rpc_call)
@@ -406,7 +652,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.window,
         end_block=args.end_block,
         lookback_blocks=args.lookback_blocks,
-        index_fetch=rc.make_routescan_client(timeout=args.index_timeout, max_retries=args.index_retries),
+        index_fetch=readers.index,
+        workers=args.workers,
+        event_checks=args.event_checks,
+        max_pages=args.max_pages,
         rpc_call=rpc_call,
         actions=action_list,
         watched_tokens=args.watched_token,
@@ -422,6 +671,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         progress=(lambda msg: print(msg, file=sys.stderr, flush=True)) if args.verbose else None,
     )
     print(json.dumps({
+        "httpAttempts": {name: gate.calls for name, gate in readers.gates.items()},
+        "cachedReads": dict(readers.hits),
         "out": str(args.out),
         "incident": result["incident"],
         "windowName": result["windowName"],
