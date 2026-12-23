@@ -40,13 +40,13 @@ class ProtocolLabelsTests(unittest.TestCase):
         labels = pl.build_independent_protocol_labels()
         roles = pl.list_roles()
         self.assertEqual(len(labels), len(roles["terminal"]))
-        self.assertEqual(len(labels), 14)  # 7 Tornado mixers + 7 bridges
+        self.assertEqual(len(labels), 15)  # 7 Tornado mixers + 8 bridges
         # swap_hop and protocol_return addresses excluded by default
         for addr in roles["swap_hop"] + roles["protocol_return"]:
             self.assertNotIn(addr, labels)
         # Must pass dual_accounting.validate_terminal_labels() cleanly
         validated = da.validate_terminal_labels(labels)
-        self.assertEqual(len(validated), 14)
+        self.assertEqual(len(validated), 15)
         self.assertTrue(all(v["labelSetId"] == pl.LABEL_SET_ID for v in validated.values()))
 
     def test_opt_in_defi_hops_and_protocol_returns(self) -> None:

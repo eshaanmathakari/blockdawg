@@ -42,13 +42,22 @@ PROTOCOL_ENTRIES: tuple[tuple[str, str, str, str, str, str], ...] = (
     ("0xa160cdab225685da1d56aa342ad8841c3b53f291", "Tornado Cash: 100 ETH Pool", "mixer", "terminal", _TORNADO_DOC, "2022-08-25"),
 
     # --- Cross-chain bridges / routers (terminal) ---
-    ("0xd37bbe5744d730a1d98d8dc97c42f0ca46ad7146", "THORChain: Router v4.1.1", "bridge", "terminal", "https://docs.thorchain.org/thorchain-finance/vaults-and-routers", "2024-01-01"),
+    ("0xd37bbe5744d730a1d98d8dc97c42f0ca46ad7146", "THORChain: Router v4.1.1", "bridge", "terminal", "https://dev.thorchain.org/concepts/fees.html", "2024-01-01"),
     ("0xc145990e84155416144c532e31f89b840ca8c2ce", "THORChain: Router v3", "bridge", "terminal", "https://docs.thorchain.org/thorchain-finance/vaults-and-routers", "2022-01-01"),
-    ("0xf5e10380213880111522dd0efd3dbb45b9f62bcc", "Chainflip: Vault", "bridge", "terminal", "https://docs.chainflip.io/concepts/system-overview/mainnet-contract-addresses", "2024-01-01"),
+    ("0xf5e10380213880111522dd0efd3dbb45b9f62bcc", "Chainflip: Vault", "bridge", "terminal", "https://docs.chainflip.io/protocol/supported-chains-assets/mainnet-addresses", "2024-01-01"),
     ("0x5c7bcd6e7de5423a257d81b442095a1a6ced35c5", "Across V3: SpokePool (Ethereum)", "bridge", "terminal", "https://docs.across.to/reference/contract-addresses/mainnet-chain-id-1", "2024-03-01"),
     ("0xbd3fa81b58ba92a82136038b25adec7066af3155", "Circle CCTP: TokenMessenger V1", "bridge", "terminal", "https://developers.circle.com/stablecoins/evm-smart-contracts", "2023-04-26"),
     ("0x3ee18b2214aff97000d974cf647e7c347e8fa585", "Wormhole: Token Bridge", "bridge", "terminal", "https://wormhole.com/docs/build/reference/contract-addresses/", "2021-09-01"),
     ("0x8731d54e9d02c286767d56ac03e8037c07e01e98", "Stargate: Router", "bridge", "terminal", "https://stargateprotocol.gitbook.io/stargate/developers/contract-addresses/mainnet", "2022-03-01"),
+
+    ("0x28b5a0e9c621a5badaa536219b3a228c8168cf5d", "Circle CCTP: TokenMessenger V2", "bridge", "terminal", "https://developers.circle.com/cctp/references/contract-addresses", "2026-12-23"),
+
+    # Infrastructure only. A message relay or exchange router cannot establish a deposit.
+    ("0x81d40f21f12a8f0e3252bccb954d722d4c464b64", "Circle CCTP: MessageTransmitter V2", "bridge", "swap_hop", "https://developers.circle.com/cctp/references/contract-addresses", "2026-12-23"),
+    ("0x2e1dee213ba8d7af0934c49a23187babeaca8764", "OKX Web3: Ethereum DEX router", "defi_pool", "swap_hop", "https://web3.okx.com/fr/onchainos/dev-docs-v5/dex-api/dex-smart-contract", "2026-12-23"),
+    ("0xa875fb2204ce71679be054d97f7faffeb6536d67", "OKX Web3: Ethereum exactOut router", "defi_pool", "swap_hop", "https://web3.okx.com/fr/onchainos/dev-docs-v5/dex-api/dex-smart-contract", "2026-12-23"),
+
+    ("0xf3de3c0d654fda23dad170f0f320a92172509127", "OKX Web3: Legacy Ethereum DEX router", "defi_pool", "swap_hop", "https://web3.okx.com/es-la/onchainos/dev-docs-v5/dex-api/dex-change-log", "2026-12-23"),
 
     # --- DeFi swap routers, wrappers & lending pools (opt-in swap_hop) ---
     ("0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "WETH9", "defi_pool", "swap_hop", "https://github.com/dapphub/ds-weth", "2017-12-12"),
@@ -99,7 +108,7 @@ def build_independent_protocol_labels(
             "date": date_iso,
             "labelSetId": LABEL_SET_ID,
         }
-        if include_role:
+        if include_role or role == "swap_hop":
             entry["role"] = role
         out[addr] = entry
     return out
@@ -123,6 +132,7 @@ def write_protocol_labels(
     labels = build_independent_protocol_labels(
         include_defi_hops=include_defi_hops,
         include_protocol_returns=include_protocol_returns,
+        include_role=True,
     )
     path = Path(out_path)
     path.parent.mkdir(parents=True, exist_ok=True)
