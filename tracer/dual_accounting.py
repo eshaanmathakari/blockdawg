@@ -538,7 +538,7 @@ def trace_dual(
     contract_addrs = (contract_addrs - expanded) | infrastructure
     # Other accounts' histories may contain incidental debits of a stopped account.
     # Do not spend its parked principal through those observations.
-    blocked = infrastructure | depth_stops | set(slice_data.get("unexpandedAccounts", ()))
+    blocked = infrastructure | depth_stops | {_norm_addr(a) for a in slice_data.get("unexpandedAccounts", ())}
     for address in slice_data.get("unverifiedStops", ()):
         labels.pop(_norm_addr(address), None)
     for a, meta in terminal_labels.items():
