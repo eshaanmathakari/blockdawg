@@ -227,7 +227,7 @@ _SELF_BALANCE_CHECK_RE = re.compile(
 _NONREENTRANT_RE = re.compile(r"\bnonReentrant\b")
 
 _SOL_PRAGMA_RE = re.compile(r"\bpragma\s+solidity\s+([^;]+);")
-_SOL_PINNED_RE = re.compile(r"^\d+\.\d+\.\d+$")
+_SOL_PINNED_RE = re.compile(r"^=?\d+\.\d+\.\d+$")
 
 _SOL_CONTRACT_RE = re.compile(r"\b(?:contract|library)\s+([A-Za-z_]\w*)\b")
 _SOL_FUNC_HEADER_RE = re.compile(
@@ -409,6 +409,19 @@ def _extract_solidity_contract_label(source: str) -> str:
     return match.group(1) if match else ""
 
 
+_UNIT_KIND = re.compile(r"\b(abstract\s+contract|interface|library|contract)\s+[a-zA-Z_$][\w$]*")
+
+
+def _floating_pragmas(code: str) -> Iterable[re.Match[str]]:
+    """Check deployment units. Input has comments and string contents blanked."""
+    kinds = {match[1] for match in _UNIT_KIND.finditer(code)}
+    if kinds and "contract" not in kinds:
+        return
+    for match in _SOL_PRAGMA_RE.finditer(code):
+        if not _SOL_PINNED_RE.fullmatch(re.sub(r"\s+", "", match[1])):
+            yield match
+
+
 def _scan_solidity(source: str, file_path: str, source_sha256: str) -> list[Finding]:
     findings: list[Finding] = []
     raw_lines = source.splitlines()
@@ -432,25 +445,22 @@ def _scan_solidity(source: str, file_path: str, source_sha256: str) -> list[Find
         record(prompt)
 
     # SOL-007: Floating or unpinned pragma
-    for m in _SOL_PRAGMA_RE.finditer(code):
-        version_spec = m.group(1).strip()
-        compact = re.sub(r"\s+", "", version_spec)
-        if not _SOL_PINNED_RE.match(compact):
-            line = _line_of(code, m.start())
-            findings.append(
-                _make_finding(
-                    rule_id="SOL-007",
-                    title="Floating or unpinned Solidity compiler pragma",
-                    severity="low",
-                    confidence="high",
-                    category="compiler-hygiene",
-                    file=file_path,
-                    line=line,
-                    snippet=_snippet_at(raw_lines, line),
-                    source_sha256=source_sha256,
-                    remediation="Pin the pragma to an exact audited compiler version (e.g., `pragma solidity 0.8.24;`) to ensure reproducible builds.",
-                )
+    for m in _floating_pragmas(code):
+        line = _line_of(code, m.start())
+        findings.append(
+            _make_finding(
+                rule_id="SOL-007",
+                title="Floating or unpinned Solidity compiler pragma",
+                severity="low",
+                confidence="high",
+                category="compiler-hygiene",
+                file=file_path,
+                line=line,
+                snippet=_snippet_at(raw_lines, line),
+                source_sha256=source_sha256,
+                remediation="Pin the pragma to an exact audited compiler version (e.g., `pragma solidity 0.8.24;`) to ensure reproducible builds.",
             )
+        )
 
     # Collect constant/immutable address variables for delegatecall heuristic
     const_targets: set[str] = set()
@@ -507,7 +517,7 @@ def _scan_solidity(source: str, file_path: str, source_sha256: str) -> list[Find
             findings.append(
                 _make_finding(
                     rule_id="SOL-001",
-                    title=f"Permissionless state-changing function `{fn_name}` lacks access control",
+                    title=f"Review caller restrictions for state-changing function `{fn_name}`",
                     severity=severity,
                     confidence="medium",
                     category="access-control",
@@ -515,7 +525,7 @@ def _scan_solidity(source: str, file_path: str, source_sha256: str) -> list[Find
                     line=header_line,
                     snippet=_snippet_at(raw_lines, header_line),
                     source_sha256=source_sha256,
-                    remediation="Restrict state-mutating external/public functions with explicit access control (e.g., `onlyOwner`, OpenZeppelin `AccessControl`, or a `require(msg.sender == ...)` check).",
+                    remediation="Trace inherited modifiers and internal checks before protected writes. If restricted access is intended, enforce it explicitly (e.g., `onlyOwner`, OpenZeppelin `AccessControl`, or a `require(msg.sender == ...)` check).",
                 )
             )
 

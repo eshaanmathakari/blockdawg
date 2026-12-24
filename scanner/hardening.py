@@ -44,9 +44,9 @@ RULES = {
         "Check invalid results and unexpected signers fail closed before any effects.",
     ),
     "SOL-012": Rule(
-        "Signed action lacks visible domain or nonce handling", "high", "low",
+        "Review domain and nonce handling for signed action", "high", "low",
         "authentication", "CWE-294",
-        "Review the signed fields. Bind the action to chain and verifying contract with EIP-712, "
+        "Trace inherited helpers and check which fields enter the signed digest. Bind the action to chain and verifying contract with EIP-712, "
         "include a signer-specific nonce and consume it atomically before effects.",
         "Verify the expected domain and signer, nonce advancement and rejection of stale authorizations.",
     ),
