@@ -36,9 +36,9 @@ class ScannerBenchmarkTest(unittest.TestCase):
         tampered["overall"]["false_positives"] = 999
         self.assertFalse(verify_benchmark_pin(tampered))
 
-        # Every built-in rule SOL-001..007 and SCR-001..003 must be covered.
+        # Every built-in rule SOL-001..017 and SCR-001..003 must be covered.
         rule_ids = {r.rule_id for r in first.per_rule}
-        expected_rules = {f"SOL-00{i}" for i in range(1, 8)} | {f"SCR-00{i}" for i in range(1, 4)}
+        expected_rules = {f"SOL-{i:03d}" for i in range(1, 18)} | {f"SCR-00{i}" for i in range(1, 4)}
         self.assertEqual(rule_ids, expected_rules)
         self.assertEqual(first.clean_zero_fp_cases, first.clean_cases)
         self.assertEqual(first.false_positives, 0)

@@ -7,10 +7,12 @@ generation or attack payloads.
 from __future__ import annotations
 
 import ast
+import os
 from pathlib import Path
 import re
 from typing import Iterable
 
+from . import hardening
 from .schema import Finding, compute_evidence_sha256, sha256_hex
 
 SUPPORTED_EXTENSIONS: dict[str, str] = {
@@ -412,6 +414,23 @@ def _scan_solidity(source: str, file_path: str, source_sha256: str) -> list[Find
     raw_lines = source.splitlines()
     code = _strip_c_comments(source, blank_strings=True)
 
+    def record(prompt: hardening.Prompt) -> None:
+        rule = hardening.RULES[prompt.rule]
+        line = _line_of(code, prompt.start)
+        last = _line_of(code, prompt.end - 1)
+        # Keep line references and bind the evidence to source bytes without
+        # copying literal content into a report.
+        marker = f"[source omitted, character offsets {prompt.start}:{prompt.end}]"
+        findings.append(Finding(
+            rule_id=prompt.rule, title=rule.title, category=rule.category,
+            confidence=rule.confidence, severity=rule.severity, standard=rule.standard,
+            file=file_path, line=line, end_line=last, snippet=marker, remediation=rule.fix,
+            evidence_sha256=compute_evidence_sha256(prompt.rule, file_path, line, marker, source_sha256),
+        ))
+
+    for prompt in hardening.implementation_checks(code, _find_matching_brace):
+        record(prompt)
+
     # SOL-007: Floating or unpinned pragma
     for m in _SOL_PRAGMA_RE.finditer(code):
         version_spec = m.group(1).strip()
@@ -468,6 +487,8 @@ def _scan_solidity(source: str, file_path: str, source_sha256: str) -> list[Find
         body_start_line = _line_of(code, open_idx)
         header_line = _line_of(code, fm.start())
 
+        for prompt in hardening.function_checks(fm, body):
+            record(prompt)
         fn_params = fm.group(2)
         local_vars = _collect_local_vars(fn_params, body, modifiers)
         vis_public = bool(re.search(r"\b(?:public|external)\b", modifiers))
@@ -919,7 +940,7 @@ def scan_file(path: Path, *, root: Path | None = None) -> tuple[dict[str, str], 
     """Read and scan a single file using deterministic relative POSIX paths."""
     resolved = path.resolve()
     display = resolved.relative_to(root.resolve()).as_posix() if root else path.as_posix()
-    source = resolved.read_text(encoding="utf-8", errors="replace")
+    source = resolved.read_bytes().decode("utf-8")
     return scan_source(source, display)
 
 
@@ -928,25 +949,41 @@ def _iter_scannable_files(target: Path) -> Iterable[Path]:
         if target.suffix.lower() in SUPPORTED_EXTENSIONS:
             yield target
         return
-    for item in sorted(target.rglob("*")):
-        if not item.is_file():
-            continue
-        if any(part in IGNORED_DIRS for part in item.relative_to(target).parts):
-            continue
-        if item.suffix.lower() in SUPPORTED_EXTENSIONS:
-            yield item
+    def fail(exc: OSError) -> None:
+        raise exc
+
+    for directory, dirs, names in os.walk(target, onerror=fail):
+        parent = Path(directory)
+        dirs[:] = sorted(d for d in dirs if d not in IGNORED_DIRS)
+        if any((parent / d).is_symlink() for d in dirs):
+            raise ValueError("Linked directories are not supported")
+        for name in sorted(names):
+            item = parent / name
+            if item.suffix.lower() in SUPPORTED_EXTENSIONS:
+                yield item
 
 
 def scan_path(path: Path | str) -> tuple[list[dict[str, str]], list[Finding]]:
     """Deterministically scan a file or directory tree."""
     target = Path(path)
     if not target.exists():
-        raise FileNotFoundError(f"Scan target does not exist: {target}")
+        raise FileNotFoundError("Scan target does not exist")
+    if target.is_symlink() or not (target.is_file() or target.is_dir()):
+        raise ValueError("Expected an ordinary file or directory")
     root = target if target.is_dir() else target.parent
     files_meta: list[dict[str, str]] = []
     all_findings: list[Finding] = []
+    size = 0
     for fpath in _iter_scannable_files(target):
+        if fpath.is_symlink() or not fpath.is_file():
+            raise ValueError("Expected an ordinary source file")
+        length = fpath.stat().st_size
+        size += length
+        if length > 512 * 1024 or size > 8 * 1024 * 1024 or len(files_meta) >= 500:
+            raise ValueError("Local review size limit exceeded")
         meta, findings = scan_file(fpath, root=root)
         files_meta.append(meta)
         all_findings.extend(findings)
+        if len(all_findings) > 2000:
+            raise ValueError("Review exceeds 2,000 findings. Select a smaller directory.")
     return files_meta, all_findings

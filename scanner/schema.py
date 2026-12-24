@@ -82,15 +82,24 @@ class Finding:
     snippet: str
     evidence_sha256: str
     remediation: str
+    end_line: int | None = None
+    standard: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "severity", _validate_severity(self.severity))
         object.__setattr__(self, "confidence", _validate_confidence(self.confidence))
+        if self.end_line is not None and self.end_line < self.line:
+            raise ValueError("Invalid finding line range")
         if self.line < 1:
             raise ValueError(f"Finding line must be >= 1, got {self.line}")
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if self.end_line is None:
+            del data["end_line"]
+        if not self.standard:
+            del data["standard"]
+        return data
 
 
 @dataclass(frozen=True)
