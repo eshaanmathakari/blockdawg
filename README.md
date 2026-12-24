@@ -30,6 +30,8 @@ python3 -B -S -m unittest discover -s tracer -p test_demo.py
 
 ## Real-hack & replayable workflows
 
+See [manual historical jobs and private local review](AUTONOMY.md) for the bounded autopilot CLI and opt-in workflow.
+
 - **Historical tracer & packet tools:** Start with [tracer/README.md](tracer/README.md), [tracer/PREPARE.md](tracer/PREPARE.md), [tracer/CHECK.md](tracer/CHECK.md), and [tracer/UPDATE.md](tracer/UPDATE.md).
 - **One-command reviewed token seed:**
   ```sh

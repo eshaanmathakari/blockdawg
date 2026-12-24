@@ -15,6 +15,7 @@ or ``.json.gz``) consumable directly by ``tracer/dual_accounting.py`` and
 from __future__ import annotations
 
 import argparse
+import os
 from concurrent.futures import ThreadPoolExecutor
 import re
 from collections import Counter
@@ -252,6 +253,9 @@ def capture_arena_slice(
     missing_positions = set()
     index_locations = set()
 
+    reader = getattr(index_fetch, "__self__", None)
+    rpc_name, index_name = getattr(reader, "providers", ("dRPC", "Routescan"))
+
     def submit(account):
         jobs = {}
         if check_code_hashes and rpc_call:
@@ -262,7 +266,7 @@ def capture_arena_slice(
                                            None if account == seed_addr else max_txs_per_address)
         return jobs
 
-    def gap(account, method, status, reason, provider="Routescan"):
+    def gap(account, method, status, reason, provider=index_name):
         unserved_map[(account, method)] = dict(address=account, provider=provider, method=method,
                                                 status=status, reason=reason or status)
 
@@ -291,21 +295,21 @@ def capture_arena_slice(
                 code, status, note = jobs["code"].result()
                 if status == "complete" and not (isinstance(code, str) and re.fullmatch(r"0x(?:[0-9a-fA-F]{2})*|0x0", code)):
                     status, note = "error", "invalid code reply"
-                provenance.append(rc._make_provenance("dRPC", "eth_getCode", addr, to_block, to_block,
+                provenance.append(rc._make_provenance(rpc_name, "eth_getCode", addr, to_block, to_block,
                                                        status, rows_returned=int(code is not None), limit_note=note))
                 if status == "complete":
                     contract_flags[addr] = code not in ("0x", "0x0")
                     if contract_flags[addr]:
                         known_code_hashes[addr] = rc.sha256_hex(code.lower().encode())
                 else:
-                    gap(addr, "eth_getCode", status, note, "dRPC")
+                    gap(addr, "eth_getCode", status, note, rpc_name)
 
             records = {}
             incomplete = False
             for action in actions:
                 rows, status, note, reads = jobs[action].result()
                 split_requests += len(reads) - 1
-                proof = rc._make_provenance("Routescan", action, addr, from_block, to_block, status,
+                proof = rc._make_provenance(index_name, action, addr, from_block, to_block, status,
                                             rows_returned=len(rows), limit_note=note)
                 if len(reads) > 1 or status != "complete":
                     proof["requests"] = [dict(start=a, end=b, status=s, rows=count, note=n)
@@ -413,7 +417,7 @@ def capture_arena_slice(
         result, status, note = rpc_call(method, [edge["tx"]])
         if result is None and status == "complete":
             status, note = "error", "missing response"
-        item = rc._make_provenance("dRPC", method, edge["from"], edge["block"], edge["block"],
+        item = rc._make_provenance(rpc_name, method, edge["from"], edge["block"], edge["block"],
                                    status, rows_returned=int(result is not None), limit_note=note)
         item.update(transaction=edge["tx"], supplemental=True)
         provenance.append(item)
@@ -431,14 +435,14 @@ def capture_arena_slice(
                 unchecked_stops.add(addr)
                 if status == "complete":
                     status, note = "error", "no deployed bytecode at cutoff"
-                gap(addr, "eth_getCode", status, note, "dRPC")
-            provenance.append(rc._make_provenance("dRPC", "eth_getCode", addr, to_block, to_block, status,
+                gap(addr, "eth_getCode", status, note, rpc_name)
+            provenance.append(rc._make_provenance(rpc_name, "eth_getCode", addr, to_block, to_block, status,
                                                    rows_returned=int(code is not None), limit_note=note))
 
     else:
         for addr in sorted(stopped_terminal & ARENA_DEFAULT_STOP_ADDRESSES):
             unchecked_stops.add(addr)
-            gap(addr, "eth_getCode", "error", "cutoff bytecode not checked", "dRPC")
+            gap(addr, "eth_getCode", "error", "cutoff bytecode not checked", rpc_name)
 
     # Match a unique successful internal seed to the receipt's transaction position.
     # Retain the original index position in case an independent trace is unavailable.
@@ -447,7 +451,7 @@ def capture_arena_slice(
             rc_obj, rc_status, rc_note = rpc_call("eth_getTransactionReceipt", [txh])
             provenance.append(
                 rc._make_provenance(
-                    "dRPC", "eth_getTransactionReceipt", seed_addr, from_block, to_block, rc_status,
+                    rpc_name, "eth_getTransactionReceipt", seed_addr, from_block, to_block, rc_status,
                     rows_returned=1 if isinstance(rc_obj, dict) else 0, limit_note=rc_note,
                 )
             )
@@ -460,7 +464,7 @@ def capture_arena_slice(
                     raise ValueError("seed block disagreement")
             if not rc_ok:
                 gap(seed_addr, "eth_getTransactionReceipt", rc_status if rc_status != "complete" else "error",
-                    rc_note or "missing or unsuccessful seed receipt", "dRPC")
+                    rc_note or "missing or unsuccessful seed receipt", rpc_name)
                 if isinstance(rc_obj, dict) and rc_obj.get("status") is not None:
                     raise ValueError("seed receipt conflict")
             seed_tx_verified[txh] = {
@@ -488,7 +492,7 @@ def capture_arena_slice(
                         matched_paths.add(tuple(path))
                 seed_tx_verified[txh]["internalMatches"] = len(matched_paths)
                 if len(matched_paths) != len(internal):
-                    gap(seed_addr, "trace_transaction", "error", "internal seed not independently matched", "dRPC")
+                    gap(seed_addr, "trace_transaction", "error", "internal seed not independently matched", rpc_name)
 
     # Some account responses retain a stale block position. Never choose
     # between two versions based on discovery order. Resolve only a pure
@@ -619,6 +623,7 @@ def capture_arena_slice(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Capture a standardized Replay Arena historical slice")
+    parser.add_argument("--source", choices=("auto", "routescan", "alchemy"), default="auto")
     parser.add_argument("--incident", required=True)
     parser.add_argument("--seed-address", required=True)
     parser.add_argument("--seed-tx", action="append", required=True, help="Seed tx hash (repeatable)")
@@ -626,7 +631,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--window", required=True, choices=tuple(WINDOW_BLOCKS))
     parser.add_argument("--end-block", type=int, default=None)
     parser.add_argument("--lookback-blocks", type=int, default=0)
-    parser.add_argument("--actions", default="txlist,txlistinternal,tokentx")
+    parser.add_argument("--actions", help="Defaults to all supported history types")
     parser.add_argument("--watched-token", action="append", default=[], help="ERC-20 contract filter (repeatable)")
     parser.add_argument("--stop-addresses", action="append", default=[], help="Extra terminal stop address(es)")
     parser.add_argument("--out-of-coverage-chain", action="append", default=[], help="Non-EVM/uncovered chain name (repeatable)")
@@ -662,9 +667,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("use 0–5 retries and a positive timeout")
     if (args.offline or args.offline_index or args.reuse_through) and not args.checkpoint_dir:
         parser.error("cache options require --checkpoint-dir")
-    readers = Readers(args.checkpoint_dir, args.index_timeout, args.index_retries,
-                      offline=args.offline, reuse_through=args.reuse_through, offline_index=args.offline_index,
-                      index_budget=args.index_budget)
+    reader_type = Readers
+    if args.source == "alchemy" or (args.source == "auto" and os.environ.get("ALCHEMY_API_KEY")):
+        from arena_alchemy import Alchemy
+        reader_type = Alchemy
+        if args.reuse_through:
+            parser.error("prefix reuse is Routescan only")
+        if args.actions is None:
+            args.actions = "txlist,txlistinternal"
+        if args.watched_token or "tokentx" in args.actions:
+            parser.error("Alchemy supports native history only")
+    elif args.actions is None:
+        args.actions = "txlist,txlistinternal,tokentx"
+    readers = reader_type(
+        args.checkpoint_dir, args.index_timeout, args.index_retries, offline=args.offline,
+        reuse_through=args.reuse_through, offline_index=args.offline_index, index_budget=args.index_budget,
+    )
     rpc_call = readers.rpc
     if rpc_call("eth_chainId", [])[0] != "0x1":
         parser.error("Ethereum archive unavailable or wrong chain")
