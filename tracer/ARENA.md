@@ -75,6 +75,7 @@ capture 48h --reuse-through "$EXTENDED_END"
   block and query settings to the shorter cutoff. Code is checked at the new cutoff.
 - Keyless Routescan uses at most two starts per second across workers. Run one
   process at a time and respect the shared 10,000 daily allowance across runs.
+  [Routescan publishes these keyless limits per IP](https://docs.routescan.io/plans-and-limits/rate-limits).
   The local per-process ceiling is 9,500 attempts per provider. Retries share
   provider backoff, honor Retry-After, and stop on access refusal or excessive
   cooldown. Workers overlap latency only. CLI HTTP counts include retries and
@@ -197,3 +198,49 @@ to `$GITHUB_STEP_SUMMARY` — raw answer-key addresses are never printed to CI l
 - [README.md](../README.md) — repository overview and test commands
 - [tracer/README.md](README.md) — chain-specific diagnostics and packet tools
 - [tracer/BACKTEST.md](BACKTEST.md) — earlier bounded historical backtest notes
+
+### Growing a native history checkpoint
+
+Routescan is the only supported index provider in this checkout. The optional
+`--index-providers routescan` explicitly selects it. Other values fail before
+any network access. [Blockscout deprecated per-instance APIs](https://docs.blockscout.com/devs/apis).
+A keyless Ethereum account preflight returned HTTP 403, so no second endpoint
+was attempted and no live failover is offered.
+
+Start with the private work directory and seed variables above. Check the
+remaining **shared** daily allowance before each step. Set INDEX_BUDGET to
+the available portion for that run, including retry and speculative requests.
+
+```sh
+grow() {
+  python3 -B -S -m tracer.arena_capture --incident "$INCIDENT" \
+    --seed-tx "$SEED_TX" --seed-address "$RECIPIENT" --window extended \
+    --actions txlist,txlistinternal --index-providers routescan \
+    --index-budget "${INDEX_BUDGET:?set the remaining per-run allowance}" \
+    --checkpoint-dir "$work/cache" --max-addresses "$1" --workers 24 \
+    --max-hops 10 --max-txs 5000 --max-pages 7 --event-checks 6 \
+    --index-timeout 24 --index-retries 1 --out "$work/history-$1.json.gz" \
+    > "$work/history-$1.stats.json"
+}
+INDEX_BUDGET=60 grow 10
+# Review history-10.stats.json and remaining quota before increasing the cap.
+INDEX_BUDGET=60 grow 20
+```
+
+The index budget is per process, not a cross-run quota tracker. Zero allows
+cached index reads only. RPC reads have a separate gate. Use `--offline` to
+forbid all network access. A provider refusal, persistent throttling after
+retries, or five consecutive transient failures stops new starts on that gate.
+Check `providerStops`, `httpAttempts`, `cachedReads` and the subset
+`cachedFailures`. Counts include unused speculative work. Cache entries retain
+provider identity and validate the request key and result digest. Existing
+URL-keyed checkpoints remain readable. A live restart can repair transient
+failures. Respect refusals and cooldowns before resuming.
+
+Higher-value recipients may preempt completed lower-priority jobs. With a
+checkpoint, successful reads can leave memory and be reused from disk later.
+The priority queue still commits in deterministic order. Contradictory amounts,
+parties, fees or router direction at one explicit execution location leave a
+gap. Unlocated transfers retain the existing occurrence fallback. Compare
+canonical transfer lists separately from pins, which also bind crawl settings
+and provider provenance. Always retain the original slice for exact replay.

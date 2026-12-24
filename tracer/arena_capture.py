@@ -20,6 +20,7 @@ import re
 from collections import Counter
 import heapq
 import json
+from itertools import islice
 from pathlib import Path
 import sys
 from typing import Any, Callable, Mapping, Sequence
@@ -129,13 +130,27 @@ def _history(fetch, action, addr, start, end, size, max_requests, activity_cap=N
     return rows, "complete", "", reads
 
 
-def _prefetch(pool, queue, limit, submit):
-    # Each task reads one account independently. Commit only in priority order.
-    for addr in queue:
+def _prefetch(pool, queue, limit, submit, *, checkpointed=False):
+    # A frontier can change sharply after a single payment. Release only completed
+    # successes backed by disk. Keep failures and in-flight jobs to avoid retries.
+    wanted = list(islice(queue, limit))
+    if checkpointed:
+        for account, jobs in list(pool.items()):
+            if account not in wanted and all(job.done() and job.result()[1] == "complete"
+                                            for job in jobs.values()):
+                del pool[account]
+    for addr in wanted:
         if addr not in pool:
             if len(pool) >= limit:
                 break
             pool[addr] = submit(addr)
+
+
+def _priority_accounts(heap, visited, inflow, max_hops, limit):
+    # Avoid sorting thousands of stale or lower-priority heap entries per wallet.
+    candidates = ((value, depth, account) for value, depth, account in heap
+                  if account not in visited and -value == inflow[account] and depth <= max_hops)
+    return dict.fromkeys(account for _, _, account in heapq.nsmallest(limit, candidates))
 
 
 def capture_arena_slice(
@@ -156,6 +171,7 @@ def capture_arena_slice(
     max_hops: int = 6,
     max_addresses: int = 300,
     workers: int = 1,
+    checkpointed: bool = False,
     max_pages: int = 31,
     event_checks: int = 0,
     max_txs_per_address: int = 2000,
@@ -230,6 +246,8 @@ def capture_arena_slice(
     seen_payments = set()
     incomplete_accounts = set()
     positions = {}
+    located = {}
+    disputed = set()
     conflicts = {}
     missing_positions = set()
     index_locations = set()
@@ -264,9 +282,8 @@ def capture_arena_slice(
             visited.add(addr)
             if workers > 1:
                 capacity = min(workers, max_addresses - len(visited))
-                upcoming = (a for value, depth, a in sorted(heap)
-                            if a not in visited and -value == candidate_inflow[a] and depth <= max_hops)
-                _prefetch(pending, upcoming, capacity, submit)
+                upcoming = _priority_accounts(heap, visited, candidate_inflow, max_hops, capacity)
+                _prefetch(pending, upcoming, capacity, submit, checkpointed=checkpointed)
             if progress:
                 progress(f"[{incident}/{window}] [{len(visited)}/{max_addresses}] hop={hop}")
 
@@ -350,6 +367,16 @@ def capture_arena_slice(
                 expanded_contracts.add(addr)
             for t in addr_rows:
                 dk = rc._dedup_key(t)
+                # The same explicit execution location may be observed from both
+                # endpoints. Conflicting economics or direction cannot be resolved
+                # by choosing whichever endpoint was crawled first.
+                if not t["location"].startswith("index:"):
+                    location = t["tx"], t["location"]
+                    prior = located.setdefault(location, t)
+                    if (rc._dedup_key(prior) != dk or prior["gasFeeWei"] != t["gasFeeWei"]
+                            or prior.get("routerOperation") != t.get("routerOperation")):
+                        disputed.add(t["tx"])
+                        conflicts.setdefault(t["tx"], []).append(t)
                 transfers_by_key.setdefault(dk, t)
                 if addr == seed_addr and t["to"] == seed_addr and int(t["raw"]) and t["tx"] in seed_filter:
                     seed_transfers_map.setdefault(dk, t)
@@ -475,7 +502,7 @@ def capture_arena_slice(
         receipt = check("eth_getTransactionReceipt", observed[0]) if rpc_call and i < 16 else None
         try:
             position = (int(str(receipt["blockNumber"]), 0), int(str(receipt["transactionIndex"]), 0))
-            if (receipt["transactionHash"] != tx or receipt["status"] != "0x1"
+            if (tx in disputed or receipt["transactionHash"] != tx or receipt["status"] != "0x1"
                     or position not in {(v["block"], v["txIndex"]) for v in observed}
                     or len({rc._dedup_key(v) for v in observed}) != 1
                     or any(v["location"] != "outer" or v["from"] != receipt["from"]
@@ -489,7 +516,8 @@ def capture_arena_slice(
             for t in observed:
                 for account in (t["from"], t["to"]):
                     incomplete_accounts.add(account)
-                    gap(account, "position", "error", "conflicting index positions")
+                    gap(account, "position", "error", "conflicting execution records"
+                        if tx in disputed else "conflicting index positions")
         else:
             positions[tx] = position
     for transfer in transfers_by_key.values():
@@ -556,6 +584,7 @@ def capture_arena_slice(
             "addressesCrawled": len(visited),
             "addressesWithRequestedHistory": len(visited - incomplete_accounts - stopped_high_activity),
             "positionConflicts": len(conflicts),
+            "executionConflicts": len(disputed),
             "positionsUnresolved": len(unresolved),
             "transactionsMissingIndex": len(missing_positions - positions.keys()),
             "eventsWithoutLogOrTraceId": len(index_locations),
@@ -614,6 +643,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-txs", type=int, default=2000)
     parser.add_argument("--page-size", type=int, default=10000)
     parser.add_argument("--min-expand-wei", type=int, default=10**16)
+    parser.add_argument("--index-providers", choices=("routescan",), default="routescan",
+                        help="Only the validated keyless Routescan reader is available")
+    parser.add_argument("--index-budget", type=int, default=9500,
+                        help="Fresh index attempts including retries and prefetch (0–9500)")
     parser.add_argument("--index-timeout", type=int, default=45)
     parser.add_argument("--index-retries", type=int, default=2)
     parser.add_argument("--no-code-check", action="store_true")
@@ -623,12 +656,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.checkpoint_dir and args.checkpoint_dir.resolve().is_relative_to(Path(_TRACER_DIR).parent):
         parser.error("keep private checkpoints outside the repository")
+    if not 0 <= args.index_budget <= 9500:
+        parser.error("use an index budget of 0–9500")
     if not 0 <= args.index_retries <= 5 or args.index_timeout <= 0:
         parser.error("use 0–5 retries and a positive timeout")
     if (args.offline or args.offline_index or args.reuse_through) and not args.checkpoint_dir:
         parser.error("cache options require --checkpoint-dir")
     readers = Readers(args.checkpoint_dir, args.index_timeout, args.index_retries,
-                      offline=args.offline, reuse_through=args.reuse_through, offline_index=args.offline_index)
+                      offline=args.offline, reuse_through=args.reuse_through, offline_index=args.offline_index,
+                      index_budget=args.index_budget)
     rpc_call = readers.rpc
     if rpc_call("eth_chainId", [])[0] != "0x1":
         parser.error("Ethereum archive unavailable or wrong chain")
@@ -654,6 +690,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         lookback_blocks=args.lookback_blocks,
         index_fetch=readers.index,
         workers=args.workers,
+        checkpointed=args.checkpoint_dir is not None,
         event_checks=args.event_checks,
         max_pages=args.max_pages,
         rpc_call=rpc_call,
@@ -673,6 +710,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(json.dumps({
         "httpAttempts": {name: gate.calls for name, gate in readers.gates.items()},
         "cachedReads": dict(readers.hits),
+        "cachedFailures": dict(readers.cached_failures),
+        "providerStops": {name: gate.refusal or "local request ceiling"
+                          for name, gate in readers.gates.items() if gate.refusal or gate.calls >= gate.limit},
         "out": str(args.out),
         "incident": result["incident"],
         "windowName": result["windowName"],
