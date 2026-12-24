@@ -78,6 +78,13 @@ class Expansion(unittest.TestCase):
                          {"deposit-call": 1, "unresolved": 2, "payout": 1})
         self.check(data, 25, "unknown_service", 75)
 
+    def test_mixed_case_unexpanded_account_cannot_spend_incidental_rows(self):
+        data = crawl([START, movement(2, A, B, 100),
+                      movement(3, B, events.ROUTER, 100, **DEPOSIT_ROW)], [events.ROUTER])
+        data["unexpandedAccounts"] = ["0x" + B[2:].upper()]
+        data["unservedAccounts"] = [dict(address=B, reason="not expanded")]
+        self.check(data, 0, "unserved_by_rpc", 100)
+
     def test_prior_debit_is_never_charged_to_later_seed(self):
         self.check(crawl([movement(0, A, events.ROUTER, 70), START], [events.ROUTER]),
                    0, "still_in_wallet", 100)

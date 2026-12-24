@@ -14,7 +14,10 @@ import threading
 import time
 from urllib import error, parse, request
 
-import ronin_capture as rc
+try:
+    from . import ronin_capture as rc
+except ImportError:  # script entry point
+    import ronin_capture as rc
 
 
 class _NoRedirect(request.HTTPRedirectHandler):

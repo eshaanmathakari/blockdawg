@@ -1,13 +1,17 @@
 "use client";
 
+import Link from "next/link";
+import ArenaView from "./ArenaView";
+import {maxBytes,verify,type Artifact} from "./dual";
+import demo from "./synthetic-demo.json";
 import LedgerView from "./LedgerView";
 import {ledger, type Ledger} from "./ledger";
 import RevisionView from "./RevisionView";
 import {maxRevision} from "./revision";
 import IncidentView, {SummaryFile} from "./IncidentView";
-import {incident, parseLocal, type IncidentReport} from "./incident";
+import {incident, type IncidentReport} from "./incident";
 import FirstPass, {validTrace, type Trace} from "./FirstPass";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import Ajv from "ajv";
 import { ArrowUpRight, FileJson, Fingerprint, ShieldCheck } from "lucide-react";
 import schema from "./report.schema.json";
@@ -78,7 +82,14 @@ export default function Evidence() {
   const [assets,setAssets] = useState<Trace[]>([]);
   const [trace,setTrace] = useState<Trace|null>(null);
   const [data, setData] = useState<Report | null>(null);
-  const [error, setError] = useState(false);
+  const [artifact,setArtifact]=useState<Artifact|null>(null);
+  const [error, setError] = useState("");
+  useEffect(()=>{
+    if(new URLSearchParams(location.search).get("demo")!=="1")return;
+    let active=true;
+    verify(demo).then(v=>{if(active && location.search)setArtifact(v)}).catch(()=>{if(active && location.search)setError("Demo verification failed.")});
+    return ()=>{active=false};
+  },[]);
   const [loading, setLoading] = useState(false);
 
   async function open(file: File) {
@@ -89,12 +100,23 @@ export default function Evidence() {
     setData(null);
     setTrace(null);
     setAssets([]);
-    setError(false);
+    setError("");
+    setArtifact(null);
+    if(location.search)history.replaceState(null,"",location.pathname);
     setLoading(true);
+    let worker:Worker|undefined;
     try {
-      if (file.size > 40_000_000) throw Error();
-      const bytes=await file.arrayBuffer();
-      const input = parseLocal(new TextDecoder("utf-8",{fatal:true}).decode(bytes)) as Record<string, unknown>;
+      if(file.size>maxBytes){setError("File exceeds the 96 MB limit.");return}
+      const result=await new Promise<{error?:string;artifact?:Artifact;bytes:ArrayBuffer;input:Record<string,unknown>}>((resolve,reject)=>{
+        worker=new Worker(new URL("./verify.worker.ts",import.meta.url));
+        worker.onmessage=event=>resolve(event.data);
+        worker.onerror=()=>reject(Error());
+        worker.onmessageerror=()=>reject(Error());
+        worker.postMessage(file);
+      });
+      if(result.error){setError(result.error);return}
+      if(result.artifact){setArtifact(result.artifact);return}
+      const {input,bytes}=result;
       if(input?.version==="continuation-summary/1"){setSummary({bytes,isReturn:false,continuation:true});return;}
       if(input?.version==="trace-summary/1" || input?.version==="return-summary/1"){setSummary({bytes,isReturn:input.version==="return-summary/1"});return;}
       if(input?.version==="ethereum-ledger/1"){
@@ -138,17 +160,18 @@ export default function Evidence() {
       }
       setData(r);
     } catch {
-      setError(true);
+      setError("Unable to read this local evidence JSON. Check the format and file limits.");
     } finally {
+      worker?.terminate();
       setLoading(false);
     }
   }
 
   return <main className="min-h-screen bg-slate-950 text-slate-100 px-5 py-8 sm:p-12 [overflow-wrap:anywhere]">
-    <div className="mx-auto max-w-5xl">
+    <div className="mx-auto max-w-6xl">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-6">
         <div className="flex items-center gap-2 font-bold text-lg">
-          <Fingerprint className="text-teal-300"/> BlockDawg
+          <Link prefetch={false} href="/" className="flex items-center gap-2"><Fingerprint className="text-teal-300"/> BlockDawg</Link>
           <span className="ml-2 border-l border-slate-700 pl-4 font-normal text-slate-400">Evidence</span>
         </div>
         <span className="flex items-center gap-2 text-sm text-slate-300"><ShieldCheck size={16}/> Private · Local file</span>
@@ -156,16 +179,25 @@ export default function Evidence() {
       <section className="py-8 flex flex-wrap items-center justify-between gap-5">
         <div>
           <p className="text-xs font-medium tracking-widest text-teal-300 uppercase">{pair ? "Pinned historical review" : joint ? "Multi-credit report" : trace ? "Historical trace · First pass" : "Private evidence · EVM"}</p>
-          <h1 className="text-3xl font-semibold mt-2">{summary ? "Historical trace summary" : checks ? "Historical ledger checks" : pair ? "Compare observations" : joint ? "Incident · "+joint.credits.length+" credits" : trace ? "Fund flow · "+trace.summary.hops+" hops" : data?.case ?? "Review a fund-flow report"}</h1>
-          <p className="mt-2 text-sm text-slate-400">Open a local report, ledger check, revision or synthetic demo. No upload.</p>
+          <h1 className="text-3xl font-semibold mt-2">{artifact ? (artifact.kind==="dual"?"FIFO vs Haircut":artifact.kind==="arena"?"Arena scorecard":"Incident scorecard") : summary ? "Historical trace summary" : checks ? "Historical ledger checks" : pair ? "Compare observations" : joint ? "Incident · "+joint.credits.length+" credits" : trace ? "Fund flow · "+trace.summary.hops+" hops" : data?.case ?? "Review a fund-flow report"}</h1>
+          <p className="mt-2 text-sm text-slate-400">Local JSON only · No upload · Offline SHA-256 checks for Arena files.</p>
         </div>
         <label className="flex gap-2 items-center py-3 px-4 rounded-lg font-semibold bg-teal-300 text-slate-950 cursor-pointer focus-within:ring-2 ring-white">
-          <FileJson size={18}/> {data || trace || joint || pair || checks || summary ? "Change report" : "Open report"}
+          <FileJson size={18}/> {loading ? "Verifying…" : data || trace || joint || pair || checks || summary || artifact ? "Change report" : "Open report"}
           <input type="file" accept=".json" className="sr-only" disabled={loading}
             onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void open(file); }}/>
         </label>
       </section>
-      {error && <p role="alert" className="text-amber-300">Unable to read this report. Choose a valid private evidence JSON file up to 40 MB, or a revision export up to 8 MB.</p>}
+      {error && <p role="alert" className="text-amber-300 mb-4">{error}</p>}
+      {loading && <p role="status">Checking the file locally…</p>}
+      {artifact && <ArenaView data={artifact}/>}
+      {!loading && !artifact && !data && !joint && !checks && !summary && !pair && !trace &&
+        <section className="bg-slate-900 border border-slate-700 p-6 rounded-xl text-slate-300 space-y-3">
+          <h2 className="text-white font-semibold text-lg">Open a dual trace or scorecard</h2>
+          <p>Choose a dual-trace-report/1, real-hack-scorecard/1 or arena-scorecard/1 JSON up to 96 MB. Use up to 100,000 edges per method.</p>
+          <p>Earlier reports, summaries, incident packets and ledger checks use their existing checks and 40 MB limit. Revision exports are limited to 8 MB.</p>
+          <a href="/evidence?demo=1" className="inline-block text-teal-300 underline">Explore the synthetic demo →</a>
+        </section>}
       {summary && <SummaryFile {...summary}/>}
       {checks && <LedgerView review={checks}/>}
       {pair && <RevisionView {...pair}/>}

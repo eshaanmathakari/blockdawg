@@ -39,13 +39,14 @@ python3 -B -S -m unittest discover -s tracer -p test_demo.py
   ```sh
   python3 -B -S -m tracer.slice_tuner run
   ```
+- **[Forensic showcase and Replay Arena](frontend/README.md)** — Start the local app below and open [the synthetic FIFO vs Haircut demo](http://127.0.0.1:3000/evidence?demo=1). The landing page shows fixed project benchmarks. For your own files, choose **Open report** on `/evidence`. The viewer checks dual reports and incident or Arena scorecards locally, without a backend or wallet. Embedded digests detect changes to covered fields. They cannot establish authenticity or verify referenced files.
 - **Optional local evidence viewer (`/evidence`):** Generate a marked synthetic comparison outside Git and inspect it locally in Node 22.18+:
   ```sh
   demo_dir=$(mktemp -d)
   python3 -I -B -S tracer/demo.py --view "$demo_dir/demo.json"
   cd frontend
   npm ci --ignore-scripts --no-audit --no-fund
-  node --experimental-strip-types --test tests/incident.test.mjs tests/revision.test.mjs
+  node --experimental-strip-types --test tests/*.test.mjs
   NEXT_TELEMETRY_DISABLED=1 npm run build
   NEXT_TELEMETRY_DISABLED=1 node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000
   ```
@@ -68,7 +69,7 @@ Run the full stdlib and Node suites from the repository root:
 ```sh
 python3 -B -S -m unittest discover -s backend -p 'test_*.py' -v
 python3 -B -S -m unittest discover -s scanner -p 'test_*.py' -v
-node --test frontend/tests/*.test.mjs
+node --experimental-strip-types --test frontend/tests/*.test.mjs
 ```
 
 For the full `tracer/` and `ethereum/` suites, install test dependencies in an isolated venv:

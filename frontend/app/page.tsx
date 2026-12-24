@@ -1,506 +1,310 @@
-"use client";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Braces,
+  Check,
+  FileCheck2,
+  Fingerprint,
+  GitFork,
+  LockKeyhole,
+  Play,
+  ShieldCheck,
+  Terminal,
+} from "lucide-react";
+import "./showcase.css";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
-import { Search, ShieldCheck, AlertTriangle, Activity, CheckCircle, ExternalLink, Filter, X } from "lucide-react";
-import GraphViz from "./components/GraphViz";
-
-export default function Home() {
-  const router = useRouter();
-  const [address, setAddress] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<any>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loadingStage, setLoadingStage] = useState<string>("");
-  
-  // Transaction selection state
-  const [transactions, setTransactions] = useState<any[]>([]);
-  const [selectedHashes, setSelectedHashes] = useState<Set<string>>(new Set());
-  const [showFilters, setShowFilters] = useState(false);
-  const [filters, setFilters] = useState({
-    minAmount: "",
-    maxAmount: "",
-    topN: "",
-    contractOnly: false,
-    includeIncoming: false,
-    dateFrom: "",
-    dateTo: ""
-  });
-
-  const handleFetchTransactions = async () => {
-    setLoading(true);
-    setError(null);
-    setResult(null);
-    setTransactions([]);
-    setSelectedHashes(new Set());
-    setLoadingStage("Validating address...");
-
-    try {
-      if (!address || address.trim().length === 0) {
-        throw new Error("Please enter an address");
-      }
-
-      setLoadingStage("Fetching transactions...");
-      
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-      
-      // Build request with filters
-      const requestBody: any = {
-        address: address.trim(),
-        include_incoming: filters.includeIncoming || filters.dateFrom !== "" || filters.dateTo !== ""
-      };
-      
-      if (filters.minAmount) {
-        requestBody.min_value = parseFloat(filters.minAmount);
-      }
-      if (filters.maxAmount) {
-        requestBody.max_value = parseFloat(filters.maxAmount);
-      }
-      
-      const res = await fetch(`${apiUrl}/investigate/transactions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestBody)
-      });
-
-      if (!res.ok) {
-        const errorData = await res.json();
-        throw new Error(errorData.detail || "Failed to fetch transactions");
-      }
-
-      const data = await res.json();
-      let fetchedTransactions = data.transactions || [];
-      
-      // Apply top N filter if set (client-side for now)
-      // Note: Server-side top_n would be better, but we'll do it here for UI responsiveness
-      
-      setTransactions(fetchedTransactions);
-      setResult({ 
-        address: data.address, 
-        chain: data.chain, 
-        tx_count: data.transaction_count,
-        total_fetched: data.total_fetched || data.transaction_count
-      });
-      
-    } catch (e: any) {
-      console.error(e);
-      setError(e.message || "Failed to fetch transactions.");
-    } finally {
-      setLoading(false);
-      setLoadingStage("");
-    }
-  };
-
-  const handleAnalyzeSelected = async () => {
-    if (selectedHashes.size === 0) {
-      setError("Please select at least one transaction to analyze");
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-    setLoadingStage("Storing selected transactions...");
-
-    try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-      
-      // Step 1: Select transactions
-      const selectRes = await fetch(`${apiUrl}/investigate/select`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          address: address.trim(),
-          selected_hashes: Array.from(selectedHashes)
-        })
-      });
-
-      if (!selectRes.ok) {
-        const errorData = await selectRes.json();
-        throw new Error(errorData.detail || "Failed to select transactions");
-      }
-
-      setLoadingStage("Building transaction graph...");
-      const selectData = await selectRes.json();
-
-      setLoadingStage("Running AI analysis...");
-      
-      // Step 2: Analyze
-      const analyzeRes = await fetch(`${apiUrl}/investigate/analyze`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ address: address.trim() })
-      });
-
-      if (!analyzeRes.ok) {
-        const errorData = await analyzeRes.json();
-        throw new Error(errorData.detail || "Analysis failed");
-      }
-
-      // Redirect to report page
-      router.push(`/report/${address.trim()}`);
-      
-    } catch (e: any) {
-      console.error(e);
-      setError(e.message || "Failed to analyze transactions.");
-      setLoading(false);
-      setLoadingStage("");
-    }
-  };
-
-  const toggleTransaction = (hash: string) => {
-    const newSelected = new Set(selectedHashes);
-    if (newSelected.has(hash)) {
-      newSelected.delete(hash);
-    } else {
-      newSelected.add(hash);
-    }
-    setSelectedHashes(newSelected);
-  };
-
-  const selectAll = () => {
-    const filtered = getFilteredTransactions();
-    setSelectedHashes(new Set(filtered.map(tx => tx.hash)));
-  };
-
-  const deselectAll = () => {
-    setSelectedHashes(new Set());
-  };
-
-  const getFilteredTransactions = () => {
-    let filtered = transactions.filter(tx => {
-      if (filters.contractOnly && !tx.is_contract) return false;
-      
-      const value = parseFloat(tx.value || "0");
-      if (filters.minAmount && value < parseFloat(filters.minAmount)) return false;
-      if (filters.maxAmount && value > parseFloat(filters.maxAmount)) return false;
-      
-      // Date filtering would go here if timestamps are in proper format
-      
-      return true;
-    });
-    
-    // Apply top N filter (sort by value descending)
-    if (filters.topN) {
-      const topN = parseInt(filters.topN);
-      if (topN > 0) {
-        filtered.sort((a, b) => {
-          const valA = parseFloat(a.value || "0");
-          const valB = parseFloat(b.value || "0");
-          return valB - valA;  // Descending
-        });
-        filtered = filtered.slice(0, topN);
-      }
-    }
-    
-    return filtered;
-  };
-
-  const getExplorerUrl = (chain: string, txHash: string) => {
-    const chainMap: Record<string, string> = {
-      "Ethereum": `https://etherscan.io/tx/${txHash}`,
-      "Base": `https://basescan.org/tx/${txHash}`,
-      "Polygon": `https://polygonscan.com/tx/${txHash}`,
-      "Arbitrum": `https://arbiscan.io/tx/${txHash}`,
-      "Optimism": `https://optimistic.etherscan.io/tx/${txHash}`,
-      "Solana": `https://solscan.io/tx/${txHash}`,
-      "Internet Computer (ICP)": `https://dashboard.internetcomputer.org/transaction/${txHash}`,
-    };
-    return chainMap[chain] || `https://sepolia.basescan.org/tx/${txHash}`;
-  };
-
+function Flow() {
+  const routes = [
+    "M82 154 C160 154 128 55 229 55",
+    "M82 154 H229",
+    "M82 154 C160 154 128 253 229 253",
+    "M229 55 C308 55 304 100 385 100",
+    "M229 154 C305 154 302 100 385 100",
+    "M229 154 C305 154 302 209 385 209",
+    "M229 253 C310 253 304 209 385 209",
+    "M385 100 C457 100 459 49 531 49",
+    "M385 100 C457 100 459 154 531 154",
+    "M385 209 C457 209 459 154 531 154",
+    "M385 209 C457 209 459 259 531 259",
+  ];
   return (
-    <main className="min-h-screen bg-slate-950 text-slate-100 p-8">
-      <div className="max-w-6xl mx-auto space-y-8">
-
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 pb-6">
-          <div>
-            <h1 className="text-3xl font-bold bg-gradient-to-r from-blue-400 to-purple-500 bg-clip-text text-transparent">
-              BlockDawg
-            </h1>
-            <p className="text-slate-400 mt-1">AI-Powered Blockchain Forensics</p>
-            <div className="mt-2 flex flex-wrap gap-4 text-sm">
-              <a href="/live" className="text-teal-300 font-medium underline underline-offset-4 hover:text-teal-200">
-                Live First-Responder &amp; Scout
-              </a>
-              <a href="/evidence" className="text-slate-300 underline underline-offset-4 hover:text-white">
-                Offline Evidence Viewer
-              </a>
-            </div>
-          </div>
-          <div className="flex gap-4">
-            <div className="flex items-center gap-2 px-4 py-2 bg-green-900/30 text-green-400 rounded-full text-sm border border-green-900">
-              <ShieldCheck size={16} />
-              <span>System Active</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Search */}
-        <div className="bg-slate-900/50 p-6 rounded-xl border border-slate-800">
-          <label className="block text-sm font-medium text-slate-400 mb-2">
-            Target Address (EVM, Solana, or ICP)
-          </label>
-          <div className="flex gap-4">
-            <input
-              type="text"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder="0x... (EVM) or Base58... (Solana/ICP)"
-              className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-4 py-3 focus:ring-2 focus:ring-blue-500 outline-none transition"
-              suppressHydrationWarning
-              onKeyPress={(e) => {
-                if (e.key === 'Enter' && !loading) {
-                  handleFetchTransactions();
-                }
-              }}
+    <svg
+      viewBox="0 0 610 330"
+      className="flow"
+      role="img"
+      aria-label="Schematic example of a seed transfer splitting and regrouping across wallets, with three possible outcomes"
+    >
+      <defs>
+        <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse">
+          <circle cx="2" cy="2" r="1.15" fill="#ced8f2" />
+        </pattern>
+        <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="82" x2="531">
+          <stop stopColor="#3154ed" />
+          <stop offset="1" stopColor="#6287ff" />
+        </linearGradient>
+      </defs>
+      <rect width="610" height="330" fill="url(#dots)" />
+      {[0, 1].map((layer) => (
+        <g key={layer} fill="none" strokeLinecap="round">
+          {routes.map((d, i) => (
+            <path
+              key={d}
+              d={d}
+              stroke={i === 10 ? "#8594b7" : i === 7 ? "#059a82" : "url(#ink)"}
+              strokeWidth={layer ? 2 : 10}
+              strokeOpacity={layer ? 1 : 0.1}
+              strokeDasharray={i === 10 ? "5 6" : undefined}
             />
-            <button
-              onClick={handleFetchTransactions}
-              disabled={loading}
-              className="bg-blue-600 hover:bg-blue-500 text-white px-8 py-3 rounded-lg font-medium transition flex items-center gap-2 disabled:opacity-50"
-            >
-              {loading ? <Activity className="animate-spin" /> : <Search size={18} />}
-              {loading ? "Fetching..." : "Fetch Transactions"}
-            </button>
-          </div>
-          {loading && loadingStage && (
-            <p className="mt-2 text-sm text-slate-400">{loadingStage}</p>
+          ))}
+        </g>
+      ))}
+      {[
+        [154, 154],
+        [307, 128],
+        [458, 74],
+        [309, 231],
+        [459, 181],
+        [153, 104],
+      ].map(([x, y]) => (
+        <circle
+          key={x}
+          cx={x}
+          cy={y}
+          r="4.5"
+          fill={y === 74 ? "#059a82" : "#335df6"}
+          stroke="white"
+          strokeWidth="1.5"
+        />
+      ))}
+      {[
+        [229, 55],
+        [229, 154],
+        [229, 253],
+        [385, 100],
+        [385, 209],
+      ].map(([x, y], i) => (
+        <g key={i} transform={`translate(${x} ${y})`}>
+          <circle r="23" fill="white" stroke="#b8c7ff" strokeWidth="1.5" />
+          <circle
+            r="15"
+            fill={i === 1 || i === 3 ? "#355dec" : "#e6ecff"}
+            stroke="#3154ed"
+            strokeWidth="1.5"
+          />
+          <circle r="5" fill={i === 1 || i === 3 ? "white" : "#3154ed"} />
+        </g>
+      ))}
+      <g transform="translate(82 154)">
+        <circle r="58" fill="#3154ed" opacity=".06" />
+        <circle r="48" fill="white" stroke="#c4ceff" />
+        <circle r="39" fill="#264bd9" />
+        <path d="M0 -26 -15 0 0 8 15 0Z M0 12 -15 4 0 25 15 4Z" fill="#fff" />
+        <path d="M0 -26V8L15 0Z M0 12V25L15 4Z" fill="#aabfff" />
+      </g>
+      {[49, 154, 259].map((y, i) => (
+        <g transform={`translate(531 ${y})`} key={y}>
+          <rect
+            x="-26"
+            y="-26"
+            width="52"
+            height="52"
+            rx="15"
+            fill={["#027968", "#244be0", "#ffffff"][i]}
+            stroke={["#027968", "#244be0", "#8d9cbc"][i]}
+          />
+          {i === 0 ? (
+            <Check x="-14" y="-14" width="28" height="28" color="#fff" />
+          ) : i === 1 ? (
+            <GitFork x="-13" y="-13" width="26" height="26" color="#fff" />
+          ) : (
+            <text y="8" textAnchor="middle" fontSize="24" fill="#7181a0">
+              ?
+            </text>
           )}
+        </g>
+      ))}
+      <g fill="#415477" fontFamily="monospace" fontSize="13" textAnchor="middle">
+        <text x="82" y="233">
+          SEED
+        </text>
+        <text x="531" y="96">
+          LABELLED
+        </text>
+        <text x="531" y="201">
+          ONWARD
+        </text>
+        <text x="531" y="306">
+          UNRESOLVED
+        </text>
+      </g>
+    </svg>
+  );
+}
+
+const cases = [
+  ["Ronin", "2022", "Full", "95.98", "96.12", "8 / 8", "OFAC cluster"],
+  ["Euler", "2023", "Recovery", "99.79", "99.79", "6 / 7", "Reference cluster"],
+  ["Bybit", "2025", "10 days", "5.45", "4.08", "—", "4,174 address-budget stops"],
+  ["Binance", "Oct 2026", "48 hours", "0.00", "0.00", "—", "EVM only · out_of_coverage_chain"],
+];
+function Coverage({ value }: { value: string }) {
+  return (
+    <div className="cell">
+      <b>{value}%</b>
+      <div>
+        <span style={{ width: value + "%" }} />
+      </div>
+    </div>
+  );
+}
+export default function Home() {
+  return (
+    <main className="show">
+      <header>
+        <div className="wrap">
+          <span className="word">
+            <Fingerprint size={30} strokeWidth={2.2} />
+            BlockDawg
+          </span>
+          <nav>
+            <a href="#arena">Replay Arena</a>
+            <a href="#local">Run locally</a>
+            <a href="/evidence" className="entry">
+              Evidence viewer <ArrowUpRight size={17} />
+            </a>
+          </nav>
         </div>
-
-        {/* Error Display */}
-        {error && (
-          <div className="bg-red-900/20 border border-red-900 p-4 rounded-lg">
-            <p className="text-red-400 flex items-center gap-2">
-              <AlertTriangle size={18} />
-              {error}
+      </header>
+      <div className="wrap">
+        <section className="hero">
+          <div>
+            <div className="eyebrow">
+              <span /> Open-source blockchain forensics
+            </div>
+            <h1>
+              Trace the flow.
+              <br />
+              <em>Check the math.</em>
+            </h1>
+            <p>
+              Follow funds after a crypto theft. Compare two ways to account for each transfer and see
+              exactly where the evidence runs out.
             </p>
+            <div className="actions">
+              <a className="primary" href="/evidence?demo=1">
+                <Play size={16} fill="currentColor" />
+                Explore demo
+              </a>
+              <a href="/evidence">
+                Open evidence <ArrowRight size={17} />
+              </a>
+            </div>
+            <small>
+              <LockKeyhole size={14} /> Local files only · No wallet or API keys
+            </small>
           </div>
-        )}
-
-        {/* Transaction Selection */}
-        {transactions.length > 0 && (
-          <div className="bg-slate-900/50 p-6 rounded-xl border border-slate-800">
-            <div className="flex items-center justify-between mb-4">
+          <figure>
+            <Flow />
+            <figcaption>SYNTHETIC DEMO · ILLUSTRATIVE FLOW</figcaption>
+          </figure>
+        </section>
+        <section id="arena">
+          <div className="sectionTitle">
+            <h2>Replay Arena</h2>
+            <span>
+              <ShieldCheck size={15} /> Keyless historical snapshot
+            </span>
+          </div>
+          <p>
+            Share of selected principal allocated to labelled destinations under each accounting method.
+          </p>
+          <div className="board">
+            <div className="record legends">
+              <div>Incident</div>
+              <div>Window</div>
               <div>
-                <h3 className="text-lg font-semibold">Select Transactions to Analyze</h3>
-                <p className="text-sm text-slate-400 mt-1">
-                  {selectedHashes.size} of {getFilteredTransactions().length} transactions selected
-                  {result?.total_fetched && result.total_fetched > getFilteredTransactions().length && (
-                    <span className="ml-2 text-xs">({result.total_fetched} total fetched)</span>
-                  )}
-                </p>
+                <i />
+                FIFO
               </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setShowFilters(!showFilters)}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg flex items-center gap-2 text-sm"
-                >
-                  <Filter size={16} />
-                  Filters
-                </button>
-                <button
-                  onClick={selectAll}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sm"
-                >
-                  Select All
-                </button>
-                <button
-                  onClick={deselectAll}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sm"
-                >
-                  Clear
-                </button>
-                <button
-                  onClick={handleAnalyzeSelected}
-                  disabled={selectedHashes.size === 0 || loading}
-                  className="px-6 py-2 bg-green-600 hover:bg-green-500 rounded-lg font-medium flex items-center gap-2 disabled:opacity-50"
-                >
-                  {loading ? <Activity className="animate-spin" size={16} /> : <CheckCircle size={16} />}
-                  Analyze Selected
-                </button>
+              <div>
+                <i />
+                Haircut
               </div>
+              <div>Cluster recall</div>
+              <div>Scope</div>
             </div>
-
-            {/* Filters */}
-            {showFilters && (
-              <div className="mb-4 p-4 bg-slate-950 rounded-lg border border-slate-800 grid grid-cols-2 md:grid-cols-5 gap-4">
+            {cases.map(([name, year, window, fifo, hair, recall, scope], i) => (
+              <article key={name} className={"record row" + i}>
                 <div>
-                  <label className="text-xs text-slate-500 mb-1 block">Min Amount (ETH)</label>
-                  <input
-                    type="number"
-                    step="0.0001"
-                    value={filters.minAmount}
-                    onChange={(e) => setFilters({...filters, minAmount: e.target.value})}
-                    placeholder="0"
-                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-sm"
-                  />
+                  <span className="monogram">{name[0]}</span>
+                  <strong>{name}</strong> <small>{year}</small>
+                </div>
+                <div>{window}</div>
+                <div>
+                  <label>FIFO</label>
+                  <Coverage value={fifo} />
                 </div>
                 <div>
-                  <label className="text-xs text-slate-500 mb-1 block">Max Amount (ETH)</label>
-                  <input
-                    type="number"
-                    step="0.0001"
-                    value={filters.maxAmount}
-                    onChange={(e) => setFilters({...filters, maxAmount: e.target.value})}
-                    placeholder="∞"
-                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-sm"
-                  />
+                  <label>Haircut</label>
+                  <Coverage value={hair} />
                 </div>
                 <div>
-                  <label className="text-xs text-slate-500 mb-1 block">Top N by Value</label>
-                  <input
-                    type="number"
-                    value={filters.topN}
-                    onChange={(e) => setFilters({...filters, topN: e.target.value})}
-                    placeholder="All"
-                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-sm"
-                  />
+                  <label>Cluster recall</label>
+                  {recall}
                 </div>
-                <div className="flex items-end">
-                  <label className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={filters.contractOnly}
-                      onChange={(e) => setFilters({...filters, contractOnly: e.target.checked})}
-                      className="rounded"
-                    />
-                    Contract Only
-                  </label>
-                </div>
-                <div className="flex items-end">
-                  <label className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={filters.includeIncoming}
-                      onChange={(e) => setFilters({...filters, includeIncoming: e.target.checked})}
-                      className="rounded"
-                    />
-                    Include Incoming
-                  </label>
-                </div>
-                <div className="col-span-5 flex justify-end">
-                  <button
-                    onClick={() => setFilters({ minAmount: "", maxAmount: "", topN: "", contractOnly: false, includeIncoming: false, dateFrom: "", dateTo: "" })}
-                    className="text-xs text-slate-400 hover:text-slate-200 px-3 py-1 bg-slate-800 rounded"
-                  >
-                    Clear All Filters
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Transaction List */}
-            <div className="max-h-96 overflow-y-auto space-y-2">
-              {getFilteredTransactions().map((tx, idx) => (
-                <div
-                  key={tx.hash}
-                  className={`p-3 rounded-lg border cursor-pointer transition ${
-                    selectedHashes.has(tx.hash)
-                      ? "bg-blue-900/30 border-blue-700"
-                      : "bg-slate-950 border-slate-800 hover:border-slate-700"
-                  }`}
-                  onClick={() => toggleTransaction(tx.hash)}
-                >
-                  <div className="flex items-start gap-3">
-                    <input
-                      type="checkbox"
-                      checked={selectedHashes.has(tx.hash)}
-                      onChange={() => toggleTransaction(tx.hash)}
-                      className="mt-1"
-                      onClick={(e) => e.stopPropagation()}
-                    />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className="text-xs text-slate-500 font-mono">#{idx + 1}</span>
-                        {tx.is_contract && (
-                          <span className="text-xs px-2 py-0.5 bg-purple-900/30 text-purple-400 rounded">Contract</span>
-                        )}
-                        <span className="text-xs text-slate-500">{tx.chain}</span>
-                      </div>
-                      <p className="text-sm font-mono text-slate-300 mb-1">
-                        {tx.from?.slice(0, 10)}... → {tx.to?.slice(0, 10)}...
-                      </p>
-                      <div className="flex items-center gap-4 text-xs text-slate-400">
-                        <span>Amount: <span className="text-slate-300">{tx.value} {tx.asset}</span></span>
-                        <span className="font-mono">{tx.hash?.slice(0, 16)}...</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
+                <div>{scope}</div>
+              </article>
+            ))}
           </div>
-        )}
-
-        {/* Legacy Results (for backward compatibility) */}
-        {result && !transactions.length && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-
-            {/* Left Col: Stats & Report */}
-            <div className="lg:col-span-1 space-y-6">
-              <div className="bg-slate-900/50 p-6 rounded-xl border border-slate-800">
-                <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
-                  <AlertTriangle size={18} className="text-yellow-500" />
-                  Risk Analysis
-                </h3>
-                <div className="space-y-4">
-                  {result.chain && (
-                    <div>
-                      <p className="text-xs text-slate-500 uppercase tracking-wider">Blockchain</p>
-                      <p className="text-lg font-mono text-blue-400">{result.chain}</p>
-                    </div>
-                  )}
-                  <div>
-                    <p className="text-xs text-slate-500 uppercase tracking-wider">Cluster Label</p>
-                    <p className="text-xl font-mono text-red-400">{result.cluster_label}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-slate-500 uppercase tracking-wider">Transaction Count</p>
-                    <p className="text-xl font-mono">{result.tx_count}</p>
-                  </div>
-                  {result.verification_tx && (
-                    <div>
-                      <p className="text-xs text-slate-500 uppercase tracking-wider mb-2">Blockchain Verified</p>
-                      <a
-                        href={getExplorerUrl(result.chain || "Base", result.verification_tx)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-2 text-green-400 hover:text-green-300 text-sm"
-                      >
-                        <CheckCircle size={16} />
-                        View on Explorer
-                        <ExternalLink size={14} />
-                      </a>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="bg-slate-900/50 p-6 rounded-xl border border-slate-800">
-                <h3 className="text-lg font-semibold mb-4">AI Investigator Report</h3>
-                <p className="text-slate-300 text-sm leading-relaxed">
-                  {result.final_report}
-                </p>
-              </div>
-            </div>
-
-            {/* Right Col: Graph */}
-            <div className="lg:col-span-2 space-y-6">
-              <div className="bg-slate-900/50 p-6 rounded-xl border border-slate-800 h-full">
-                <h3 className="text-lg font-semibold mb-4">Transaction Graph</h3>
-                <GraphViz data={result.graph_data} />
-                <div className="mt-4 p-4 bg-slate-950 rounded-lg border border-slate-800">
-                  <p className="text-xs text-slate-500 font-mono">
-                    Trace Analysis: {result.trace_analysis}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-          </div>
-        )}
+          <p className="caption">
+            Project-reported results from earlier keyless runs. This page does not reverify them. A dash
+            means recall was not supplied. Zero EVM coverage leaves other chains unresolved.
+          </p>
+        </section>
+        <section className="principles">
+          <article>
+            <GitFork />
+            <h3>Two allocation rules</h3>
+            <p>
+              FIFO spends earlier credits first. Haircut allocates each payment proportionally. Neither
+              proves legal ownership or identifies particular coins.
+            </p>
+          </article>
+          <article>
+            <Braces />
+            <h3>Reproducible amounts</h3>
+            <p>
+              Integer units and exact fractions keep every allocation auditable. The viewer checks that
+              labelled amounts and gaps add up to the selected principal.
+            </p>
+          </article>
+          <article>
+            <FileCheck2 />
+            <h3>Evidence you can inspect</h3>
+            <p>
+              Our goal is to make every rule explicit and every terminal label traceable to a dated
+              source. Source quality still needs human review.
+            </p>
+          </article>
+        </section>
+        <section id="local">
+          <h2>Run locally</h2>
+          <p>
+            From the repository root, use Python 3.12 and a pinned historical ETH slice at the path
+            below.
+          </p>
+          <pre>
+            <code>{`python3 -B -S -m tracer.protocol_labels --out /tmp/arena-labels.json
+python3 -B -S -m tracer.dual_accounting \\
+  --slice /tmp/slice.json.gz --labels /tmp/arena-labels.json \\
+  --asset ETH --haircut-mode scaled --out /tmp/dual.json`}</code>
+          </pre>
+          <a href="/evidence">
+            <Terminal size={17} />
+            Open the report or a scorecard <ArrowRight size={17} />
+          </a>
+        </section>
+        <footer>BlockDawg · Historical fund-flow analysis</footer>
       </div>
     </main>
   );
