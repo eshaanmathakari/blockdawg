@@ -62,7 +62,7 @@ class Transport(unittest.TestCase):
             self.assertEqual(aa.arena_events.router_operation(rows[0]), 'unresolved')
 
     def test_internal_requires_path(self):
-        obj = aa.Alchemy()
+        obj = aa.Alchemy(require_traces=True)
         item = {'from': addr(1), 'to': addr(2), 'category': 'internal', 'hash': tx_hash(1),
                 'blockNum': '0xa', 'rawContract': {'value': '0x13'}}
         receipt = dict(transactionHash=tx_hash(1), blockHash=tx_hash(8), blockNumber='0xa',
@@ -91,10 +91,18 @@ class Transport(unittest.TestCase):
                 reader.rpc('eth_chainId', [])
 
     def test_smoke(self):
+        block = hex(14442835)
+        item = {'hash': tx_hash(1), 'category': 'internal', 'blockNum': block,
+                'from': addr(1), 'to': aa.reads.rc.RONIN_EXPLOITER,
+                'uniqueId': tx_hash(1) + ':internal:0', 'rawContract': {'value': '0x13'}}
+        receipt = dict(transactionHash=tx_hash(1), blockHash=tx_hash(8), blockNumber=block,
+                       transactionIndex='0x5', status='0x1')
         with patch.object(aa.Alchemy, '_send', side_effect=[
-                {'id': 1, 'result': '0x1'}, {'id': 1, 'result': {'transfers': [{}]}}]) as send:
+                {'id': 1, 'result': '0x1'}, {'id': 1, 'result': {'transfers': [item]}},
+                [dict(jsonrpc='2.0', id=1, result=receipt)]]) as send:
             self.assertTrue(aa.smoke())
-            self.assertEqual(send.call_count, 2)
+            self.assertEqual(send.call_count, 3)
+            self.assertEqual(send.call_args.args[0][0]['method'], aa.RECEIPT)
         with patch.object(aa.Alchemy, '_send', side_effect=RuntimeError(DUMMY)):
             self.assertFalse(aa.smoke())
 

@@ -143,7 +143,7 @@ class Batch(unittest.TestCase):
             self.assertEqual(r.direction(row, f.receipt), 'unresolved')
 
     def test_opaque_id_cannot_replace_successful_ancestry(self):
-        r = aa.Alchemy()
+        r = aa.Alchemy(require_traces=True)
         item = {'hash': tx(1), 'from': A, 'to': B, 'category': 'internal',
                 'blockNum': '0x64', 'uniqueId': 'internal:5.9', 'rawContract': {'value': '0x7'}}
         receipt = dict(transactionHash=tx(1), blockNumber='0x64', blockHash=tx(3),
@@ -173,3 +173,117 @@ class Batch(unittest.TestCase):
                 r.rpc('eth_chainId', [])
             self.assertEqual(send.call_count, 5)
             self.assertEqual(r.gate.refusal, 'five consecutive provider failures')
+
+
+@patch.dict(os.environ, ALCHEMY_API_KEY=KEY)
+class Indexed(unittest.TestCase):
+    def setUp(self):
+        self.item = {'hash': tx(1), 'from': C, 'to': A, 'category': 'internal',
+                     'blockNum': '0x64', 'uniqueId': tx(1) + ':internal:0_1',
+                     'rawContract': {'value': '0x20000000000001'}}
+        self.receipt = dict(transactionHash=tx(1), blockNumber='0x64', blockHash=tx(3),
+                            transactionIndex='0x8', status='0x1', logs=[])
+
+    def test_identity_and_reverts(self):
+        reader = aa.Alchemy()
+        normalize = reader.normalize
+        first = normalize(self.item, self.receipt)
+        self.assertNotIn('traceId', first)
+        self.assertEqual(first, normalize(self.item, self.receipt))
+        other = dict(self.item, uniqueId=tx(1) + ':internal:1')
+        self.assertNotEqual(first['indexedLocation'], normalize(other, self.receipt)['indexedLocation'])
+        for uid in (None, '', 12, 'internal:1', tx(2) + ':internal:1', tx(1) + ':internal: '):
+            with self.assertRaises(ValueError):
+                normalize(dict(self.item, uniqueId=uid), self.receipt)
+        for change in (dict(reverted=True), dict(isError='1'), dict(error='revert'),
+                       dict(transactionIndex='0x7'), dict(rawContract={'value': '0x0'})):
+            with self.assertRaises(ValueError):
+                normalize(dict(self.item, **change), self.receipt)
+        for change in (dict(status='0x0'), dict(blockNumber='0x65'), dict(transactionHash=tx(2))):
+            with self.assertRaises(ValueError):
+                normalize(self.item, dict(self.receipt, **change))
+        for key in ('transactionIndex', 'blockHash', 'status', 'transactionHash', 'blockNumber'):
+            with self.assertRaises((KeyError, ValueError)):
+                normalize(self.item, {k: v for k, v in self.receipt.items() if k != key})
+        with patch.object(reader, 'required', return_value=self.receipt), self.assertRaises(ValueError):
+            reader.resolve([self.item, dict(self.item, rawContract={'value': '0x1'})])
+
+    def test_method_scope(self):
+        for code in (-32601, 403):
+            reader = aa.Alchemy(require_traces=True, retries=2)
+            with patch.object(reader, '_send', side_effect=[
+                    dict(id=1, error={'code': code}), reply(1, self.receipt)]) as send:
+                with self.assertRaises(ValueError):
+                    reader.normalize(self.item, self.receipt)
+                reader.rpc(aa.TRACE, [tx(2)])
+                result = reader.rpc(aa.RECEIPT, [tx(1)])
+                self.assertEqual(send.call_count, 2 if code == -32601 else 1)
+                self.assertEqual(result[1], 'complete' if code == -32601 else 'error')
+
+    def test_indexed_entrypoint(self):
+        import contextlib
+        import io
+        import json
+        methods = []
+        items = [self.item]
+
+        def send(call, key):
+            method = call['method']
+            methods.append(method)
+            if method == aa.TRANSFERS:
+                query, = call['params']
+                return reply(1, dict(transfers=items if 'toAddress' in query else []))
+            return reply(1, {'eth_chainId': '0x1', aa.RECEIPT: self.receipt}[method])
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(aa.Alchemy, '_send', side_effect=send), \
+                contextlib.redirect_stdout(io.StringIO()), patch.dict(os.environ, ARENA_CU_RATE='10000'):
+            out = Path(tmp) / 'slice.json'
+            args = ['--source', 'alchemy', '--incident', 'synthetic', '--seed-address', A,
+                    '--seed-tx', tx(1), '--seed-block', '100', '--window', '30m',
+                    '--actions', 'txlistinternal', '--event-checks', '2', '--no-code-check',
+                    '--out', str(out)]
+            self.assertEqual(arena.main(args), 0)
+            data = json.loads(out.read_text())
+            self.assertEqual(data['seedVerification'][tx(1)]['indexedInternalMatches'], 1)
+            self.assertTrue(data['seedTransfers'][0]['location'].startswith('alchemy-index:'))
+            report = dual.trace_dual(data, fixture.LABELS, haircut_mode='scaled')
+            self.assertEqual(report['seedPrincipalRaw'], '9007199254740993')
+            self.assertTrue(report['conserved'])
+            items.append(dict(self.item, uniqueId=tx(1) + ':internal:2'))
+            with self.assertRaises(ValueError):
+                arena.main(args)
+            self.assertNotIn(aa.TRACE, methods)
+
+    def test_ambiguous_nonseed_held(self):
+        reader = aa.Alchemy(rate=10000)
+        payments = [dict(self.item, hash=tx(2), uniqueId=tx(2) + ':internal:' + i,
+                         **{'from': A, 'to': B}) for i in ('1', '2')]
+
+        def send(call, key):
+            if isinstance(call, list):
+                return [send(c, key) for c in call]
+            if call['method'] == aa.TRANSFERS:
+                query, = call['params']
+                return reply(1, dict(transfers=payments if 'fromAddress' in query else [self.item]))
+            self.assertEqual(call['method'], aa.RECEIPT)
+            h, = call['params']
+            return reply(call['id'], dict(self.receipt, transactionHash=h,
+                                 transactionIndex='0x8' if h == tx(1) else '0x9'))
+
+        with patch.object(reader, '_send', side_effect=send):
+            data = arena.capture_arena_slice('synthetic', A, [tx(1)], 100, '30m',
+                                             index_fetch=reader.index, rpc_call=reader.rpc,
+                                             actions=('txlistinternal',), max_addresses=1,
+                                             check_code_hashes=False)
+        self.assertEqual([t['tx'] for t in data['transfers']], [tx(1)])
+        self.assertIn(A, data['unexpandedAccounts'])
+        self.assertTrue(dual.trace_dual(data, fixture.LABELS, haircut_mode='scaled')['conserved'])
+
+    def test_failure_allowlist(self):
+        import json
+        from tracer.arena_failure import summary
+        bad = 'https://example.invalid/' + KEY + A
+        record = dict(status=bad, error=bad, usage=dict(logicalAttempts=12, estimatedCU=bad,
+                      batchAttempts=True), crawlStats=dict(transfersCount=-1, unservedCount=4))
+        self.assertEqual(json.loads(summary(1, record)), dict(exitCode=1, failure='capture_error',
+                                                              logicalAttempts=12, unservedCount=4))

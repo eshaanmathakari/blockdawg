@@ -1,6 +1,7 @@
 """Read-only Ethereum native history. The transport alone sees a credential."""
 from collections import Counter, OrderedDict, deque
 from concurrent.futures import Future
+import hashlib
 import time
 import json
 import os
@@ -71,10 +72,12 @@ class Alchemy(reads.Readers):
     providers = ("Alchemy", "Alchemy")
 
     def __init__(self, *args, index_budget=9500, batch_size=20, rate=300,
-                 cu_limit=250000, interval_ms=50, **kwargs):
+                 cu_limit=250000, interval_ms=50, require_traces=False, **kwargs):
         super().__init__(*args, **kwargs)
         if not 20 <= batch_size <= 50:
             raise ValueError('invalid receipt batch size')
+        self.require_traces = require_traces
+        self.trace_unavailable = False
         self.batch_size = batch_size
         self.gate = Budget(index_budget, cu_limit, rate, interval_ms)
         self.gates = {'Alchemy': self.gate}
@@ -94,7 +97,7 @@ class Alchemy(reads.Readers):
         with request.build_opener(reads._NoRedirect()).open(req, timeout=self.timeout) as response:
             return json.load(response)
 
-    def _exchange(self, calls):
+    def _exchange(self, calls, *, receipt_array=False):
         """Only receipt requests may use arrays. Retry only outstanding transient IDs."""
         key = os.environ.get('ALCHEMY_API_KEY', '')
         method = calls[0]['method']
@@ -102,6 +105,8 @@ class Alchemy(reads.Readers):
         if len(calls) > 1 and (method != RECEIPT or len(calls) > self.batch_size
                                or any(c['method'] != method for c in calls)):
             raise ValueError('unsupported batch')
+        if method == TRACE and self.trace_unavailable:
+            return {c['id']: FAIL for c in calls}
         pending = {c['id']: c for c in calls}
         done = {}
         gate = self.gate
@@ -111,7 +116,7 @@ class Alchemy(reads.Readers):
             if not pending or gate.reserve(method, len(pending)):
                 break
             payload = list(pending.values())
-            batch = len(payload) > 1
+            batch = len(payload) > 1 or (receipt_array and method == RECEIPT)
             delay = 2 ** attempt
             try:
                 reply = self._send(payload if batch else payload[0], key)
@@ -136,6 +141,10 @@ class Alchemy(reads.Readers):
                 failed = False
                 for i, row in indexed.items():
                     code = row.get('error', {}).get('code')
+                    # Only a validated method-not-found is scoped to Trace.
+                    if method == TRACE and code == -32601:
+                        self.trace_unavailable = True
+                        return {i: FAIL}
                     if code in (401, 403):
                         gate.outcome(refusal='provider refused request')
                     if code in (429, 500, 502, 503, 504, -32005):
@@ -260,7 +269,7 @@ class Alchemy(reads.Readers):
         tx = reads.rc._norm_hash(item['hash'])
         if receipt is None:
             receipt = self.required(RECEIPT, [tx])
-        block = int(item['blockNum'], 16)
+        block = arena_events._num(item['blockNum'])
         if (not re.fullmatch('0x[a-f0-9]{64}', receipt['blockHash'])
                 or receipt['transactionHash'] != tx or arena_events._num(receipt['blockNumber']) != block
                 or receipt['status'] != '0x1'):
@@ -276,13 +285,37 @@ class Alchemy(reads.Readers):
                        gasPrice=str(arena_events._num(receipt['effectiveGasPrice'])))
             if row['to'] == arena_events.ROUTER and int(row['value']):
                 row['routerOperation'] = self.direction(row, receipt)
-        else:
+        elif item['category'] != 'internal':
+            raise ValueError
+        elif self.require_traces:
             traces = self.required('trace_transaction', [tx])
             path = arena_events.internal_path(dict(row, tx=tx, block=block, raw=row['value']),
                                               receipt, traces)
             if not path:
                 raise ValueError
             row['traceId'] = '.'.join(map(str, path))
+        else:
+            # Provider identity only. Never interpret the suffix as a call path.
+            uid = item.get('uniqueId')
+            pattern = tx + r':internal:[A-Za-z0-9]+(?:[_.:-][A-Za-z0-9]+)*'
+            if (not isinstance(uid, str) or len(uid) > 204 or not re.fullmatch(pattern, uid)
+                    or receipt['blockHash'] == '0x' + '0' * 64
+                    or item.get('transactionHash', tx) != tx
+                    or item.get('success', True) is not True
+                    or item.get('isReverted', False) is not False
+                    or item.get('traceError') is not None
+                    or not 0 < int(row['value']) < 2**256
+                    or item.get('asset', 'ETH') != 'ETH'
+                    or item['rawContract'].get('address') is not None
+                    or item['rawContract'].get('decimal', '0x12') not in ('0x12', 18)
+                    or item.get('isError', '0') not in ('0', '0x0')
+                    or item.get('error') is not None or item.get('reverted', False) is not False
+                    or item.get('removed', False) is not False or item.get('status', '0x1') != '0x1'
+                    or item.get('blockHash', receipt['blockHash']) != receipt['blockHash']
+                    or arena_events._num(item.get('transactionIndex', row['transactionIndex'])) != row['transactionIndex']):
+                raise ValueError
+            row['indexedLocation'] = 'alchemy-index:' + hashlib.sha256(uid.encode()).hexdigest()
+            row['blockHash'] = receipt['blockHash']
         return row
 
     def direction(self, row, receipt):
@@ -310,6 +343,7 @@ class Alchemy(reads.Readers):
 
     def resolve(self, items):
         rows = []
+        seen = set()
         for start in range(0, len(items), self.batch_size):
             group = items[start:start+self.batch_size]
             hashes = [reads.rc._norm_hash(item['hash']) for item in group]
@@ -321,7 +355,12 @@ class Alchemy(reads.Readers):
                 receipt, status, _ = receipts[tx]
                 if status != 'complete':
                     raise ValueError
-                rows.append(self.normalize(item, receipt))
+                row = self.normalize(item, receipt)
+                if 'indexedLocation' in row:
+                    if row['indexedLocation'] in seen:
+                        raise ValueError('duplicate indexed identity')
+                    seen.add(row['indexedLocation'])
+                rows.append(row)
         return rows
 
     def history(self, action, address, start, end, page, offset):
@@ -347,12 +386,19 @@ class Alchemy(reads.Readers):
 
 def smoke():
     try:
-        reader = Alchemy(index_budget=2, retries=0)
+        reader = Alchemy(index_budget=3, retries=0)
         if reader.required('eth_chainId', []) != '0x1':
             return False
         query = dict(fromBlock=hex(14442835), toBlock=hex(14442835),
                      toAddress=reads.rc.RONIN_EXPLOITER, category=['internal'], maxCount='0x1')
         result = reader.required('alchemy_getAssetTransfers', [query])
-        return isinstance(result['transfers'], list) and len(result['transfers']) == 1
+        item, = result['transfers']
+        if (item['category'] != 'internal' or item['to'].lower() != query['toAddress']
+                or item['blockNum'] != query['fromBlock']):
+            return False
+        tx = reads.rc._norm_hash(item['hash'])
+        call = dict(jsonrpc='2.0', method=RECEIPT, id=1, params=[tx])
+        receipt, status, _ = reader._exchange([call], receipt_array=True)[1]
+        return status == 'complete' and bool(reader.normalize(item, receipt))
     except Exception:
         return False
