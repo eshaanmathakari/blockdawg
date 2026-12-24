@@ -58,3 +58,27 @@ python3 -B -S -m scanner.benchmark --json --out "$review/scorecard.json"
 ```
 
 The built-in synthetic corpus contains 51 examples covering 20 rules, including one review and one hardened fragment per new rule. Each case contributes at most one match per rule ID. Precision uses the detected case-rule pairs as denominator and recall uses expected pairs. The benchmark pins the fixture corpus and the deterministic `scanner-benchmark/1` summary. It exits 2 on mismatches. Calibration is a regression check on authored examples. It estimates neither real-world accuracy nor contract safety.
+
+### Private Foundry checklist
+
+From the repository root, use an authorized local source tree and keep outputs private.
+
+```sh
+python3 -B -S -m scanner.cli ./contracts --forge-checklist review.md --ast-input build-info.json
+```
+
+Omit `--ast-input` for file and line references alone. The optional JSON file
+(up to 8 MiB) pairs Solidity standard JSON `input` and `output` objects, with
+inline source content and source-unit ASTs. Use a trusted build of the same
+sources with paths relative to the scan root. A single-file scan uses the basename.
+No compiler, project script or Foundry test runs during export.
+
+The checklist uses existing severity-filtered Solidity review items. Matching
+UTF-8 content hashes and unambiguous compiler byte ranges allow a contract
+and function label. This checks the supplied input, without authenticating the
+compiler output. Missing, malformed or stale metadata can leave labels out.
+Symlinks and overlapping output paths are rejected. Review names before sharing.
+
+Detection remains regex-based. Annotations do not resolve inherited guards or
+helper behavior, suppress findings or change pinned reports. The bundled benchmark
+is synthetic. No third-party noise or recall estimate is available.

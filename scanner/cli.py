@@ -71,8 +71,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-severity", choices=SEVERITIES, default="low")
     parser.add_argument("--advisory", type=Path, help="Private Markdown draft for manual review")
     parser.add_argument("--sarif", type=Path, help="Private SARIF 2.1.0 file. Sharing may expose findings.")
+    parser.add_argument("--forge-checklist", type=Path, help="Private Foundry test ideas (Markdown)")
+    parser.add_argument("--ast-input", type=Path, help="Local solc build info for checklist labels")
     args = parser.parse_args(argv)
 
+    if args.ast_input and not args.forge_checklist:
+        parser.error("--ast-input requires --forge-checklist")
     target = Path(args.path)
     try:
         _not_link(target)
@@ -106,14 +110,24 @@ def main(argv: list[str] | None = None) -> int:
             outputs.append((args.advisory, advisory.markdown(report)))
         if args.sarif:
             outputs.append((args.sarif, advisory.sarif(report)))
-        if args.sarif or args.advisory:
+        if args.sarif or args.advisory or args.forge_checklist:
             print("Private local drafts. Sharing SARIF or Markdown may expose sensitive findings. "
                   "Review disclosure policy first. Nothing is uploaded.", file=sys.stderr)
         inputs = {(target / name).resolve() for name in hashes} if target.is_dir() else {target.resolve()}
         if args.address_map:
             inputs.add(args.address_map.resolve())
+        if args.forge_checklist:
+            spans = {}
+            if args.ast_input:
+                from .ast_engine import annotations
+                _not_link(args.ast_input)
+                inputs.add(args.ast_input.resolve())
+                spans = annotations(args.ast_input, hashes)
+            print(f"Regex findings. AST function spans available in {len(spans)} files.",
+                  file=sys.stderr)
+            outputs.append((args.forge_checklist, advisory.forge_checklist(report, spans)))
         _write_outputs(outputs, inputs)
-        if args.out or args.sarif or args.advisory:
+        if args.out or args.sarif or args.advisory or args.forge_checklist:
             print(" ".join(pins), file=sys.stderr)
         else:
             sys.stdout.write(rendered)

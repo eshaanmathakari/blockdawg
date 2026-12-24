@@ -125,3 +125,32 @@ def sarif(report: ScanReport) -> str:
         }],
     }
     return json.dumps(data, indent=2, sort_keys=True) + "\n"
+
+
+def forge_checklist(report: ScanReport, spans: dict) -> str:
+    """Local test ideas only. Never interpolate source snippets or dynamic titles."""
+    from .ast_engine import function_at
+
+    lines = ["# Private Foundry checklist", "",
+             "Confirm each review item manually before writing local tests. "
+             "Function names are advisory. No tests were executed.", ""]
+    for item in report.findings:
+        if not item.rule_id.startswith("SOL-"):
+            continue
+        label = function_at(spans.get(item.file, ()), item.line)
+        where = f"{location(item.file)}:{item.line}"
+        if label:
+            where += f" ({label})"
+        rule = RULES.get(item.rule_id)
+        if rule:
+            idea = rule.regression
+        elif item.rule_id in {"SOL-001", "SOL-002", "SOL-005", "SOL-006"}:
+            idea = "Assert that unauthorized callers cannot change protected state."
+        elif item.rule_id == "SOL-007":
+            idea = "Verify the pinned compiler version in the local Foundry profile."
+        else:
+            idea = "Assert accounting remains consistent when a dependency returns failure."
+        lines.append(f"- [ ] {item.rule_id} `{where}` — {idea}")
+    if len(lines) == 4:
+        lines.append("No Solidity review items at this severity.")
+    return "\n".join(lines) + "\n"
