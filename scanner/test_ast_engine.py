@@ -67,3 +67,128 @@ class ChecklistTests(unittest.TestCase):
                                   text=True, capture_output=True, timeout=20, check=True)
         self.output = json.loads(compiled.stdout)
         self.check_plan()
+
+
+BASE = """abstract contract BaseUpgradeable {
+    bool private used;
+    address immutable admin = msg.sender;
+    constructor() { used = true; }
+    modifier once() { require(!used); used = true; _; }
+    function check() internal view { require(msg.sender == admin); }
+    modifier permitted() { check(); _; }
+}
+"""
+CHILD = """import "./Base.sol";
+contract Sample is BaseUpgradeable {
+    uint value;
+    function initialize() external once { value = 1; }
+    function update() external permitted { value = 2; }
+}
+"""
+
+
+def hierarchy():
+    """Minimal compact AST projection for the two invented sources."""
+    def node(tag, **fields):
+        return dict(nodeType=tag, **fields)
+
+    def ref(i):
+        return node("Identifier", referencedDeclaration=i)
+
+    def statement(expr):
+        return node("ExpressionStatement", expression=expr)
+
+    def block(*items):
+        return node("Block", statements=list(items))
+
+    def require(expr):
+        builtin = node("Identifier", name="require",
+                       typeDescriptions={"typeIdentifier": "t_function_require_pure"})
+        return statement(node("FunctionCall", expression=builtin, arguments=[expr]))
+
+    def span(src, token, index):
+        start = src.index(token)
+        return f"{start}:{src.index('}', start) - start + 1}:{index}"
+
+    def method(i, name, modifier):
+        return node("FunctionDefinition", id=i, name=name, visibility="external", src=span(CHILD, "function " + name, 1),
+                    modifiers=[{"modifierName": node("IdentifierPath", referencedDeclaration=modifier)}])
+
+    write = statement(node("Assignment", operator="=", leftHandSide=ref(1),
+                           rightHandSide=node("Literal", kind="bool", value="true")))
+    once = require(node("UnaryOperation", operator="!", subExpression=ref(1)))
+    sender = node("MemberAccess", memberName="sender", expression=node(
+        "Identifier", name="msg", typeDescriptions={"typeIdentifier": "t_magic_message"}))
+    auth = require(node("BinaryOperation", operator="==", leftExpression=sender, rightExpression=ref(2)))
+    call = statement(node("FunctionCall", expression=ref(5), arguments=[]))
+    placeholder = node("PlaceholderStatement")
+    base = node("ContractDefinition", name="BaseUpgradeable", id=10, linearizedBaseContracts=[10], nodes=[
+        node("VariableDeclaration", id=1, stateVariable=True, typeDescriptions={"typeString": "bool"}),
+        node("VariableDeclaration", id=2, stateVariable=True, mutability="immutable",
+             typeDescriptions={"typeString": "address"}),
+        node("FunctionDefinition", id=3, kind="constructor", name="", src=span(BASE, "constructor", 0),
+             modifiers=[], body=block(write)),
+        node("ModifierDefinition", id=4, body=block(once, write, placeholder)),
+        node("FunctionDefinition", id=5, name="check", visibility="internal", modifiers=[],
+             src=span(BASE, "function check", 0), body=block(auth)),
+        node("ModifierDefinition", id=6, body=block(call, placeholder))])
+    child = node("ContractDefinition", name="Sample", id=20, linearizedBaseContracts=[20, 10],
+                 src=f"{CHILD.index('contract')}:{len(CHILD)-CHILD.index('contract')}:1",
+                 nodes=[method(11, "initialize", 4), method(12, "update", 6)])
+    return {"sources": {"Base.sol": {"id": 0, "ast": {"nodes": [base]}},
+                        "Child.sol": {"id": 1, "ast": {"nodes": [child]}}}}
+
+
+class HierarchyTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.src = self.root / "src"
+        self.src.mkdir()
+        self.info = self.root / "build.json"
+        self.sources = {"Child.sol": CHILD, "Base.sol": BASE}
+        for name, content in self.sources.items():
+            (self.src / name).write_bytes(content.encode())
+        self.request = {"language": "Solidity",
+                        "sources": {k: {"content": v} for k, v in self.sources.items()},
+                        "settings": {"outputSelection": {"*": {"": ["ast"]}}}}
+        self.output = hierarchy()
+
+    def guards(self):
+        self.info.write_text(json.dumps({"input": self.request, "output": self.output}))
+        return annotations(self.info, {k: sha256_hex(v) for k, v in self.sources.items()}).guards
+
+    def check_hierarchy(self):
+        self.assertEqual(set(self.guards()), {("Child.sol", 2, "SOL-009"), ("Child.sol", 4, "SOL-008"),
+                                              ("Child.sol", 5, "SOL-001")})
+        plan = self.root / "review.md"
+        subprocess.run([sys.executable, "-B", "-S", "-m", "scanner.cli", self.src,
+                        "--forge-checklist", plan, "--ast-input", self.info], check=True, capture_output=True)
+        self.assertIn("one-time flag", plan.read_text())
+        self.assertIn("base constructor", plan.read_text())
+        self.assertIn("immutable address", plan.read_text())
+
+    def test_hierarchy(self):
+        self.check_hierarchy()
+
+    def test_unresolved(self):
+        child = self.output["sources"]["Child.sol"]["ast"]["nodes"][0]
+        child["linearizedBaseContracts"] = [20]
+        self.assertEqual(self.guards(), {})
+        child["linearizedBaseContracts"] = [20, 10]
+        self.request["sources"]["Base.sol"]["content"] += " "
+        self.assertEqual(self.guards(), {})
+
+    def test_unbound_and_virtual(self):
+        base = self.output["sources"]["Base.sol"]["ast"]["nodes"][0]["nodes"]
+        base[4]["virtual"] = True
+        base[3]["body"]["statements"][1]["expression"]["leftHandSide"]["referencedDeclaration"] = 99
+        self.assertEqual(self.guards(), {})
+
+    @unittest.skipUnless(shutil.which("solc"), "local solc unavailable")
+    def test_solc_hierarchy(self):
+        compiled = subprocess.run(["solc", "--standard-json"], input=json.dumps(self.request),
+                                  text=True, capture_output=True, timeout=20, check=True)
+        self.output = json.loads(compiled.stdout)
+        self.check_hierarchy()

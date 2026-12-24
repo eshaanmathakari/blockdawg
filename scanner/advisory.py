@@ -134,6 +134,7 @@ def forge_checklist(report: ScanReport, spans: dict) -> str:
     lines = ["# Private Foundry checklist", "",
              "Confirm each review item manually before writing local tests. "
              "Function names are advisory. No tests were executed.", ""]
+    confirmations = []
     for item in report.findings:
         if not item.rule_id.startswith("SOL-"):
             continue
@@ -150,7 +151,14 @@ def forge_checklist(report: ScanReport, spans: dict) -> str:
             idea = "Verify the pinned compiler version in the local Foundry profile."
         else:
             idea = "Assert accounting remains consistent when a dependency returns failure."
+        evidence = getattr(spans, "guards", {}).get((item.file, item.line, item.rule_id))
+        if evidence and (label or item.rule_id == "SOL-009"):
+            confirmations.append(f"- [ ] {item.rule_id} `{where}` — {evidence} {idea}")
+            continue
         lines.append(f"- [ ] {item.rule_id} `{where}` — {idea}")
+    if confirmations:
+        lines.extend(["", "## Confirm existing safeguards", "",
+                      "Check that these guards cover every intended path.", "", *confirmations])
     if len(lines) == 4:
         lines.append("No Solidity review items at this severity.")
     return "\n".join(lines) + "\n"

@@ -79,6 +79,15 @@ and function label. This checks the supplied input, without authenticating the
 compiler output. Missing, malformed or stale metadata can leave labels out.
 Symlinks and overlapping output paths are rejected. Review names before sharing.
 
-Detection remains regex-based. Annotations do not resolve inherited guards or
-helper behavior, suppress findings or change pinned reports. The bundled benchmark
-is synthetic. No third-party noise or recall estimate is available.
+Detection remains regex-based. The checklist moves matching items into
+**Confirm existing safeguards** when compiler declaration IDs bind a supported
+guard in the compiler's linearized hierarchy. Supported patterns include a
+caller check against an immutable address, a boolean initialization check
+followed by setting that flag, and a base constructor setting the same flag.
+A single modifier or one direct nonvirtual internal helper may provide the check.
+
+These are local observations, not proof of safety. Verify other writes, overrides,
+proxy storage and all paths manually. Unresolved references, multiple modifiers,
+virtual helpers and complex control flow can leave items in ordinary review.
+No report findings are suppressed. The bundled benchmark is synthetic.
+No third-party noise or recall estimate is available.
