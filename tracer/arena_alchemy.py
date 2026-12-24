@@ -1,4 +1,7 @@
 """Read-only Ethereum native history. The transport alone sees a credential."""
+from collections import Counter, OrderedDict, deque
+from concurrent.futures import Future
+import time
 import json
 import os
 import re
@@ -11,16 +14,79 @@ except ImportError:
     import arena_reads as reads
 
 ENDPOINT = 'https://eth-mainnet.g.alchemy.com/v2/<redacted>'
-METHODS = {'eth_chainId', 'eth_getTransactionReceipt', 'eth_getCode',
-           'eth_getTransactionByHash', 'trace_transaction', 'alchemy_getAssetTransfers'}
+# https://www.alchemy.com/docs/reference/compute-unit-costs
+# Billing CU. eth_chainId uses 5 throughput CU despite being free.
+RECEIPT = 'eth_getTransactionReceipt'
+TRACE = 'trace_transaction'
+TRANSFERS = 'alchemy_getAssetTransfers'
+COST = {'eth_chainId': 0, RECEIPT: 20, 'eth_getCode': 20,
+        'eth_getTransactionByHash': 20, TRACE: 40, TRANSFERS: 120}
+FAIL = (None, 'error', 'historical request failed')
+
+
+class Budget(reads.Gate):
+    """Shared smooth spacing and hard ten-second throughput window, including retries."""
+
+    def __init__(self, limit, cu_limit, rate, interval_ms):
+        super().__init__(interval_ms)
+        if not (0 <= limit <= 200000 and 120 <= cu_limit <= 10000000
+                and 120 <= rate <= 10000 and 10 <= interval_ms <= 1000):
+            raise ValueError('invalid Alchemy limits')
+        self.limit = limit
+        self.cu_limit = cu_limit
+        self.rate = rate
+        self.methods = Counter()
+        self.cu = self.batches = self.used = 0
+        self.window = deque()
+
+    def reserve(self, method, count):
+        cost = COST[method] * count
+        weight = cost or 5
+        while True:
+            with self.lock:
+                if self.refusal:
+                    return self.refusal
+                if self.methods.total() + count > self.limit or self.cu + cost > self.cu_limit:
+                    self.refusal = 'local method or CU ceiling'
+                    return self.refusal
+                now = time.monotonic_ns()
+                while self.window and self.window[0][0] <= now:
+                    self.used -= self.window.popleft()[1]
+                if self.used + weight > self.rate * 10:
+                    self.after = max(self.after, self.window[0][0])
+                if now >= self.after:
+                    self.after = now + max(self.interval, weight * 10**9 // self.rate)
+                    self.window.append((now + 10**10, weight))
+                    self.used += weight
+                    self.calls += 1
+                    self.batches += int(count > 1)
+                    self.methods[method] += count
+                    self.cu += cost
+                    return None
+                wait = self.after - now
+            time.sleep(wait / 10**9)
 
 
 class Alchemy(reads.Readers):
     providers = ("Alchemy", "Alchemy")
 
-    def __init__(self, *args, index_budget=9500, **kwargs):
+    def __init__(self, *args, index_budget=9500, batch_size=20, rate=300,
+                 cu_limit=250000, interval_ms=50, **kwargs):
         super().__init__(*args, **kwargs)
-        self.gates = {'Alchemy': reads.Gate(500, index_budget)}
+        if not 20 <= batch_size <= 50:
+            raise ValueError('invalid receipt batch size')
+        self.batch_size = batch_size
+        self.gate = Budget(index_budget, cu_limit, rate, interval_ms)
+        self.gates = {'Alchemy': self.gate}
+        self.pending = {}
+        self.memo = OrderedDict()
+
+    def usage(self):
+        g = self.gate
+        return dict(methods=dict(g.methods), logicalAttempts=g.methods.total(),
+                    batchAttempts=g.batches, estimatedCU=g.cu, methodLimit=g.limit,
+                    cuLimit=g.cu_limit, throughputCUPerSecond=g.rate, batchSize=self.batch_size,
+                    minIntervalMs=g.interval // 1000000)
 
     def _send(self, payload, key):
         req = request.Request(ENDPOINT.replace('<redacted>', key), json.dumps(payload).encode(),
@@ -28,50 +94,137 @@ class Alchemy(reads.Readers):
         with request.build_opener(reads._NoRedirect()).open(req, timeout=self.timeout) as response:
             return json.load(response)
 
-    def _read(self, provider, url, payload):
+    def _exchange(self, calls):
+        """Only receipt requests may use arrays. Retry only outstanding transient IDs."""
         key = os.environ.get('ALCHEMY_API_KEY', '')
-        gate = self.gates[provider]
+        method = calls[0]['method']
+        # https://www.alchemy.com/docs/reference/batch-requests excludes Trace and Transfers.
+        if len(calls) > 1 and (method != RECEIPT or len(calls) > self.batch_size
+                               or any(c['method'] != method for c in calls)):
+            raise ValueError('unsupported batch')
+        pending = {c['id']: c for c in calls}
+        done = {}
+        gate = self.gate
         if not re.fullmatch('[A-Za-z0-9_-]{8,128}', key):
-            return None, 'error', 'missing or invalid credential'
+            return {i: (None, 'error', 'missing or invalid credential') for i in pending}
         for attempt in range(self.retries + 1):
-            stop = gate.enter()
-            if stop:
-                return None, 'error', stop
+            if not pending or gate.reserve(method, len(pending)):
+                break
+            payload = list(pending.values())
+            batch = len(payload) > 1
             delay = 2 ** attempt
             try:
-                reply = self._send(payload, key)
-                if key.lower() in json.dumps(reply, ensure_ascii=False).lower():
+                reply = self._send(payload if batch else payload[0], key)
+                raw = json.dumps(reply, ensure_ascii=False).lower()
+                if key.lower() in raw or 'https://' in raw or 'http://' in raw:
                     gate.outcome(refusal='unsafe provider response')
                     break
-                if reply.get('id') == 1 and reply.get('result') is not None and 'error' not in reply:
-                    gate.outcome()
-                    return reply['result'], 'complete', ''
-                if reply.get('error', {}).get('code') != 429:
-                    gate.outcome(failed=True)
+                rows = reply if batch else [reply]
+                indexed = {}
+                if isinstance(reply, dict) and reply.get('error', {}).get('code') in (401, 403):
+                    gate.outcome(refusal='provider refused request')
+                    break
+                if not isinstance(rows, list):
+                    raise ValueError
+                for row in rows:
+                    i = row['id']
+                    if (type(i) is not int or i not in pending or i in indexed
+                            or row.get('jsonrpc', None if batch else '2.0') != '2.0'
+                            or ('result' in row) == ('error' in row)):
+                        raise ValueError
+                    indexed[i] = row
+                failed = False
+                for i, row in indexed.items():
+                    code = row.get('error', {}).get('code')
+                    if code in (401, 403):
+                        gate.outcome(refusal='provider refused request')
+                    if code in (429, 500, 502, 503, 504, -32005):
+                        continue
+                    if row.get('result') is None:
+                        failed = True
+                        done[i] = FAIL
+                    else:
+                        done[i] = row['result'], 'complete', ''
+                    del pending[i]
+                gate.outcome(failed=failed or bool(pending))
+                if not pending or gate.refusal:
                     break
             except error.HTTPError as exc:
                 if exc.code in (401, 403):
                     gate.outcome(refusal='provider refused request')
                     break
+                gate.outcome(failed=True)
                 if exc.code != 429 and exc.code < 500:
-                    gate.outcome(failed=True)
                     break
                 delay = reads.retry_seconds((exc.headers or {}).get('Retry-After'), attempt)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                gate.outcome(failed=True)
+                break
             except Exception:
-                pass  # Never propagate URL-bearing exceptions or response bodies.
-            gate.outcome(failed=True)
+                gate.outcome(failed=True)
             if delay > 60:
                 gate.outcome(refusal='cooldown exceeds limit')
                 break
             gate.pause(delay)
-        return None, 'error', gate.refusal or 'historical request failed'
+        for i in pending:
+            done[i] = None, 'error', gate.refusal or FAIL[2]
+        return done
+
+    def _read(self, provider, url, payload):
+        return self._exchange([payload])[1]
+
+    def transactions(self, method, hashes):
+        """Coalesce overlapping workers. Persist each result under its singleton cache key."""
+        if method not in (RECEIPT, TRACE):
+            raise ValueError('unsupported transaction lookup')
+        waiting, owned = {}, {}
+        with self.lock:
+            for tx in dict.fromkeys(hashes):
+                k = method, tx
+                if k in self.memo:
+                    waiting[tx] = Future()
+                    waiting[tx].set_result(self.memo[k])
+                elif k in self.pending:
+                    waiting[tx] = self.pending[k]
+                else:
+                    waiting[tx] = owned[tx] = self.pending[k] = Future()
+        try:
+            missing = {}
+            for tx, future in owned.items():
+                call = dict(jsonrpc='2.0', method=method, id=1, params=[tx])
+                hit = self._obtain('Alchemy', ENDPOINT, call, cached_only=True)
+                if self.offline or hit[1] == 'complete':
+                    future.set_result(hit)
+                else:
+                    missing[tx] = call
+            size = self.batch_size if method == RECEIPT else 1
+            items = list(missing.items())
+            for start in range(0, len(items), size):
+                group = items[start:start+size]
+                result = self._exchange([dict(call, id=i) for i, (_, call) in enumerate(group, 1)])
+                for i, (tx, call) in enumerate(group, 1):
+                    owned[tx].set_result(self._obtain('Alchemy', ENDPOINT, call, supplied=result[i]))
+        finally:
+            with self.lock:
+                for tx, future in owned.items():
+                    del self.pending[method, tx]
+                    if not future.done():
+                        future.set_result(FAIL)
+                    if future.result()[1] == 'complete':
+                        self.memo[method, tx] = future.result()
+                        if len(self.memo) > 128:
+                            self.memo.popitem(last=False)
+        return {tx: f.result() for tx, f in waiting.items()}
 
     def rpc(self, method, params):
-        if method not in METHODS:
+        if method not in COST:
             raise ValueError('unsupported RPC method')
+        if method in (RECEIPT, TRACE):
+            tx, = params
+            return self.transactions(method, [tx])[tx]
         payload = dict(jsonrpc='2.0', method=method, id=1, params=params)
         return self._obtain('Alchemy', ENDPOINT, payload,
-                            cached_only=self.offline_index and method == 'alchemy_getAssetTransfers')
+                            cached_only=self.offline_index and method == TRANSFERS)
 
     def required(self, method, params):
         result, status, _ = self.rpc(method, params)
@@ -103,24 +256,26 @@ class Alchemy(reads.Readers):
             query['pageKey'] = cursor
         raise ValueError
 
-    def normalize(self, item):
+    def normalize(self, item, receipt=None):
         tx = reads.rc._norm_hash(item['hash'])
-        receipt = self.required('eth_getTransactionReceipt', [tx])
+        if receipt is None:
+            receipt = self.required(RECEIPT, [tx])
         block = int(item['blockNum'], 16)
         if (not re.fullmatch('0x[a-f0-9]{64}', receipt['blockHash'])
-                or receipt['transactionHash'] != tx or int(receipt['blockNumber'], 16) != block
+                or receipt['transactionHash'] != tx or arena_events._num(receipt['blockNumber']) != block
                 or receipt['status'] != '0x1'):
             raise ValueError
         row = {'hash': tx, 'from': reads.rc._norm_addr(item['from']),
                'to': reads.rc._norm_addr(item['to']), 'blockNumber': block,
-               'transactionIndex': int(receipt['transactionIndex'], 16),
-               'value': str(int(item['rawContract']['value'], 16))}
+               'transactionIndex': arena_events._num(receipt['transactionIndex']),
+               'value': str(arena_events._num(item['rawContract']['value']))}
         if item['category'] == 'external':
             if (receipt['from'], receipt['to']) != (row['from'], row['to']):
                 raise ValueError
-            row.update(gasUsed=str(int(receipt['gasUsed'], 16)),
-                       gasPrice=str(int(receipt['effectiveGasPrice'], 16)))
-            # Asset Transfers has no decoded method. Leave router direction unresolved.
+            row.update(gasUsed=str(arena_events._num(receipt['gasUsed'])),
+                       gasPrice=str(arena_events._num(receipt['effectiveGasPrice'])))
+            if row['to'] == arena_events.ROUTER and int(row['value']):
+                row['routerOperation'] = self.direction(row, receipt)
         else:
             traces = self.required('trace_transaction', [tx])
             path = arena_events.internal_path(dict(row, tx=tx, block=block, raw=row['value']),
@@ -130,17 +285,61 @@ class Alchemy(reads.Readers):
             row['traceId'] = '.'.join(map(str, path))
         return row
 
-    def index(self, action, address, start, end, page, offset):
+    def direction(self, row, receipt):
+        """Only an outer call with matching transaction and event can earn credit."""
+        unknown = 'unresolved'
+        try:
+            tx = self.required('eth_getTransactionByHash', [row['hash']])
+            if (tx['hash'] != row['hash'] or tx['from'] != row['from']
+                    or tx['to'] != arena_events.ROUTER or tx['blockHash'] != receipt['blockHash']
+                    or arena_events._num(tx['blockNumber']) != row['blockNumber']
+                    or arena_events._num(tx['transactionIndex']) != row['transactionIndex']
+                    or arena_events._num(tx['value']) != int(row['value'])
+                    or not re.fullmatch('0x(?:[0-9a-fA-F]{2}){4,}', tx['input'])):
+                return unknown
+            prefix = tx['input'][:10].lower()
+            if prefix == '0x574da717':
+                return 'payout'
+            edge = dict(row, asset='ETH', tx=row['hash'], raw=row['value'], location='outer',
+                        block=row['blockNumber'], txIndex=row['transactionIndex'])
+            if prefix == '0x44bc937b' and arena_events.evidence(edge, receipt):
+                return 'deposit-event'
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
+        return unknown
+
+    def resolve(self, items):
+        rows = []
+        for start in range(0, len(items), self.batch_size):
+            group = items[start:start+self.batch_size]
+            hashes = [reads.rc._norm_hash(item['hash']) for item in group]
+            if len(set(hashes)) == 1:
+                receipts = {hashes[0]: (self.required(RECEIPT, hashes[:1]), 'complete', '')}
+            else:
+                receipts = self.transactions(RECEIPT, hashes)
+            for tx, item in zip(hashes, group):
+                receipt, status, _ = receipts[tx]
+                if status != 'complete':
+                    raise ValueError
+                rows.append(self.normalize(item, receipt))
+        return rows
+
+    def history(self, action, address, start, end, page, offset):
+        return self.index(action, address, start, end, page, offset, defer=True)
+
+    def index(self, action, address, start, end, page, offset, *, defer=False):
         category = {'txlist': 'external', 'txlistinternal': 'internal'}.get(action)
         if not category or page != 1:
             return [], 'error', 'unsupported history request'
         rows = []
         try:
             for direction in ('from', 'to'):
+                items = []
                 for item in self.pages(address, category, start, end, direction):
-                    rows.append(self.normalize(item))
-                    if len(rows) >= offset:
-                        return rows, 'truncated', 'range ceiling'
+                    items.append(dict(item, blockNumber=arena_events._num(item['blockNum'])))
+                    if len(rows) + len(items) >= offset:
+                        return rows + items, 'truncated', 'range ceiling'
+                rows.extend(items if defer else self.resolve(items))
         except Exception:
             return [], 'error', 'incomplete native history'
         return rows, 'complete', ''
