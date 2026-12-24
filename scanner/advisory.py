@@ -1,0 +1,127 @@
+"""Private local review drafts and SARIF. Never render source snippets or inferred targets."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+import re
+from urllib.parse import quote
+
+from .hardening import RULES
+from .schema import Finding, ScanReport, compute_evidence_sha256
+
+PRIVATE = "PRIVATE DISCLOSURE REQUIRED"
+CANDIDATE = "SAFE PUBLIC PR CANDIDATE"
+CAUTION = (
+    "Reassess impact with the maintainer. Only consider a public fix after review and explicit "
+    "authorization. Use a private channel whenever impact is uncertain or funds may be live. "
+    "Never open a public finding or PR for a live-TVL issue."
+)
+# Legacy findings can interpolate arbitrary source text into the title.
+_LEGACY = {
+    "SOL-001": ("State change without a recognized access check", "CWE-862"),
+    "SOL-002": ("Origin-based authorization", "SWC-115"),
+    "SOL-003": ("Unchecked call result", "SWC-104"),
+    "SOL-004": ("State changes after an external interaction", "SWC-107"),
+    "SOL-005": ("Delegate target policy unclear", "SWC-112"),
+    "SOL-006": ("Destruction operation without a recognized guard", "SWC-106"),
+    "SOL-007": ("Compiler range permits build variation", "SWC-103"),
+    "SCR-001": ("Possible embedded secret", "CWE-798"),
+    "SCR-002": ("TLS verification disabled", "CWE-295"),
+    "SCR-003": ("Unbounded approval", "CWE-250"),
+}
+
+
+def location(name: str) -> str:
+    """A POSIX source location, never a URI, traversal or active Markdown."""
+    if (len(name) > 512 or any(part in ("", ".", "..") or part != part.strip()
+                              or not re.fullmatch(r"[a-zA-Z0-9@_. +()\-]+", part)
+                              for part in name.split("/"))
+            or re.search(r"[a-fA-F0-9]{64}", name)):
+        raise ValueError("Unsafe relative location")
+    return name
+
+
+def export_finding(item: Finding, source_hash: str) -> Finding:
+    """Keep source references in CLI JSON but never include source lines or dynamic titles."""
+    location(item.file)
+    if item.rule_id in RULES:
+        return item
+    title, standard = _LEGACY[item.rule_id]
+    marker = "[source omitted]"
+    return replace(item, title=title, standard=standard, snippet=marker, end_line=item.line,
+                   evidence_sha256=compute_evidence_sha256(
+                       item.rule_id, item.file, item.line, marker, source_hash))
+
+
+def route(finding: Finding) -> str:
+    return PRIVATE if finding.severity in ("critical", "high") else CANDIDATE
+
+
+def _title(item: Finding) -> str:
+    rule = RULES.get(item.rule_id)
+    return rule.title if rule else _LEGACY[item.rule_id][0]
+
+
+def markdown(report: ScanReport) -> str:
+    restricted = any(route(item) == PRIVATE for item in report.findings)
+    lines = [
+        "# Private local review draft", "",
+        "**" + (PRIVATE if restricted else "Review required before sharing") + "**", "",
+        "Static review prompts only. Confirm context, modifiers, dependencies and impact locally.",
+        "Follow SECURITY.md or the project's designated private channel such as GitHub Private "
+        "Security Advisories, an in-scope Immunefi program or SEAL 911. Nothing was sent.",
+        "", CAUTION, "",
+        f"Report SHA-256 `{report.report_sha256}`", "",
+        f"Severity filter `{report.min_severity}` · {len(report.findings)} findings shown.", "",
+    ]
+    if not report.findings:
+        lines.append("No matching prompts. This does not establish safety.")
+    for item in report.findings:
+        rule = RULES.get(item.rule_id)
+        test = rule.regression if rule else "Test the intended behavior and failure cases with local fixtures."
+        lines.extend([
+            f"## {item.rule_id} · {_title(item)}", "",
+            f"**{route(item)}** · {item.severity} severity · {item.confidence} confidence · {item.standard}",
+            "", f"Source `{location(item.file)}` lines {item.line}–{item.end_line or item.line}",
+            "", f"Evidence SHA-256 `{item.evidence_sha256}`", "",
+            f"**Suggested remediation**  {item.remediation}", "",
+            "- [ ] Verify the suspected cause in the indicated lines and inherited code.",
+            "- [ ] " + test,
+            "- [ ] Re-run the local checks and reassess disclosure scope before sharing any detail.", "",
+        ])
+    return "\n".join(lines) + "\n"
+
+
+def sarif(report: ScanReport) -> str:
+    """A single deterministic SARIF 2.1.0 run with file-relative URI references."""
+    descriptors = {}
+    results = []
+    for item in report.findings:
+        descriptors[item.rule_id] = {
+            "id": item.rule_id,
+            "shortDescription": {"text": _title(item)},
+            "properties": {"tags": ["security", item.category, item.standard]},
+        }
+        results.append({
+            "ruleId": item.rule_id,
+            "level": {"medium": "warning", "low": "note"}.get(item.severity, "error"),
+            "message": {"text": _title(item) + ". " + item.remediation},
+            "locations": [{"physicalLocation": {
+                "artifactLocation": {"uri": quote(location(item.file), safe="/")},
+                "region": {"startLine": item.line, "endLine": item.end_line or item.line},
+            }}],
+            "partialFingerprints": {"evidenceSha256/v1": item.evidence_sha256},
+            "properties": {"confidence": item.confidence, "severity": item.severity,
+                           "disclosure": route(item)},
+        })
+    data = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "BlockDawg", "rules": [descriptors[k] for k in sorted(descriptors)]}},
+            "results": results,
+            "properties": {"reportSha256": report.report_sha256, "warning": CAUTION},
+        }],
+    }
+    return json.dumps(data, indent=2, sort_keys=True) + "\n"

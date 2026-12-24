@@ -83,10 +83,12 @@ python -B -m unittest discover -s tracer
 python -B -m unittest discover -s ethereum
 ```
 
-## Archived & Frozen Modules
+## Local source review
 
-To keep focus on real-hack forensic benchmarks (starting with Ronin Bridge, March 2022):
+The [defensive scanner](scanner/README.md) checks authorized local source files with Python 3.12 and no runtime dependencies. Run `python3 -B -S -m scanner.benchmark` to try the curated offline examples. Keep Markdown drafts and SARIF exports private until reviewed and authorized. No findings are uploaded.
+
+## Module status
 
 - **Archived (`archive/legacy-v1-stack` branch):** The legacy Neo4j/LLM/mock v1 backend (`agents/`, `cache/`, `filters/`, `validation/`, `graph_db.py`, `graph_builder.py`, `report_generator.py`, `verifier.py`, `ingestion.py`), `docker-compose.yml`, and root Hardhat scaffold (`hardhat.config.js`, `scripts/deploy.js`, root `package.json`) have been removed from `main` and preserved on branch `archive/legacy-v1-stack`.
-- **Frozen (`scanner/` and `frontend/app/live/`):** Both modules remain intact and green in CI, but are frozen pending completion of real-hack tracer benchmarks. See [scanner/FROZEN.md](scanner/FROZEN.md) and [frontend/app/live/FROZEN.md](frontend/app/live/FROZEN.md).
+- **Frozen** — [The live frontend](frontend/app/live/FROZEN.md) remains unchanged.
 - **Active API (`backend/`):** `backend/main.py` mounts only the stdlib-first, tracer-backed `/api/v2/incidents*` router (`backend/incident_api.py`) and `/health` with zero Neo4j or LLM dependencies.

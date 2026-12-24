@@ -1048,6 +1048,85 @@ contract AdminBalancesBypass {
 console.log(Boolean(backup));
 """,
         ),
+    ) + tuple(
+        BenchmarkCase(
+            case_id=f"review_{rule}_{variant}", file_path=f"synthetic/{rule}/{variant}.sol",
+            language="solidity", category="local-hardening", expected_rules=expected,
+            source="pragma solidity 0.8.24;\n" + source + "\n",
+        )
+        for rule, review, safe in _review_pairs()
+        for variant, source, expected in (("review", review, (rule,)), ("safe", safe, ()))
+    )
+
+
+def _review_pairs():
+    """Small invented syntax fragments. No execution, dependencies or chain state."""
+    yield "SOL-008", (
+        "contract Settings { function initialize(address a) external onlyOwner { admin = a; } }"
+    ), (
+        "contract Settings { function initialize(address a) external onlyOwner initializer { admin = a; } }"
+    )
+    yield "SOL-009", (
+        "contract Module is Initializable { function initialize() public initializer {} }"
+    ), (
+        "contract Module is Initializable { constructor() { _disableInitializers(); } "
+        "function initialize() public initializer {} }"
+    )
+    yield "SOL-010", (
+        "contract Policy { function _authorizeUpgrade(address) internal override {} }"
+    ), (
+        "contract Policy { function _authorizeUpgrade(address) internal override onlyRole(UPGRADER) {} }"
+    )
+    yield "SOL-011", (
+        "contract Review { function verify() public view returns (bool) { "
+        "return ecrecover(digest, v, r, s) == approved; } }"
+    ), (
+        "contract Review { function verify() public view returns (bool) { "
+        "require(approved != address(0)); return ECDSA.recover(_hashTypedDataV4(h), sig) == approved; } }"
+    )
+    yield "SOL-012", (
+        "contract Consent { function confirm() external { require(ECDSA.recover(digest, sig) == owner); } }"
+    ), (
+        "contract Consent { function confirm() external { "
+        "bytes32 h = actionHash(_useNonce(owner)); "
+        "require(ECDSA.recover(_hashTypedDataV4(h), sig) == owner); } }"
+    )
+    yield "SOL-013", (
+        "contract Valuation { function quote() external view returns (uint) { "
+        "(uint112 a, uint112 b,) = pair.getReserves(); return a / b; } }"
+    ), (
+        "contract Valuation { function quote() external view returns (uint) { "
+        "return feed.checkedTwap(asset, minWindow); } }"
+    )
+    yield "SOL-014", (
+        "contract Feed { function read() public view returns (int) { "
+        "(, int answer,,,) = feed.latestRoundData(); return answer; } }"
+    ), (
+        "contract Feed { function read() public view returns (int) { "
+        "(, int answer,,uint stamp,) = feed.latestRoundData(); "
+        "require(answer > 0 && stamp != 0 && stamp <= block.timestamp); "
+        "require(block.timestamp - stamp <= heartbeat); return answer; } }"
+    )
+    yield "SOL-015", (
+        "contract Shares { function convertToShares(uint assets) public view returns (uint) { "
+        "return assets * totalSupply() / totalAssets(); } }"
+    ), (
+        "contract Shares { function convertToShares(uint assets) public view returns (uint) { "
+        "return assets.mulDiv(totalSupply() + 10 ** _decimalsOffset(), totalAssets() + 1); } }"
+    )
+    yield "SOL-016", (
+        "contract Intake { function pay(address payer) external { "
+        "token.safeTransferFrom(payer, address(this), fee); } }"
+    ), (
+        "contract Intake { function pay(address payer) external { "
+        "require(payer == msg.sender); token.safeTransferFrom(payer, address(this), fee); } }"
+    )
+    yield "SOL-017", (
+        "contract Actions { function run(address adapter, bytes calldata request) external { "
+        "(bool ok,) = adapter.call(request); require(ok); } }"
+    ), (
+        "contract Actions { function run(address adapter, bytes calldata request) external onlyRole(OPERATOR) { "
+        "require(policy.approved(adapter, request)); (bool ok,) = adapter.call(request); require(ok); } }"
     )
 
 
@@ -1143,7 +1222,7 @@ def format_summary(summary: BenchmarkSummary) -> str:
         DEFENSIVE_NOTICE,
         (
             f"Cases: {summary.total_cases} ({summary.clean_cases} clean, "
-            f"{summary.vulnerable_cases} vulnerable) | "
+            f"{summary.vulnerable_cases} review-positive) | "
             f"Clean zero-FP: {summary.clean_zero_fp_cases}/{summary.clean_cases} | "
             f"Exact match: {summary.exact_match_cases}/{summary.total_cases}"
         ),
@@ -1169,7 +1248,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--manifest",
         type=Path,
-        help="Optional JSON corpus manifest referencing downloaded contracts/scripts.",
+        help="Optional JSON corpus manifest referencing authorized local files.",
     )
     parser.add_argument("--out", type=Path, help="Optional path to write scanner-benchmark/1 JSON.")
     parser.add_argument("--json", action="store_true", help="Print JSON report to stdout.")
