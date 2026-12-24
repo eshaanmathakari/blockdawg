@@ -1,0 +1,78 @@
+name: Historical Ethereum benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        required: true
+        options: [smoke_test, bybit_10d, ronin_full, euler_recovery]
+        default: smoke_test
+      max_addresses:
+        description: "Address ceiling (1–5000, 9500 total requests maximum)"
+        type: number
+        default: 20
+        required: true
+      publish_report:
+        description: "WARNING - verified JSON may be publicly accessible. Publish for one day?"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  historical:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Read bounded historical data
+        env:
+          ALCHEMY_API_KEY: ${{ secrets.ALCHEMY_API_KEY }}
+          MODE: ${{ inputs.mode }}
+          LIMIT: ${{ inputs.max_addresses }}
+        run: |
+          set +x
+          umask 077
+          if [[ "$MODE" == smoke_test ]]; then
+            if python3 -B -S -c 'from tracer.arena_alchemy import smoke; raise SystemExit(int(not smoke()))' >/dev/null 2>&1; then
+              echo "Smoke PASS" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Smoke FAIL" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          rc=0
+          python3 -B -S -m tracer.autopilot investigate --case "$MODE" --source alchemy \
+            --max-addresses "$LIMIT" --work-dir "$RUNNER_TEMP/arena" >/dev/null 2>&1 || rc=$?
+          if [[ "$rc" != 0 && "$rc" != 2 ]] || [[ ! -f "$RUNNER_TEMP/arena/report.json" ]]; then
+            echo "Capture incomplete - no verified report" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Verify locally and summarize
+        if: inputs.mode != 'smoke_test'
+        run: |
+          node --experimental-strip-types --input-type=module <<'JS' >> "$GITHUB_STEP_SUMMARY"
+          import {verify} from './frontend/app/evidence/dual.ts';
+          import {readFileSync} from 'node:fs';
+          const load = name => JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/arena/'+name+'.json'));
+          const m = load('manifest'), r = load('report');
+          await verify(r);
+          if (!r.conserved || m.reportSha256 !== r.reportSha256 || m.sliceSha256 !== r.sliceSha256) process.exit(1);
+          const {status, fromBlock, cutoffBlock, principal, metrics, sliceSha256, reportSha256, missingReads, seconds} = m;
+          console.log('    '+JSON.stringify({status, fromBlock, cutoffBlock, principal, metrics, sliceSha256, reportSha256, missingReads, seconds}, null, 2).replaceAll('\n','\n    '));
+          JS
+      - uses: actions/upload-artifact@v4
+        if: success() && inputs.mode != 'smoke_test' && inputs.publish_report
+        with:
+          name: verified-historical-report
+          path: ${{ runner.temp }}/arena/report.json
+          retention-days: 1
+          if-no-files-found: error
