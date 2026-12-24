@@ -8,14 +8,47 @@ on:
         options: [smoke_test, bybit_10d, ronin_full, euler_recovery]
         default: smoke_test
       max_addresses:
-        description: "Address ceiling (1–5000, 9500 total requests maximum)"
+        description: "Address ceiling (1–5000, subject to both budgets)"
         type: number
         default: 20
+        required: true
+      method_limit:
+        description: "Logical calls including retries (1–200000). Larger budgets may incur charges."
+        type: number
+        required: true
+        default: 9500
+      cu_limit:
+        description: "Estimated billing CU cap (120–10000000). Check remaining plan allowance."
+        type: number
+        required: true
+        default: 250000
+      cu_rate:
+        description: "Available account throughput CU/s (120–10000). Reserve capacity for other apps."
+        type: number
+        default: 300
+        required: true
+      batch_size:
+        description: "Receipt batch ceiling (20–50)"
+        type: number
+        default: 20
+        required: true
+      interval_ms:
+        description: "Minimum HTTP spacing in ms (10–1000). CU pacing and cooldowns still apply."
+        type: number
+        default: 50
+        required: true
+      workers:
+        description: "History workers (1–16, share one budget)"
+        type: number
+        default: 4
         required: true
       publish_report:
         description: "WARNING - verified JSON may be publicly accessible. Publish for one day?"
         type: boolean
         default: false
+concurrency:
+  group: historical-ethereum-benchmark
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -31,12 +64,19 @@ jobs:
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
+        if: inputs.mode != 'smoke_test'
         with:
           node-version: '24'
       - name: Read bounded historical data
         env:
           ALCHEMY_API_KEY: ${{ secrets.ALCHEMY_API_KEY }}
           MODE: ${{ inputs.mode }}
+          ARENA_METHOD_LIMIT: ${{ inputs.method_limit }}
+          ARENA_CU_LIMIT: ${{ inputs.cu_limit }}
+          ARENA_CU_RATE: ${{ inputs.cu_rate }}
+          ARENA_BATCH_SIZE: ${{ inputs.batch_size }}
+          ARENA_INTERVAL_MS: ${{ inputs.interval_ms }}
+          ARENA_WORKERS: ${{ inputs.workers }}
           LIMIT: ${{ inputs.max_addresses }}
         run: |
           set +x
@@ -66,8 +106,8 @@ jobs:
           const m = load('manifest'), r = load('report');
           await verify(r);
           if (!r.conserved || m.reportSha256 !== r.reportSha256 || m.sliceSha256 !== r.sliceSha256) process.exit(1);
-          const {status, fromBlock, cutoffBlock, principal, metrics, sliceSha256, reportSha256, missingReads, seconds} = m;
-          console.log('    '+JSON.stringify({status, fromBlock, cutoffBlock, principal, metrics, sliceSha256, reportSha256, missingReads, seconds}, null, 2).replaceAll('\n','\n    '));
+          const {crawlStats, usage, httpAttempts, cachedReads, providerStops, status, fromBlock, cutoffBlock, principal, metrics, sliceSha256, reportSha256, missingReads, seconds} = m;
+          console.log('    '+JSON.stringify({crawlStats, usage, httpAttempts, cachedReads, providerStops, status, fromBlock, cutoffBlock, principal, metrics, sliceSha256, reportSha256, missingReads, seconds}, null, 2).replaceAll('\n','\n    '));
           JS
       - uses: actions/upload-artifact@v4
         if: success() && inputs.mode != 'smoke_test' && inputs.publish_report

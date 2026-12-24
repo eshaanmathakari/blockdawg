@@ -69,7 +69,12 @@ def verify(data, report):
                 or terminal + sum(amounts) != principal
                 or terminal / principal != Fraction(row['labeledTerminalShare'])):
             raise ValueError
-        metrics[name] = dict(share=row['labeledTerminalShare'], gaps=gaps)
+        categories = {}
+        for t in row['terminals']:
+            key = t['category']
+            categories[key] = categories.get(key, Fraction()) + Fraction(t['amountRaw'])
+        metrics[name] = dict(share=row['labeledTerminalShare'], gaps=gaps,
+                             terminalRaw=str(terminal), categories={k: str(v) for k, v in categories.items()})
     return metrics
 
 
@@ -101,6 +106,12 @@ def investigate(a, p, manifest):
             '--actions', 'txlist,txlistinternal', '--max-addresses', a.max_addresses,
             '--workers', 1, '--index-retries', 1, '--checkpoint-dir', cache, '--out', out,
             '--stop-addresses', ','.join(labels)]
+    if source == 'alchemy':
+        workers = int(os.getenv('ARENA_WORKERS', '1'))
+        if not 1 <= workers <= 16:
+            raise ValueError
+        args[args.index('--workers') + 1] = workers
+        args.extend(['--index-budget', int(os.getenv('ARENA_METHOD_LIMIT', '9500'))])
     run = child('tracer.arena_capture', args)
     if run.returncode:
         return 'provider_blocked' if b'Ethereum archive unavailable' in run.stderr else 'error'
@@ -113,7 +124,7 @@ def investigate(a, p, manifest):
         raise ValueError
     stats = data['crawlStats']
     manifest.update(sliceSha256=data['sliceSha256'], crawlStats=stats,
-                    cachedReads=summary['cachedReads'], httpAttempts=summary['httpAttempts'],
+                    usage=summary.get('usage', {}), cachedReads=summary['cachedReads'], httpAttempts=summary['httpAttempts'],
                     providerStops=summary['providerStops'], missingReads=len(data['unservedAccounts']))
     if not data['seedTransfers'] or not data['seedVerification'][tx]['receiptOk']:
         return 'provider_blocked' if data['unservedAccounts'] else 'error'

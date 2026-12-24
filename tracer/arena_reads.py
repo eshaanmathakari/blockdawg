@@ -98,7 +98,7 @@ class Readers:
         self.cached_failures = Counter()
         self.lock = threading.Lock()
 
-    def _obtain(self, provider, url, payload, *, cached_only=False):
+    def _obtain(self, provider, url, payload, *, cached_only=False, supplied=None):
         key = hashlib.sha256(rc.canonical_json([url, payload])).hexdigest()
         path = self.cache / (key + ".json.gz") if self.cache else None
         frozen = self.offline or (self.offline_index and provider == "Routescan")
@@ -118,7 +118,7 @@ class Readers:
                 return tuple(rec["data"])
         if cached_only or frozen:
             return None, "error", "checkpoint miss"
-        value, status, note = self._read(provider, url, payload)
+        value, status, note = supplied if supplied is not None else self._read(provider, url, payload)
         result = (value, status, note)
         if path:
             data = dict(provider=provider, key=key, digest=rc.sha256_hex(result), data=result)

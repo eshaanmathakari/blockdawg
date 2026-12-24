@@ -261,7 +261,7 @@ def capture_arena_slice(
         if check_code_hashes and rpc_call:
             jobs["code"] = executor.submit(rpc_call, "eth_getCode", [account, hex(to_block)])
         for method in actions:
-            jobs[method] = executor.submit(_history, index_fetch, method, account, from_block,
+            jobs[method] = executor.submit(_history, getattr(reader, "history", index_fetch), method, account, from_block,
                                            to_block, page_size, max_pages,
                                            None if account == seed_addr else max_txs_per_address)
         return jobs
@@ -324,6 +324,15 @@ def capture_arena_slice(
             if addr != seed_addr and count > max_txs_per_address:
                 stopped_high_activity.add(addr)
                 continue
+            # Saturated ranges and high-activity accounts never need execution lookups.
+            if hasattr(reader, "resolve") and (not incomplete or addr == seed_addr):
+                for action, items in records.items():
+                    try:
+                        records[action] = reader.resolve(items)
+                    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                        records[action] = []
+                        gap(addr, action, "error", "missing or inconsistent execution evidence")
+                        incomplete = True
             if incomplete:
                 incomplete_accounts.add(addr)
                 if addr != seed_addr:
@@ -348,7 +357,8 @@ def capture_arena_slice(
                         dropped_unwatched_tokens += 1
                         continue
                     if t["asset"] == "ETH" and t["to"] == arena_events.ROUTER and int(t["raw"]):
-                        t["routerOperation"] = (arena_events.router_operation(row)
+                        t["routerOperation"] = (row.get("routerOperation", "unresolved") if index_name == "Alchemy"
+                                                else arena_events.router_operation(row)
                                                 if action == "txlist" else "unresolved")
                     if "transactionIndex" in row:
                         position = t["block"], t["txIndex"]
@@ -611,6 +621,9 @@ def capture_arena_slice(
         scope = visited - incomplete_accounts - stopped_high_activity
         eligible = [t for t in transfers if t["from"] in scope or
                     (t["from"] == arena_events.WETH and t["to"] in scope)]
+        if index_name == "Alchemy":
+            # Sampling must never upgrade a missing or contradictory selector.
+            eligible = [t for t in eligible if t.get("routerOperation") != "unresolved"]
         slice_body["eventSample"] = arena_events.sample(eligible, event_checks, check)
     slice_body["crawlStats"]["routerOperations"] = dict(sorted(Counter(
         t["routerOperation"] for t in transfers if "routerOperation" in t
@@ -651,7 +664,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--index-providers", choices=("routescan",), default="routescan",
                         help="Only the validated keyless Routescan reader is available")
     parser.add_argument("--index-budget", type=int, default=9500,
-                        help="Fresh index attempts including retries and prefetch (0–9500)")
+                        help="Logical attempts including retries (Routescan 0–9500, Alchemy 0–200000)")
     parser.add_argument("--index-timeout", type=int, default=45)
     parser.add_argument("--index-retries", type=int, default=2)
     parser.add_argument("--no-code-check", action="store_true")
@@ -661,8 +674,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.checkpoint_dir and args.checkpoint_dir.resolve().is_relative_to(Path(_TRACER_DIR).parent):
         parser.error("keep private checkpoints outside the repository")
-    if not 0 <= args.index_budget <= 9500:
-        parser.error("use an index budget of 0–9500")
+    options = {}
     if not 0 <= args.index_retries <= 5 or args.index_timeout <= 0:
         parser.error("use 0–5 retries and a positive timeout")
     if (args.offline or args.offline_index or args.reuse_through) and not args.checkpoint_dir:
@@ -671,17 +683,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.source == "alchemy" or (args.source == "auto" and os.environ.get("ALCHEMY_API_KEY")):
         from arena_alchemy import Alchemy
         reader_type = Alchemy
+        options = dict(interval_ms=int(os.getenv("ARENA_INTERVAL_MS", "50")),
+                       batch_size=int(os.getenv("ARENA_BATCH_SIZE", "20")),
+                       rate=int(os.getenv("ARENA_CU_RATE", "300")),
+                       cu_limit=int(os.getenv("ARENA_CU_LIMIT", "250000")))
         if args.reuse_through:
             parser.error("prefix reuse is Routescan only")
         if args.actions is None:
             args.actions = "txlist,txlistinternal"
         if args.watched_token or "tokentx" in args.actions:
             parser.error("Alchemy supports native history only")
+    elif not 0 <= args.index_budget <= 9500:
+        parser.error("use a Routescan index budget of 0–9500")
     elif args.actions is None:
         args.actions = "txlist,txlistinternal,tokentx"
     readers = reader_type(
         args.checkpoint_dir, args.index_timeout, args.index_retries, offline=args.offline,
-        reuse_through=args.reuse_through, offline_index=args.offline_index, index_budget=args.index_budget,
+        reuse_through=args.reuse_through, offline_index=args.offline_index, index_budget=args.index_budget, **options,
     )
     rpc_call = readers.rpc
     if rpc_call("eth_chainId", [])[0] != "0x1":
@@ -726,6 +744,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         progress=(lambda msg: print(msg, file=sys.stderr, flush=True)) if args.verbose else None,
     )
     print(json.dumps({
+        "usage": readers.usage() if options else {},
         "httpAttempts": {name: gate.calls for name, gate in readers.gates.items()},
         "cachedReads": dict(readers.hits),
         "cachedFailures": dict(readers.cached_failures),

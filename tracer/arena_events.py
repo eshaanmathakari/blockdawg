@@ -55,6 +55,9 @@ def internal_path(edge, receipt, traces):
             or _num(receipt["blockNumber"]) != edge["block"]
             or not re.fullmatch("0x[a-f0-9]{64}", receipt["blockHash"])):
         return None
+    if any(not isinstance(t["traceAddress"], list)
+           or any(type(i) is not int or i < 0 for i in t["traceAddress"]) for t in traces):
+        return None
     paths = {tuple(t["traceAddress"]): t for t in traces}
     if len(paths) != len(traces):
         return None
@@ -65,10 +68,10 @@ def internal_path(edge, receipt, traces):
         a = t["action"]
         if (a["from"], a["to"], _num(a["value"])) != (edge["from"], edge["to"], int(edge["raw"])):
             continue
-        if any(type(i) is not int or i < 0 for i in path):
-            return None
         for depth in range(len(path)+1):
-            frame = paths[path[:depth]]
+            frame = paths.get(path[:depth])
+            if frame is None:
+                return None
             if (frame.get("error") or not isinstance(frame.get("result"), dict)
                     or frame["transactionHash"] != edge["tx"] or frame["blockHash"] != receipt["blockHash"]
                     or _num(frame["blockNumber"]) != edge["block"]
