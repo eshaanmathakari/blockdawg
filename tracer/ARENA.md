@@ -197,3 +197,35 @@ to `$GITHUB_STEP_SUMMARY` — raw answer-key addresses are never printed to CI l
 - [README.md](../README.md) — repository overview and test commands
 - [tracer/README.md](README.md) — chain-specific diagnostics and packet tools
 - [tracer/BACKTEST.md](BACKTEST.md) — earlier bounded historical backtest notes
+
+### Batched native history (experimental)
+
+For a fixed historical Ethereum range, use the [SQD finalized stream](https://docs.sqd.dev/en/portal/evm/api)
+with one serial request at a time. No API key is required. Keep the checkpoint private.
+
+```sh
+work=$(mktemp -d /tmp/arena-sqd.XXXXXXXX)
+python3 -B -S -m tracer.arena_capture --source sqd --batch-size 100 \
+  --incident "$INCIDENT" --seed-tx "$SEED_TX" --seed-address "$RECIPIENT" \
+  --window 48h --max-hops 10 --max-addresses 2000 --max-pages 10 \
+  --index-timeout 30 --index-retries 1 --event-checks 6 \
+  --checkpoint-dir "$work/cache" --out "$work/slice.json.gz"
+```
+
+Routescan remains the default. Explicit auto selects SQD for native history and
+Routescan for watched tokens or tokentx. No failover occurs on refusal. For SQD,
+omit --actions or request both native actions. Each priority batch freezes up
+to 200 accounts before expansion, so address selection under a tight budget can
+differ from Routescan. --max-pages applies per batch. Successful pages resume at
+the last returned block plus one. Restart with identical settings to replay
+validated pages. --offline forbids network reads and --offline-index freezes only
+history. SQD requires exact ranges and does not support --reuse-through.
+
+Inspect sqdBatches, sqdPagesRequested (including cache lookups), httpAttempts,
+providerProvenance and unservedAccounts. An interrupted or invalid page, a
+missing parent, or a page ceiling leaves the batch incomplete. Preserve the
+original slice to reproduce a partial run. Never infer inactivity from a gap.
+Filtered trace coverage depends on archive completeness. Only native value
+and transaction fees are included. Receipt sampling checks specific router
+deposits and WETH withdrawals separately, without inferring swaps, ownership
+or destination-chain movements. A selector alone cannot establish a deposit.

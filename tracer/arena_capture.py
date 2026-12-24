@@ -31,6 +31,7 @@ if _TRACER_DIR not in sys.path:
 import ronin_capture as rc
 import arena_events
 from arena_reads import Readers
+from arena_sqd import History
 from protocol_labels import list_roles
 
 # Standard Ethereum mainnet (~12s/block) evaluation windows.
@@ -149,6 +150,7 @@ def capture_arena_slice(
     lookback_blocks: int = 0,
     index_fetch: Callable[[str, str, int, int, int, int], tuple[list[dict[str, Any]], str, str]],
     rpc_call: Callable[[str, list[Any]], tuple[Any, str, str]] | None = None,
+    sqd: History | None = None,
     actions: Sequence[str] = ("txlist", "txlistinternal", "tokentx"),
     watched_tokens: Sequence[str] = (),
     stop_addresses: Sequence[str] | set[str] | frozenset[str] = ARENA_DEFAULT_STOP_ADDRESSES,
@@ -238,6 +240,9 @@ def capture_arena_slice(
         jobs = {}
         if check_code_hashes and rpc_call:
             jobs["code"] = executor.submit(rpc_call, "eth_getCode", [account, hex(to_block)])
+        if sqd:
+            jobs.update(sqd.take(account, actions))
+            return jobs
         for method in actions:
             jobs[method] = executor.submit(_history, index_fetch, method, account, from_block,
                                            to_block, page_size, max_pages,
@@ -248,11 +253,32 @@ def capture_arena_slice(
         unserved_map[(account, method)] = dict(address=account, provider=provider, method=method,
                                                 status=status, reason=reason or status)
 
+    provider = "SQD" if sqd else "Routescan"
+    if sqd and (set(actions) != {"txlist", "txlistinternal"} or watched_set):
+        raise ValueError("SQD requires both native actions only")
+    wave = []
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        while heap and len(visited) < max_addresses:
-            neg_val, hop, addr = heapq.heappop(heap)
-            if addr in visited or -neg_val != candidate_inflow[addr]:
-                continue
+        while (heap or wave) and len(visited) < max_addresses:
+            if sqd:
+                if not wave:
+                    # Freeze each priority batch before expanding any member.
+                    limit = min(sqd.batch, max_addresses - len(visited))
+                    while heap and len(wave) < limit:
+                        value, _, account = heapq.heappop(heap)
+                        if (account not in visited and account not in wave
+                                and -value == candidate_inflow[account]):
+                            wave.append(account)
+                    if not wave:
+                        break
+                    sqd.prepare(sorted(wave), from_block, to_block)
+                    # Overlap paced cutoff code reads only for the frozen batch.
+                    for member in wave:
+                        pending[member] = submit(member)
+                addr = wave.pop(0)
+            else:
+                neg_val, hop, addr = heapq.heappop(heap)
+                if addr in visited or -neg_val != candidate_inflow[addr]:
+                    continue
             hop = candidate_hop[addr]
             if hop > max_hops:
                 stopped_depth.add(addr)
@@ -262,7 +288,7 @@ def capture_arena_slice(
                 pending[addr] = submit(addr)
             jobs = pending.pop(addr)
             visited.add(addr)
-            if workers > 1:
+            if workers > 1 and not sqd:
                 capacity = min(workers, max_addresses - len(visited))
                 upcoming = (a for value, depth, a in sorted(heap)
                             if a not in visited and -value == candidate_inflow[a] and depth <= max_hops)
@@ -286,17 +312,17 @@ def capture_arena_slice(
             records = {}
             incomplete = False
             for action in actions:
-                rows, status, note, reads = jobs[action].result()
-                split_requests += len(reads) - 1
-                proof = rc._make_provenance("Routescan", action, addr, from_block, to_block, status,
+                rows, status, note, reads = jobs[action] if sqd else jobs[action].result()
+                split_requests += max(0, len(reads) - 1)
+                proof = rc._make_provenance(provider, action, addr, from_block, to_block, status,
                                             rows_returned=len(rows), limit_note=note)
-                if len(reads) > 1 or status != "complete":
+                if not sqd and (len(reads) > 1 or status != "complete"):
                     proof["requests"] = [dict(start=a, end=b, status=s, rows=count, note=n)
                                          for a, b, s, count, n in reads]
                 provenance.append(proof)
                 if status != "complete" and note != "activity ceiling":
                     incomplete = True
-                    gap(addr, action, status, note)
+                    gap(addr, action, status, note, provider)
                 records[action] = rows
             count = len({r.get("hash") or r.get("transactionHash")
                          for rows in records.values() for r in rows})
@@ -314,13 +340,15 @@ def capture_arena_slice(
                     try:
                         t = rc._row_to_transfer(action, row, idx)
                     except (TypeError, ValueError, KeyError):
-                        gap(addr, action, "error", "malformed index row")
+                        gap(addr, action, "error", "malformed index row", provider)
                         incomplete = True
                         continue
                     if t is None:
                         continue
+                    if sqd and action == "txlist":
+                        t["gasFeeWei"] = str(int(t["gasFeeWei"]) + row["blobFee"])
                     if addr not in (t["from"], t["to"]):
-                        gap(addr, action, "error", "unrelated index row")
+                        gap(addr, action, "error", "unrelated index row", provider)
                         incomplete = True
                         continue
                     if t["asset"] != "ETH" and watched_set and t["asset"] not in watched_set:
@@ -329,6 +357,9 @@ def capture_arena_slice(
                     if t["asset"] == "ETH" and t["to"] == arena_events.ROUTER and int(t["raw"]):
                         t["routerOperation"] = (arena_events.router_operation(row)
                                                 if action == "txlist" else "unresolved")
+                        if sqd and row.get("input") == "0x574da717":
+                            # A payout selector can veto credit, never establish a deposit.
+                            t["routerOperation"] = "payout"
                     if "transactionIndex" in row:
                         position = t["block"], t["txIndex"]
                         if positions.setdefault(t["tx"], position) != position:
@@ -551,7 +582,8 @@ def capture_arena_slice(
             "stoppedInfrastructure": len(infrastructure_stops),
             "addressBudgetStops": len(budget_stops),
             "rangeSplitRequests": split_requests,
-            "indexRequests": len(visited) * len(actions) + split_requests,
+            "indexRequests": sqd.stats["sqdPagesRequested"] if sqd else len(visited) * len(actions) + split_requests,
+            **(dict(sqd.stats) if sqd else {}),
             "prefetchedUnused": len(pending),
             "addressesCrawled": len(visited),
             "addressesWithRequestedHistory": len(visited - incomplete_accounts - stopped_high_activity),
@@ -597,7 +629,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--window", required=True, choices=tuple(WINDOW_BLOCKS))
     parser.add_argument("--end-block", type=int, default=None)
     parser.add_argument("--lookback-blocks", type=int, default=0)
-    parser.add_argument("--actions", default="txlist,txlistinternal,tokentx")
+    parser.add_argument("--source", choices=("auto", "sqd", "routescan"), default="routescan")
+    parser.add_argument("--batch-size", type=int, default=100)
+    parser.add_argument("--actions")
     parser.add_argument("--watched-token", action="append", default=[], help="ERC-20 contract filter (repeatable)")
     parser.add_argument("--stop-addresses", action="append", default=[], help="Extra terminal stop address(es)")
     parser.add_argument("--out-of-coverage-chain", action="append", default=[], help="Non-EVM/uncovered chain name (repeatable)")
@@ -621,6 +655,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
 
+    if not 1 <= args.batch_size <= 200:
+        parser.error("batch size must be 1–200")
+    use_sqd = args.source == "sqd" or (args.source == "auto" and not args.watched_token
+                                      and "tokentx" not in (args.actions or ""))
+    if args.actions is None:
+        args.actions = "txlist,txlistinternal" + ("" if use_sqd else ",tokentx")
+    if use_sqd and (args.watched_token or args.reuse_through or
+                    set(map(str.strip, args.actions.split(","))) != {"txlist", "txlistinternal"}):
+        parser.error("SQD needs both native actions and exact checkpoint ranges")
     if args.checkpoint_dir and args.checkpoint_dir.resolve().is_relative_to(Path(_TRACER_DIR).parent):
         parser.error("keep private checkpoints outside the repository")
     if not 0 <= args.index_retries <= 5 or args.index_timeout <= 0:
@@ -653,6 +696,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         end_block=args.end_block,
         lookback_blocks=args.lookback_blocks,
         index_fetch=readers.index,
+        sqd=History(readers, args.max_pages, args.batch_size) if use_sqd else None,
         workers=args.workers,
         event_checks=args.event_checks,
         max_pages=args.max_pages,
