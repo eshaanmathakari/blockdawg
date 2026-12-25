@@ -85,15 +85,16 @@ jobs:
             if python3 -B -S -c 'from tracer.arena_alchemy import smoke; raise SystemExit(int(not smoke()))' >/dev/null 2>&1; then
               echo "Smoke PASS" >> "$GITHUB_STEP_SUMMARY"
               exit 0
+            else
+              echo "Smoke FAIL exitCode=$? failure=smoke_error" >> "$GITHUB_STEP_SUMMARY"
             fi
-            echo "Smoke FAIL" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           rc=0
           python3 -B -S -m tracer.autopilot investigate --case "$MODE" --source alchemy \
             --max-addresses "$LIMIT" --work-dir "$RUNNER_TEMP/arena" >/dev/null 2>&1 || rc=$?
           if [[ "$rc" != 0 && "$rc" != 2 ]] || [[ ! -f "$RUNNER_TEMP/arena/report.json" ]]; then
-            echo "Capture incomplete - no verified report" >> "$GITHUB_STEP_SUMMARY"
+            python3 -B -S -m tracer.arena_failure "$rc" "$RUNNER_TEMP/arena/manifest.json" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
             exit 1
           fi
       - name: Verify locally and summarize

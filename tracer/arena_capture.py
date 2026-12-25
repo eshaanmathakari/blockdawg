@@ -318,6 +318,10 @@ def capture_arena_slice(
                 if status != "complete" and note != "activity ceiling":
                     incomplete = True
                     gap(addr, action, status, note)
+                # A truncated prefix cannot rule out a second indexed seed call.
+                if (addr == seed_addr and index_name == "Alchemy"
+                        and action == "txlistinternal" and status != "complete"):
+                    rows = []
                 records[action] = rows
             count = len({r.get("hash") or r.get("transactionHash")
                          for rows in records.values() for r in rows})
@@ -367,7 +371,11 @@ def capture_arena_slice(
                     else:
                         missing_positions.add(t["tx"])
                     field = {"txlistinternal": "traceId", "tokentx": "logIndex"}.get(action)
-                    if field and row.get(field) in (None, ""):
+                    if index_name == "Alchemy" and action == "txlistinternal" and "indexedLocation" in row:
+                        t["location"] = row["indexedLocation"]
+                        t["blockHash"] = row["blockHash"]
+                        index_locations.add(rc._dedup_key(t))
+                    elif field and row.get(field) in (None, ""):
                         # Rank identical records locally, never by a wallet's global
                         # row offset (which differs between the two accounts).
                         key = (t["tx"], t["from"], t["to"], t["asset"], t["raw"])
@@ -388,6 +396,7 @@ def capture_arena_slice(
                     location = t["tx"], t["location"]
                     prior = located.setdefault(location, t)
                     if (rc._dedup_key(prior) != dk or prior["gasFeeWei"] != t["gasFeeWei"]
+                            or prior.get("blockHash") != t.get("blockHash")
                             or prior.get("routerOperation") != t.get("routerOperation")):
                         disputed.add(t["tx"])
                         conflicts.setdefault(t["tx"], []).append(t)
@@ -454,8 +463,21 @@ def capture_arena_slice(
             unchecked_stops.add(addr)
             gap(addr, "eth_getCode", "error", "cutoff bytecode not checked", rpc_name)
 
-    # Match a unique successful internal seed to the receipt's transaction position.
-    # Retain the original index position in case an independent trace is unavailable.
+    # An outer value transfer precedes calls. Two indexed calls in one
+    # transaction have no proven relative order, even with distinct IDs.
+    indexed = Counter(t["tx"] for t in transfers_by_key.values()
+                      if t["location"].startswith("alchemy-index:"))
+    for key, t in list(transfers_by_key.items()):
+        if indexed[t["tx"]] > 1 and t["location"].startswith("alchemy-index:"):
+            if key in seed_transfers_map:
+                raise ValueError("ambiguous indexed seed order")
+            del transfers_by_key[key]
+            for account in (t["from"], t["to"]):
+                incomplete_accounts.add(account)
+                gap(account, "txlistinternal", "error", "unknown internal execution order")
+
+    # A receipt binds an indexed seed to the outer transaction only.
+    # Reserve internalMatches and trace locations for independent trace proof.
     if rpc_call is not None:
         for txh in sorted(seed_filter):
             rc_obj, rc_status, rc_note = rpc_call("eth_getTransactionReceipt", [txh])
@@ -485,6 +507,15 @@ def capture_arena_slice(
 
             internal = [v for v in seed_transfers_map.values()
                         if v["tx"] == txh and v["asset"] == "ETH" and v["location"] != "outer"]
+            if internal and indexed[txh]:
+                entry, = internal
+                if (not rc_ok or rc_obj.get("status") != "0x1" or rc_obj.get("transactionHash") != txh
+                        or rc_obj.get("blockHash") != entry["blockHash"]
+                        or arena_events._num(rc_obj.get("blockNumber")) != entry["block"]
+                        or arena_events._num(rc_obj.get("transactionIndex")) != entry["txIndex"]):
+                    raise ValueError("indexed seed receipt conflict")
+                seed_tx_verified[txh]["indexedInternalMatches"] = 1
+                continue
             if internal and rc_ok and "blockHash" in rc_obj:
                 traces = check("trace_transaction", internal[0])
                 matched_paths = set()
@@ -623,7 +654,8 @@ def capture_arena_slice(
                     (t["from"] == arena_events.WETH and t["to"] in scope)]
         if index_name == "Alchemy":
             # Sampling must never upgrade a missing or contradictory selector.
-            eligible = [t for t in eligible if t.get("routerOperation") != "unresolved"]
+            eligible = [t for t in eligible if t.get("routerOperation") != "unresolved"
+                        and not t["location"].startswith("alchemy-index:")]
         slice_body["eventSample"] = arena_events.sample(eligible, event_checks, check)
     slice_body["crawlStats"]["routerOperations"] = dict(sorted(Counter(
         t["routerOperation"] for t in transfers if "routerOperation" in t
