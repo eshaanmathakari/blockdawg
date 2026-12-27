@@ -37,6 +37,9 @@ jobs:
       - name: Run backend unit tests
         run: python -B -m unittest discover -s backend -p 'test_*.py'
 
+      - name: Run watchdog unit tests
+        run: python -B -S -m unittest discover -s watchdog -p 'test_*.py'
+
   frontend-tests:
     runs-on: ubuntu-latest
     steps:
