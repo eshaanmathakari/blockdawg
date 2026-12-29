@@ -334,6 +334,8 @@ class TriageVerdict:
     confidence: float = 0.0
     uncertainty_reasons: tuple[str, ...] = ()
     defensible_actions: tuple[dict[str, Any], ...] = ()
+    established_deployer_context: bool = False
+    live_mainnet_calibration_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -348,6 +350,8 @@ class TriageVerdict:
             "confidence": self.confidence,
             "uncertainty_reasons": list(self.uncertainty_reasons),
             "defensible_actions": [dict(a) for a in self.defensible_actions],
+            "established_deployer_context": self.established_deployer_context,
+            "live_mainnet_calibration_note": self.live_mainnet_calibration_note,
         }
 
 
@@ -373,6 +377,8 @@ class ContextualVerification:
     uncertainty_reasons: tuple[str, ...] = ()
     attack_vectors: tuple[dict[str, Any], ...] = ()
     defensible_actions: tuple[dict[str, Any], ...] = ()
+    established_deployer_context: bool = False
+    live_mainnet_calibration_note: str | None = None
 
     def __post_init__(self) -> None:
         if self.verification_mode not in VERIFICATION_MODES:
@@ -396,6 +402,8 @@ class ContextualVerification:
             "uncertainty_reasons": list(self.uncertainty_reasons),
             "attack_vectors": [dict(v) for v in self.attack_vectors],
             "defensible_actions": [dict(a) for a in self.defensible_actions],
+            "established_deployer_context": self.established_deployer_context,
+            "live_mainnet_calibration_note": self.live_mainnet_calibration_note,
         }
 
 

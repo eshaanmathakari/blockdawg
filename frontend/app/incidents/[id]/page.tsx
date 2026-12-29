@@ -65,6 +65,8 @@ export default function IncidentDeepDivePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [invTab, setInvTab] = useState<InvestigatorTab>("facts");
+  const [activeAsOfTs, setActiveAsOfTs] = useState<number | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
 
   // Live claim / evidence reconciliation form state
   const [submitMode, setSubmitMode] = useState<SubmitMode>("claim");
@@ -90,6 +92,7 @@ export default function IncidentDeepDivePage() {
     if (!incidentId) return;
     setLoading(true);
     setError(null);
+    setActiveAsOfTs(null);
     try {
       const [detailRes, graphRes, briefRes] = await Promise.all([
         fetchIncidentDetail(incidentId),
@@ -107,6 +110,28 @@ export default function IncidentDeepDivePage() {
       setLoading(false);
     }
   }, [incidentId]);
+
+  const handleAsOfChange = useCallback(
+    async (ts: number | null) => {
+      if (!incidentId) return;
+      setActiveAsOfTs(ts);
+      setScrubbing(true);
+      try {
+        const [detailRes, briefRes] = await Promise.all([
+          fetchIncidentDetail(incidentId, ts),
+          fetchIncidentInvestigation(incidentId, ts),
+        ]);
+        setIncident(detailRes.incident);
+        setPinValid(detailRes.pin_valid);
+        setBrief(briefRes);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setScrubbing(false);
+      }
+    },
+    [incidentId],
+  );
 
   useEffect(() => {
     void loadAll();
@@ -243,9 +268,39 @@ export default function IncidentDeepDivePage() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
           >
             <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
-            Reload Record
+            Reload Latest Record
           </button>
         </div>
+
+        {activeAsOfTs !== null && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/45 bg-amber-950/30 px-4 py-3 text-xs text-amber-100"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-400" />
+              <div>
+                <p className="font-semibold text-amber-200">
+                  Time-Travel Mode Active — Strictly As Of{" "}
+                  <code className="font-mono text-amber-100">{formatUtcTimestamp(activeAsOfTs)}</code>
+                </p>
+                <p className="mt-0.5 text-amber-100/80">
+                  Incident status, financial totals, coverage gaps, Investigator brief, and
+                  knowledge graph ALL exclude revisions, evidence, and claims observed after this
+                  timestamp (zero future leakage).
+                  {scrubbing ? " Updating view…" : ""}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              className="shrink-0 rounded-lg border border-amber-400/45 bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-100 hover:bg-amber-500/30"
+            >
+              Return to Latest
+            </button>
+          </div>
+        )}
 
         {loading && !incident ? (
           <div className="obs-panel p-12 text-center text-sm text-slate-400">
@@ -595,6 +650,7 @@ export default function IncidentDeepDivePage() {
               incidentId={incident.incident_id}
               initialGraph={graph}
               refreshKey={graphRefreshKey}
+              onAsOfChange={handleAsOfChange}
             />
 
             {/* Evidence-Grounded Investigator Panel */}

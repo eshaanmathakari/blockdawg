@@ -379,8 +379,32 @@ export default function BenchmarkPage() {
                   <h2 className="text-base font-semibold text-slate-100">
                     1. Watchdog Time-Bounded Replay &amp; Generalization
                   </h2>
+                  {typeof wd.status === "string" && (
+                    <span
+                      className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                        wd.status === "ok"
+                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                          : wd.status === "degraded"
+                            ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                            : "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                      }`}
+                    >
+                      status: {wd.status}
+                    </span>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-2 font-mono text-[10px]">
+                  {typeof wd.demonstrates_real_world_accuracy === "boolean" && (
+                    <span
+                      className={`rounded border px-2 py-0.5 font-semibold ${
+                        wd.demonstrates_real_world_accuracy
+                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                          : "border-amber-500/45 bg-amber-500/15 text-amber-200"
+                      }`}
+                    >
+                      demonstrates_real_world_accuracy={String(wd.demonstrates_real_world_accuracy)}
+                    </span>
+                  )}
                   {typeof wd.threshold_parity_verified === "boolean" && (
                     <span
                       className={`rounded border px-2 py-0.5 ${
@@ -406,18 +430,181 @@ export default function BenchmarkPage() {
                 </div>
               </div>
 
+              {/* Phase 0.6 Evidence Classification & Representation Warning */}
+              {(typeof wd.evidence_classification === "string" ||
+                typeof wd.representation_warning === "string") && (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-4 text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2 font-semibold text-amber-200">
+                    <AlertTriangle size={14} className="text-amber-400 shrink-0" />
+                    <span>Honest Representation Notice</span>
+                    {typeof wd.evidence_classification === "string" && (
+                      <code className="rounded border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] text-amber-100">
+                        {wd.evidence_classification}
+                      </code>
+                    )}
+                  </div>
+                  {typeof wd.representation_warning === "string" && (
+                    <p className="leading-relaxed text-amber-100/90">{wd.representation_warning}</p>
+                  )}
+                </div>
+              )}
+
+              {/* Provenance-Class Breakdown (reconstructed_bytecode vs synthetic_fixture vs historical_verified vs live_observed) */}
+              {isRecord(wd.by_provenance_class) && (
+                <div className="space-y-2">
+                  <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Breakdown by Provenance Class
+                  </div>
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                    {Object.entries(wd.by_provenance_class).map(([clsName, info]) => {
+                      const rec = isRecord(info) ? info : {};
+                      const isZero = rec.total === 0;
+                      return (
+                        <div
+                          key={clsName}
+                          className={`rounded-lg border p-3 text-xs ${
+                            isZero
+                              ? "border-slate-800/80 bg-slate-950/40 text-slate-500"
+                              : clsName === "live_observed" || clsName === "historical_verified"
+                                ? "border-emerald-500/30 bg-emerald-950/15 text-slate-200"
+                                : "border-purple-500/30 bg-purple-950/15 text-slate-200"
+                          }`}
+                        >
+                          <div className="font-mono text-[10px] font-semibold break-all">
+                            {clsName}
+                          </div>
+                          <div className="mt-1 font-mono text-lg font-bold tabular-nums">
+                            {fmtMetric(rec.total)}{" "}
+                            <span className="text-[10px] font-normal text-slate-400">cases</span>
+                          </div>
+                          <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                            atk {fmtMetric(rec.attack_count)} · ben {fmtMetric(rec.benign_count)} ·
+                            flagged {fmtMetric(rec.flagged_count)}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Explicit Failed / Skipped / Unavailable Checks */}
+              {(() => {
+                const failedCases = Array.isArray(wd.failed_cases)
+                  ? (wd.failed_cases as Array<Record<string, unknown>>)
+                  : [];
+                const skippedCases = Array.isArray(wd.skipped_cases)
+                  ? (wd.skipped_cases as Array<Record<string, unknown>>)
+                  : [];
+                const unavailableChecks = Array.isArray(wd.unavailable_checks)
+                  ? (wd.unavailable_checks as Array<Record<string, unknown>>)
+                  : [];
+                if (
+                  failedCases.length === 0 &&
+                  skippedCases.length === 0 &&
+                  unavailableChecks.length === 0
+                ) {
+                  return null;
+                }
+                return (
+                  <div className="grid gap-3 md:grid-cols-3 text-xs">
+                    <div
+                      className={`rounded-lg border p-3 space-y-1.5 ${
+                        failedCases.length > 0
+                          ? "border-rose-500/40 bg-rose-950/20"
+                          : "border-slate-800 bg-slate-950/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider">
+                        <span className={failedCases.length > 0 ? "text-rose-300" : "text-slate-400"}>
+                          Failed Cases
+                        </span>
+                        <strong className={failedCases.length > 0 ? "text-rose-200" : "text-emerald-300"}>
+                          {failedCases.length}
+                        </strong>
+                      </div>
+                      {failedCases.length > 0 ? (
+                        <ul className="space-y-1 font-mono text-[10px] text-rose-200">
+                          {failedCases.map((fc, i) => (
+                            <li key={i}>
+                              • {String(fc.case_id || "case")}: {String(fc.error_type || "Error")} —{" "}
+                              {String(fc.error_message || "")}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">Zero failed cases.</p>
+                      )}
+                    </div>
+
+                    <div
+                      className={`rounded-lg border p-3 space-y-1.5 ${
+                        skippedCases.length > 0
+                          ? "border-amber-500/40 bg-amber-950/20"
+                          : "border-slate-800 bg-slate-950/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider">
+                        <span className={skippedCases.length > 0 ? "text-amber-300" : "text-slate-400"}>
+                          Skipped Cases
+                        </span>
+                        <strong className={skippedCases.length > 0 ? "text-amber-200" : "text-emerald-300"}>
+                          {skippedCases.length}
+                        </strong>
+                      </div>
+                      {skippedCases.length > 0 ? (
+                        <ul className="space-y-1 font-mono text-[10px] text-amber-200">
+                          {skippedCases.map((scItem, i) => (
+                            <li key={i}>• {String(scItem.case_id || JSON.stringify(scItem))}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">Zero skipped cases.</p>
+                      )}
+                    </div>
+
+                    <div
+                      className={`rounded-lg border p-3 space-y-1.5 ${
+                        unavailableChecks.length > 0
+                          ? "border-amber-500/35 bg-amber-950/15"
+                          : "border-slate-800 bg-slate-950/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider">
+                        <span className="text-amber-300">Unavailable Checks</span>
+                        <strong className="text-amber-200">{unavailableChecks.length}</strong>
+                      </div>
+                      {unavailableChecks.length > 0 ? (
+                        <ul className="space-y-1 font-mono text-[10px] text-amber-100/90">
+                          {unavailableChecks.map((uc, i) => (
+                            <li key={i}>
+                              • <code>{String(uc.check || uc.name || uc.id || `check-${i + 1}`)}</code>{" "}
+                              <span className="text-amber-300/80">
+                                ({String(uc.status || "unavailable")})
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">All checks available.</p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <MetricCard
                   label="Pre-Exploit Early Warnings"
                   value={preValue}
                   tone="good"
-                  sub="Euler #1 (+24s), Beanstalk (+3228s)"
+                  sub="Reconstructed: Euler #1 (+24s), Beanstalk (+3228s)"
                 />
                 <MetricCard
                   label="Post-Exploit Detections"
                   value={fmtMetric(wdMetrics.historical_post_exploit_count ?? wdMetrics.post_exploit_detections)}
                   tone="warn"
-                  sub="Euler #2 (-204s) kept separate"
+                  sub="Reconstructed: Euler #2 (-204s) kept separate"
                 />
                 <MetricCard
                   label="Unseen Generalization Recall"

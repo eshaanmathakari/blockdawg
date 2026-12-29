@@ -25,6 +25,8 @@ from observatory.incident_model import (
     FinancialImpact,
     IncidentRecord,
     append_revision,
+    iso_utc_from_ts,
+    reconstruct_incident_as_of,
     sha256_hex,
     utc_now_iso,
     validate_exact_decimal,
@@ -274,12 +276,28 @@ class EvidenceInvestigator:
         *,
         extra_claims: Sequence[EvidenceItem | Mapping[str, Any]] = (),
         generated_at: str | None = None,
+        as_of_ts: int | None = None,
     ) -> InvestigationBrief:
-        """Analyze an ``IncidentRecord`` (plus optional extra claims) into a pinned brief."""
-        gen_iso = generated_at or utc_now_iso()
+        """Analyze an ``IncidentRecord`` (plus optional extra claims) into a pinned brief.
+
+        When ``as_of_ts`` is provided, the incident is first reconstructed strictly
+        as of ``as_of_ts`` and any ``extra_claims`` observed after ``as_of_ts`` are
+        excluded so zero future facts, conflicts, or financial updates leak.
+        """
+        if as_of_ts is not None:
+            cutoff = int(as_of_ts)
+            incident = reconstruct_incident_as_of(incident, cutoff)
+            gen_iso = generated_at or iso_utc_from_ts(cutoff)
+        else:
+            cutoff = None
+            gen_iso = generated_at or utc_now_iso()
+
         all_evidence: list[EvidenceItem] = list(incident.evidence)
         for raw in extra_claims:
-            all_evidence.append(raw if isinstance(raw, EvidenceItem) else EvidenceItem.from_dict(raw))
+            item = raw if isinstance(raw, EvidenceItem) else EvidenceItem.from_dict(raw)
+            if cutoff is not None and item.observed_at_ts > cutoff:
+                continue
+            all_evidence.append(item)
 
         verified_facts: list[VerifiedFact] = []
         primary_evidence_ids: set[str] = set()

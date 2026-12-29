@@ -20,6 +20,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from observatory.incident_model import (
     IncidentRecord,
     iso_utc_from_ts,
+    reconstruct_incident_as_of,
     sha256_hex,
     ts_from_iso_utc,
 )
@@ -368,14 +369,53 @@ class TemporalKnowledgeGraph:
         *,
         top_k: int = 5,
         min_similarity: float = 0.05,
+        incidents: Iterable[IncidentRecord] | None = None,
     ) -> list[SimilarityMatch]:
-        """Find similar incidents STRICTLY from graph facts observed at or before ``as_of_ts``."""
+        """Find similar incidents STRICTLY from states known at or before ``as_of_ts``.
+
+        When ``incidents`` is provided, every candidate is reconstructed via
+        ``reconstruct_incident_as_of(cand, as_of_ts)`` so zero future vectors or
+        revisions can ever leak into similarity scoring.
+        """
         t = int(as_of_ts)
-        snap = self.snapshot_as_of(t)
+        if isinstance(incident_or_vectors, IncidentRecord):
+            incident_or_vectors = reconstruct_incident_as_of(incident_or_vectors, t)
         exclude_id, query_vecs, query_sigs, query_chain = _extract_vector_profile(incident_or_vectors)
         if not query_vecs and not query_sigs:
             return []
 
+        matches: list[SimilarityMatch] = []
+        if incidents is not None:
+            for raw_cand in incidents:
+                if raw_cand.first_observed_ts > t:
+                    continue
+                if exclude_id and raw_cand.incident_id == exclude_id:
+                    continue
+                cand = reconstruct_incident_as_of(raw_cand, t)
+                _, cand_vecs, cand_sigs, cand_chain = _extract_vector_profile(cand)
+                vec_sim = _cosine_similarity(query_vecs, cand_vecs)
+                sig_sim = _jaccard_similarity(query_sigs, cand_sigs)
+                chain_bonus = 0.05 if (query_chain and cand_chain == query_chain) else 0.0
+                score = min(1.0, 0.72 * vec_sim + 0.23 * sig_sim + chain_bonus)
+                if score < min_similarity:
+                    continue
+                matches.append(
+                    SimilarityMatch(
+                        incident_id=cand.incident_id,
+                        title=cand.title,
+                        protocol=cand.protocol,
+                        chain=cand.chain,
+                        first_observed_ts=cand.first_observed_ts,
+                        similarity=score,
+                        shared_vectors=tuple(sorted(set(query_vecs) & set(cand_vecs))),
+                        shared_signals=tuple(sorted(query_sigs & cand_sigs)),
+                        as_of_ts=t,
+                    )
+                )
+            matches.sort(key=lambda m: (-m.similarity, m.first_observed_ts, m.incident_id))
+            return matches[: max(0, top_k)]
+
+        snap = self.snapshot_as_of(t)
         node_map = {n.node_id: n for n in snap.nodes}
         # Reconstruct each incident's vector profile strictly from active EXPLOITED_BY edges
         inc_vecs: dict[str, dict[str, float]] = {}
@@ -395,7 +435,6 @@ class TemporalKnowledgeGraph:
             for s in edge.attributes.get("supporting_signals") or ():
                 sigs.add(str(s))
 
-        matches: list[SimilarityMatch] = []
         for node_id, cand_vecs in inc_vecs.items():
             node = node_map[node_id]
             inc_id = str(node.attributes.get("incident_id") or node_id.removeprefix("inc:"))
@@ -452,8 +491,50 @@ def _edge_id(prefix: str, source: str, target: str, rev_id: str) -> str:
     return f"{prefix}:{sha256_hex(f'{source}|{target}|{rev_id}')[:12]}"
 
 
-def build_incident_graph(incident: IncidentRecord) -> TemporalKnowledgeGraph:
-    """Build a complete temporal knowledge graph from an ``IncidentRecord`` and its revisions."""
+def timeline_milestones(
+    incident: IncidentRecord,
+    *,
+    as_of_ts: int | None = None,
+) -> list[dict[str, Any]]:
+    """Return strictly non-future revision milestones (filtered by ``as_of_ts`` when given)."""
+    if as_of_ts is not None:
+        incident = reconstruct_incident_as_of(incident, int(as_of_ts))
+    out: list[dict[str, Any]] = []
+    for rev in sorted(incident.revisions, key=lambda r: (r.timestamp_ts, r.revision_id)):
+        st = None
+        if rev.state_snapshot is not None and rev.state_snapshot.get("status"):
+            st = str(rev.state_snapshot["status"])
+        else:
+            raw_st = rev.changes.get("status")
+            if isinstance(raw_st, str):
+                st = raw_st
+            elif isinstance(raw_st, Mapping) and raw_st.get("to"):
+                st = str(raw_st["to"])
+        out.append(
+            {
+                "revision_id": rev.revision_id,
+                "timestamp": rev.timestamp_ts,
+                "timestamp_iso": rev.timestamp,
+                "reason": rev.reason,
+                "status": st or incident.status,
+            }
+        )
+    return out
+
+
+def build_incident_graph(
+    incident: IncidentRecord,
+    *,
+    as_of_ts: int | None = None,
+) -> TemporalKnowledgeGraph:
+    """Build a temporal knowledge graph from an ``IncidentRecord`` and its revisions.
+
+    When ``as_of_ts`` is provided, the incident is FIRST reconstructed strictly via
+    ``reconstruct_incident_as_of(incident, as_of_ts)`` so zero future revision
+    milestones, reasons, timestamps, statuses, financials, or evidence leak.
+    """
+    if as_of_ts is not None:
+        incident = reconstruct_incident_as_of(incident, int(as_of_ts))
     kg = TemporalKnowledgeGraph()
     obs_ts = incident.first_observed_ts
     first_rev = incident.revisions[0] if incident.revisions else None
@@ -813,23 +894,41 @@ def build_incident_graph(incident: IncidentRecord) -> TemporalKnowledgeGraph:
     return kg
 
 
-def build_corpus_graph(incidents: Iterable[IncidentRecord], *, add_similarity_edges: bool = True) -> TemporalKnowledgeGraph:
+def build_corpus_graph(
+    incidents: Iterable[IncidentRecord],
+    *,
+    add_similarity_edges: bool = True,
+    as_of_ts: int | None = None,
+) -> TemporalKnowledgeGraph:
     """Assemble a unified temporal knowledge graph across multiple incidents.
 
-    Similarity edges added between incidents strictly point backward in time
-    (``observed_at = newer.first_observed_ts``) so time-travel queries never leak
-    future incidents into earlier snapshots.
+    When ``as_of_ts`` is provided, future incidents are excluded and retained
+    incidents are reconstructed strictly as of ``as_of_ts``. Similarity edges
+    always point backward in time using reconstructed candidate states as of
+    ``newer.first_observed_ts`` so earlier snapshots never leak future facts.
     """
     kg = TemporalKnowledgeGraph()
-    ordered = sorted(incidents, key=lambda i: (i.first_observed_ts, i.incident_id))
-    for inc in ordered:
+    ordered_raw = sorted(incidents, key=lambda i: (i.first_observed_ts, i.incident_id))
+    ordered: list[IncidentRecord] = []
+    for inc in ordered_raw:
+        if as_of_ts is not None:
+            if inc.first_observed_ts > int(as_of_ts):
+                continue
+            inc = reconstruct_incident_as_of(inc, int(as_of_ts))
+        ordered.append(inc)
         kg.merge(build_incident_graph(inc))
 
     if add_similarity_edges:
         for idx, inc in enumerate(ordered):
             if idx == 0:
                 continue
-            matches = kg.find_similar_incidents(inc, as_of_ts=inc.first_observed_ts, top_k=3, min_similarity=0.35)
+            matches = kg.find_similar_incidents(
+                inc,
+                as_of_ts=inc.first_observed_ts,
+                top_k=3,
+                min_similarity=0.35,
+                incidents=ordered[:idx],
+            )
             rev_id = inc.revisions[0].revision_id if inc.revisions else "rev-001"
             for m in matches:
                 src = f"inc:{inc.incident_id}"

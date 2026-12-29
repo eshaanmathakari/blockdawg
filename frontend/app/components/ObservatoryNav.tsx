@@ -204,7 +204,10 @@ function ObservatoryNavInner({
               </span>
               <Wifi size={12} />
               <span className="tabular-nums">
-                LIVE · {state.health.incident_count} incidents · SQLite
+                {typeof state.health.operational_incidents === "number" &&
+                typeof state.health.demonstration_incidents === "number"
+                  ? `LIVE · ${state.health.operational_incidents} live / ${state.health.demonstration_incidents} demo · SQLite`
+                  : `LIVE · ${state.health.incident_count} incidents · SQLite`}
               </span>
             </button>
           ) : state.status === "checking" ? (

@@ -43,13 +43,161 @@ FACT_TYPES: tuple[str, ...] = (
 )
 ATTRIBUTION_STATUSES: tuple[str, ...] = ("confirmed", "disputed", "unknown")
 PROVENANCE_TYPES: tuple[str, ...] = (
-    "historical_documented",
-    "synthetic_scenario",
-    "live_watchdog",
-    "static_scan",
-    "trace_intake",
-    "analyst_submitted",
+    "synthetic_fixture",
+    "historical_reconstruction",
+    "historical_verified",
+    "user_submitted_unverified",
+    "live_observed",
+    "independently_confirmed",
 )
+OPERATIONAL_PROVENANCES: tuple[str, ...] = (
+    "live_observed",
+    "independently_confirmed",
+)
+DEMONSTRATION_PROVENANCES: tuple[str, ...] = (
+    "synthetic_fixture",
+    "historical_reconstruction",
+    "historical_verified",
+    "user_submitted_unverified",
+)
+
+
+def is_operational_provenance(provenance: str) -> bool:
+    """Return True iff provenance represents live-observed or independently confirmed data."""
+    return provenance in OPERATIONAL_PROVENANCES
+
+
+def is_synthetic_provenance(provenance: str) -> bool:
+    """Return True iff provenance represents a synthetic fixture."""
+    return provenance == "synthetic_fixture"
+
+
+def is_preset_or_synthetic_metadata(metadata: Mapping[str, Any] | None) -> bool:
+    """Detect whether metadata marks a record as coming from a built-in preset or synthetic source."""
+    if not metadata:
+        return False
+    if metadata.get("is_preset") is True or metadata.get("is_synthetic") is True:
+        return True
+    preset_id = metadata.get("preset_id")
+    if isinstance(preset_id, str) and preset_id.strip():
+        return True
+    return False
+
+
+def compute_event_fingerprint(
+    kind: str,
+    chain: str,
+    *,
+    tx_hash: str | None = None,
+    contract_address: str | None = None,
+    bytecode_sha256: str | None = None,
+    source_sha256: str | None = None,
+    preset_id: str | None = None,
+) -> str:
+    """Compute a deterministic SHA-256 event fingerprint for incident deduplication."""
+    norm_kind = str(kind or "").strip().lower()
+    norm_chain = str(chain or "").strip().lower()
+    if not norm_kind or not norm_chain:
+        raise ValueError("kind and chain are required to compute event_fingerprint")
+    identifiers: dict[str, str] = {}
+    for key, raw in (
+        ("tx_hash", tx_hash),
+        ("contract_address", contract_address),
+        ("bytecode_sha256", bytecode_sha256),
+        ("source_sha256", source_sha256),
+        ("preset_id", preset_id),
+    ):
+        if raw is not None and str(raw).strip():
+            identifiers[key] = str(raw).strip().lower()
+    if not identifiers:
+        raise ValueError(
+            "compute_event_fingerprint requires at least one identifier "
+            "(tx_hash, contract_address, bytecode_sha256, source_sha256, or preset_id)"
+        )
+    payload = {
+        "kind": norm_kind,
+        "chain": norm_chain,
+        **identifiers,
+    }
+    return sha256_hex(payload)
+
+
+def _has_verifiable_live_observation_evidence(evidence: Sequence["EvidenceItem"]) -> tuple[bool, set[str]]:
+    """Verify at least one on_chain_fact carries runtime-verified chain observation fields."""
+    primary_sources: set[str] = set()
+    for ev in evidence:
+        if ev.fact_type != "on_chain_fact":
+            continue
+        d = ev.data or {}
+        if d.get("observation_verified_by_runtime") is not True:
+            continue
+        chain_id = d.get("chain_id")
+        block_number = d.get("block_number")
+        if type(chain_id) is not int or chain_id <= 0:
+            continue
+        if type(block_number) is not int or block_number < 0:
+            continue
+        tx_hash = d.get("tx_hash")
+        provider = d.get("provider_url") or d.get("rpc_provider")
+        has_tx = isinstance(tx_hash, str) and tx_hash.strip().lower().startswith("0x") and len(tx_hash.strip()) >= 10
+        has_provider = isinstance(provider, str) and bool(provider.strip())
+        if not (has_tx or has_provider):
+            continue
+        primary_sources.add(ev.source.strip().lower())
+    return bool(primary_sources), primary_sources
+
+
+def validate_provenance_evidence(
+    provenance: str,
+    evidence: Sequence["EvidenceItem"],
+    metadata: Mapping[str, Any] | None = None,
+    *,
+    trusted_runtime_verification: bool = False,
+) -> None:
+    """Enforce strict provenance invariants; raises ValueError on forged/unsupported claims."""
+    if provenance not in PROVENANCE_TYPES:
+        raise ValueError(f"Invalid provenance {provenance!r}; expected {PROVENANCE_TYPES}")
+    if provenance not in OPERATIONAL_PROVENANCES:
+        return
+    if is_preset_or_synthetic_metadata(metadata):
+        raise ValueError(
+            f"Built-in presets or synthetic inputs cannot claim operational provenance {provenance!r}; "
+            "use 'synthetic_fixture'."
+        )
+    if not trusted_runtime_verification:
+        raise ValueError(
+            f"Operational provenance {provenance!r} requires trusted_runtime_verification=True "
+            "from a verified runtime observation pipeline; caller-supplied claims are rejected."
+        )
+    has_live_ev, primary_sources = _has_verifiable_live_observation_evidence(evidence)
+    if not has_live_ev:
+        raise ValueError(
+            f"Provenance {provenance!r} requires at least one 'on_chain_fact' evidence item with "
+            "chain_id (int > 0), block_number (int >= 0), tx_hash or provider_url/rpc_provider, "
+            "and observation_verified_by_runtime=True."
+        )
+    if provenance == "independently_confirmed":
+        corroborated = False
+        for ev in evidence:
+            src = ev.source.strip().lower()
+            is_distinct_https = src.startswith("https://") and src not in primary_sources
+            is_review_approval = (
+                ev.kind in {"independent_review", "corroboration", "external_audit"}
+                and ev.data.get("approved") is True
+                and src not in primary_sources
+            )
+            if is_distinct_https and (ev.fact_type == "on_chain_fact" or ev.data.get("corroborates") or ev.kind in {"independent_review", "corroboration", "external_audit"}):
+                corroborated = True
+                break
+            if is_review_approval:
+                corroborated = True
+                break
+        if not corroborated:
+            raise ValueError(
+                "Provenance 'independently_confirmed' requires both runtime-verified on-chain evidence "
+                "and an independent corroborating https:// primary reference or approved review record."
+            )
+
 
 _CHAIN_ID_TO_NAME: dict[int, str] = {
     1: "ethereum",
@@ -374,6 +522,158 @@ class AttributionRecord:
 
 
 @dataclass(frozen=True)
+class ObservationRecord:
+    """First-class raw observation record separated from deduced Incidents."""
+
+    observation_id: str
+    event_fingerprint: str
+    chain: str
+    source_type: str
+    provenance: str
+    observed_at: str
+    observed_ts: int
+    payload: dict[str, Any] = field(default_factory=dict)
+    content_sha256: str = ""
+    incident_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.provenance not in PROVENANCE_TYPES:
+            raise ValueError(f"Invalid observation provenance {self.provenance!r}; expected {PROVENANCE_TYPES}")
+        ts = int(self.observed_ts)
+        iso = iso_utc_from_ts(ts)
+        object.__setattr__(self, "observed_ts", ts)
+        object.__setattr__(self, "observed_at", iso)
+        object.__setattr__(self, "chain", str(self.chain).strip().lower())
+        if not self.content_sha256:
+            body = {
+                "event_fingerprint": self.event_fingerprint,
+                "chain": self.chain,
+                "source_type": self.source_type,
+                "provenance": self.provenance,
+                "observed_at": iso,
+                "observed_ts": ts,
+                "payload": dict(self.payload),
+            }
+            object.__setattr__(self, "content_sha256", sha256_hex(body))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "observation_id": self.observation_id,
+            "event_fingerprint": self.event_fingerprint,
+            "chain": self.chain,
+            "source_type": self.source_type,
+            "provenance": self.provenance,
+            "observed_at": self.observed_at,
+            "observed_ts": self.observed_ts,
+            "payload": dict(self.payload),
+            "content_sha256": self.content_sha256,
+            "incident_id": self.incident_id,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ObservationRecord":
+        if "observed_ts" in data and data["observed_ts"] is not None:
+            obs_ts = int(data["observed_ts"])
+            obs_iso = iso_utc_from_ts(obs_ts)
+        else:
+            obs_iso = str(data.get("observed_at") or utc_now_iso())
+            obs_ts = ts_from_iso_utc(obs_iso)
+        return cls(
+            observation_id=str(data["observation_id"]),
+            event_fingerprint=str(data["event_fingerprint"]),
+            chain=str(data["chain"]),
+            source_type=str(data.get("source_type", "unknown")),
+            provenance=str(data.get("provenance", "user_submitted_unverified")),
+            observed_at=obs_iso,
+            observed_ts=obs_ts,
+            payload=dict(data.get("payload") or {}),
+            content_sha256=str(data.get("content_sha256", "")),
+            incident_id=str(data["incident_id"]) if data.get("incident_id") is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class AlertRecord:
+    """First-class triage/scanner alert record linked to an Observation and optional Incident."""
+
+    alert_id: str
+    observation_id: str
+    event_fingerprint: str
+    verdict: str
+    score: int
+    vectors: tuple[dict[str, Any], ...]
+    created_at: str
+    content_sha256: str = ""
+    incident_id: str | None = None
+
+    def __post_init__(self) -> None:
+        ts = ts_from_iso_utc(self.created_at)
+        iso = iso_utc_from_ts(ts)
+        object.__setattr__(self, "created_at", iso)
+        object.__setattr__(self, "score", int(self.score))
+        norm_vecs = tuple(dict(v) for v in self.vectors)
+        object.__setattr__(self, "vectors", norm_vecs)
+        if not self.content_sha256:
+            body = {
+                "observation_id": self.observation_id,
+                "event_fingerprint": self.event_fingerprint,
+                "verdict": self.verdict,
+                "score": self.score,
+                "vectors": [dict(v) for v in norm_vecs],
+                "created_at": iso,
+            }
+            object.__setattr__(self, "content_sha256", sha256_hex(body))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "alert_id": self.alert_id,
+            "observation_id": self.observation_id,
+            "event_fingerprint": self.event_fingerprint,
+            "verdict": self.verdict,
+            "score": self.score,
+            "vectors": [dict(v) for v in self.vectors],
+            "created_at": self.created_at,
+            "content_sha256": self.content_sha256,
+            "incident_id": self.incident_id,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "AlertRecord":
+        return cls(
+            alert_id=str(data["alert_id"]),
+            observation_id=str(data["observation_id"]),
+            event_fingerprint=str(data["event_fingerprint"]),
+            verdict=str(data.get("verdict", "WATCH")),
+            score=int(data.get("score", 0)),
+            vectors=tuple(dict(v) for v in (data.get("vectors") or ())),
+            created_at=str(data.get("created_at") or utc_now_iso()),
+            content_sha256=str(data.get("content_sha256", "")),
+            incident_id=str(data["incident_id"]) if data.get("incident_id") is not None else None,
+        )
+
+
+def _make_state_snapshot(
+    *,
+    status: str,
+    coverage: CoverageSummary,
+    attack_vectors: Sequence[VectorAssessment],
+    financial_impact: FinancialImpact,
+    attributions: Sequence[AttributionRecord],
+    defensive_plan: DefensePlan,
+    metadata: Mapping[str, Any],
+) -> dict[str, Any]:
+    return {
+        "status": status,
+        "coverage": coverage.to_dict(),
+        "attack_vectors": [v.to_dict() for v in attack_vectors],
+        "financial_impact": financial_impact.to_dict(),
+        "attributions": [a.to_dict() for a in attributions],
+        "defensive_plan": defensive_plan.to_dict(),
+        "metadata": dict(metadata),
+    }
+
+
+@dataclass(frozen=True)
 class RevisionEntry:
     """Immutable append-only audit entry recording a change to an incident."""
 
@@ -384,18 +684,21 @@ class RevisionEntry:
     changes: dict[str, Any] = field(default_factory=dict)
     evidence_refs: tuple[str, ...] = ()
     record_sha256: str = ""
+    state_snapshot: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         ts = ts_from_iso_utc(self.timestamp)
         object.__setattr__(self, "timestamp", iso_utc_from_ts(ts))
         object.__setattr__(self, "evidence_refs", tuple(str(r) for r in self.evidence_refs))
+        if self.state_snapshot is not None:
+            object.__setattr__(self, "state_snapshot", dict(self.state_snapshot))
 
     @property
     def timestamp_ts(self) -> int:
         return ts_from_iso_utc(self.timestamp)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "revision_id": self.revision_id,
             "timestamp": self.timestamp,
             "actor": self.actor,
@@ -404,9 +707,13 @@ class RevisionEntry:
             "evidence_refs": list(self.evidence_refs),
             "record_sha256": self.record_sha256,
         }
+        if self.state_snapshot is not None:
+            out["state_snapshot"] = dict(self.state_snapshot)
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "RevisionEntry":
+        snap = data.get("state_snapshot")
         return cls(
             revision_id=str(data["revision_id"]),
             timestamp=str(data["timestamp"]),
@@ -415,6 +722,7 @@ class RevisionEntry:
             changes=dict(data.get("changes") or {}),
             evidence_refs=tuple(data.get("evidence_refs") or ()),
             record_sha256=str(data.get("record_sha256", "")),
+            state_snapshot=dict(snap) if isinstance(snap, Mapping) else None,
         )
 
 
@@ -438,8 +746,9 @@ def _record_body_dict(
     defensive_plan: DefensePlan,
     revisions: Sequence[RevisionEntry],
     metadata: Mapping[str, Any],
+    event_fingerprint: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    body: dict[str, Any] = {
         "schema_version": schema_version,
         "incident_id": incident_id,
         "title": title,
@@ -459,6 +768,9 @@ def _record_body_dict(
         "revisions": [r.to_dict() for r in revisions],
         "metadata": dict(metadata),
     }
+    if event_fingerprint is not None:
+        body["event_fingerprint"] = event_fingerprint
+    return body
 
 
 @dataclass(frozen=True)
@@ -481,9 +793,10 @@ class IncidentRecord:
     defensive_plan: DefensePlan
     revisions: tuple[RevisionEntry, ...]
     record_sha256: str
-    provenance: str = "analyst_submitted"
+    provenance: str = "user_submitted_unverified"
     schema_version: str = INCIDENT_SCHEMA_VERSION
     metadata: dict[str, Any] = field(default_factory=dict)
+    event_fingerprint: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         body = _record_body_dict(
@@ -505,6 +818,7 @@ class IncidentRecord:
             defensive_plan=self.defensive_plan,
             revisions=self.revisions,
             metadata=self.metadata,
+            event_fingerprint=self.event_fingerprint,
         )
         body["record_sha256"] = self.record_sha256
         return body
@@ -514,6 +828,7 @@ class IncidentRecord:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "IncidentRecord":
+        fp = data.get("event_fingerprint")
         return cls(
             schema_version=str(data.get("schema_version", INCIDENT_SCHEMA_VERSION)),
             incident_id=str(data["incident_id"]),
@@ -524,7 +839,7 @@ class IncidentRecord:
             first_observed_at=str(data["first_observed_at"]),
             first_observed_ts=int(data["first_observed_ts"]),
             first_observed_block=data.get("first_observed_block"),
-            provenance=str(data.get("provenance", "analyst_submitted")),
+            provenance=str(data.get("provenance", "user_submitted_unverified")),
             coverage=CoverageSummary.from_dict(data.get("coverage") or {}),
             attack_vectors=tuple(VectorAssessment.from_dict(v) for v in (data.get("attack_vectors") or ())),
             financial_impact=FinancialImpact.from_dict(data.get("financial_impact") or {}),
@@ -534,6 +849,7 @@ class IncidentRecord:
             revisions=tuple(RevisionEntry.from_dict(r) for r in (data.get("revisions") or ())),
             record_sha256=str(data.get("record_sha256", "")),
             metadata=dict(data.get("metadata") or {}),
+            event_fingerprint=str(fp) if isinstance(fp, str) and fp.strip() else None,
         )
 
 
@@ -562,7 +878,7 @@ def build_incident_record(
     first_observed_at: str | None = None,
     first_observed_ts: int | None = None,
     first_observed_block: int | None = None,
-    provenance: str = "analyst_submitted",
+    provenance: str = "user_submitted_unverified",
     coverage: CoverageSummary | None = None,
     attack_vectors: Sequence[VectorAssessment] = (),
     financial_impact: FinancialImpact | None = None,
@@ -571,12 +887,20 @@ def build_incident_record(
     defensive_plan: DefensePlan | None = None,
     revisions: Sequence[RevisionEntry] = (),
     metadata: Mapping[str, Any] | None = None,
+    event_fingerprint: str | None = None,
+    trusted_runtime_verification: bool = False,
 ) -> IncidentRecord:
     """Assemble and SHA-256 content-pin an ``IncidentRecord`` (v2)."""
     if status not in INCIDENT_STATUSES:
         raise ValueError(f"Invalid incident status {status!r}; expected {INCIDENT_STATUSES}")
-    if provenance not in PROVENANCE_TYPES:
-        raise ValueError(f"Invalid provenance {provenance!r}; expected {PROVENANCE_TYPES}")
+    meta = dict(metadata or {})
+    ev_tuple = tuple(evidence)
+    validate_provenance_evidence(
+        provenance,
+        ev_tuple,
+        meta,
+        trusted_runtime_verification=trusted_runtime_verification,
+    )
 
     if first_observed_ts is not None:
         obs_ts = int(first_observed_ts)
@@ -599,7 +923,6 @@ def build_incident_record(
             primary=True,
         ),
     )
-    ev_tuple = tuple(evidence)
     attr_tuple = tuple(attributions) or (
         AttributionRecord(entity="unknown", status="unknown", notes="No verified attribution established yet."),
     )
@@ -614,7 +937,6 @@ def build_incident_record(
             "evidence_refs": [e.evidence_id for e in ev_tuple],
         },
     )
-    meta = dict(metadata or {})
 
     rev_list = list(revisions)
     if not rev_list:
@@ -637,6 +959,7 @@ def build_incident_record(
             defensive_plan=plan,
             revisions=(),
             metadata=meta,
+            event_fingerprint=event_fingerprint,
         )
         rev_list.append(
             RevisionEntry(
@@ -647,6 +970,15 @@ def build_incident_record(
                 changes={"status": status, "evidence_added": [e.evidence_id for e in ev_tuple]},
                 evidence_refs=tuple(e.evidence_id for e in ev_tuple),
                 record_sha256=sha256_hex(seed_body),
+                state_snapshot=_make_state_snapshot(
+                    status=status,
+                    coverage=cov,
+                    attack_vectors=vecs,
+                    financial_impact=fin,
+                    attributions=attr_tuple,
+                    defensive_plan=plan,
+                    metadata=meta,
+                ),
             )
         )
 
@@ -669,6 +1001,7 @@ def build_incident_record(
         defensive_plan=plan,
         revisions=rev_list,
         metadata=meta,
+        event_fingerprint=event_fingerprint,
     )
     digest = sha256_hex(body)
     return IncidentRecord(
@@ -691,6 +1024,7 @@ def build_incident_record(
         revisions=tuple(rev_list),
         record_sha256=digest,
         metadata=meta,
+        event_fingerprint=event_fingerprint,
     )
 
 
@@ -783,6 +1117,7 @@ def append_revision(
         defensive_plan=new_plan,
         revisions=record.revisions,
         metadata=new_meta,
+        event_fingerprint=record.event_fingerprint,
     )
     entry = RevisionEntry(
         revision_id=rev_id,
@@ -792,6 +1127,15 @@ def append_revision(
         changes=diff,
         evidence_refs=refs,
         record_sha256=sha256_hex(pre_body),
+        state_snapshot=_make_state_snapshot(
+            status=new_status,
+            coverage=new_cov,
+            attack_vectors=new_vecs,
+            financial_impact=new_fin,
+            attributions=new_attr,
+            defensive_plan=new_plan,
+            metadata=new_meta,
+        ),
     )
     all_revs = tuple([*record.revisions, entry])
     final_body = _record_body_dict(
@@ -813,6 +1157,7 @@ def append_revision(
         defensive_plan=new_plan,
         revisions=all_revs,
         metadata=new_meta,
+        event_fingerprint=record.event_fingerprint,
     )
     return IncidentRecord(
         schema_version=record.schema_version,
@@ -834,6 +1179,179 @@ def append_revision(
         revisions=all_revs,
         record_sha256=sha256_hex(final_body),
         metadata=new_meta,
+        event_fingerprint=record.event_fingerprint,
+    )
+
+
+def reconstruct_incident_as_of(incident: IncidentRecord, as_of_ts: int) -> IncidentRecord:
+    """Deterministically reconstruct an ``IncidentRecord`` strictly as of ``as_of_ts``.
+
+    Excludes ALL revisions with ``timestamp_ts > as_of_ts`` and ALL evidence with
+    ``observed_at_ts > as_of_ts``, restores state strictly from revisions ``<= as_of_ts``
+    (via ``state_snapshot`` when present, falling back to structured ``changes`` deltas
+    with ``{"from": ..., "to": ...}`` handling), recomputes ``defensive_plan`` when
+    future evidence was pruned so zero future evidence IDs leak, and recomputes
+    ``record_sha256``.
+    """
+    t = int(as_of_ts)
+    ordered_revs = sorted(incident.revisions, key=lambda r: (r.timestamp_ts, r.revision_id))
+    kept_revs = tuple(r for r in ordered_revs if r.timestamp_ts <= t)
+    kept_ev = tuple(e for e in incident.evidence if e.observed_at_ts <= t)
+
+    # Restore state from the latest kept revision snapshot if available
+    latest_with_snap = next((r for r in reversed(kept_revs) if r.state_snapshot is not None), None)
+    if latest_with_snap is not None and latest_with_snap.state_snapshot is not None:
+        snap = latest_with_snap.state_snapshot
+        r_status = str(snap.get("status", incident.status))
+        r_cov = CoverageSummary.from_dict(snap.get("coverage") or {})
+        r_vecs = tuple(VectorAssessment.from_dict(v) for v in (snap.get("attack_vectors") or ()))
+        r_fin = FinancialImpact.from_dict(snap.get("financial_impact") or {})
+        r_attr = tuple(AttributionRecord.from_dict(a) for a in (snap.get("attributions") or ()))
+        r_meta = dict(snap.get("metadata") or {})
+        snap_plan = DefensePlan.from_dict(snap["defensive_plan"]) if snap.get("defensive_plan") else None
+    else:
+        # Delta fallback for legacy RevisionEntries lacking state_snapshot
+        r_status = incident.status
+        r_cov = incident.coverage
+        r_vecs = incident.attack_vectors
+        r_fin = incident.financial_impact
+        r_attr = incident.attributions
+        r_meta = dict(incident.metadata)
+        snap_plan = None
+
+        future_revs = [r for r in ordered_revs if r.timestamp_ts > t]
+        # Walk backwards over future revisions using {"from": ..., "to": ...}
+        for rev in reversed(future_revs):
+            st_chg = rev.changes.get("status")
+            if isinstance(st_chg, Mapping) and "from" in st_chg:
+                r_status = str(st_chg["from"])
+            cov_chg = rev.changes.get("coverage_status")
+            if isinstance(cov_chg, Mapping) and "from" in cov_chg:
+                r_cov = CoverageSummary(
+                    status=str(cov_chg["from"]),
+                    blocks_attempted=r_cov.blocks_attempted,
+                    blocks_observed=r_cov.blocks_observed,
+                    blocks_failed=r_cov.blocks_failed,
+                    gaps=r_cov.gaps,
+                )
+            fin_chg = rev.changes.get("financial_impact")
+            if isinstance(fin_chg, Mapping):
+                r_fin = FinancialImpact(
+                    confirmed_loss_usd_exact=fin_chg.get("from_confirmed_loss_usd", r_fin.confirmed_loss_usd_exact),
+                    uncertain_exposure_usd_exact=r_fin.uncertain_exposure_usd_exact,
+                    recovered_usd_exact=fin_chg.get("from_recovered_usd", r_fin.recovered_usd_exact),
+                    native_amounts=r_fin.native_amounts,
+                    accounting_conventions=r_fin.accounting_conventions,
+                    uncertainty_notes=r_fin.uncertainty_notes,
+                )
+        # Apply kept revisions forward where explicit string/dict values exist
+        for rev in kept_revs:
+            st_chg = rev.changes.get("status")
+            if isinstance(st_chg, str) and st_chg in INCIDENT_STATUSES:
+                r_status = st_chg
+            elif isinstance(st_chg, Mapping) and "to" in st_chg and str(st_chg["to"]) in INCIDENT_STATUSES:
+                r_status = str(st_chg["to"])
+            cov_chg = rev.changes.get("coverage_status")
+            if isinstance(cov_chg, Mapping) and "to" in cov_chg:
+                r_cov = CoverageSummary(
+                    status=str(cov_chg["to"]),
+                    blocks_attempted=r_cov.blocks_attempted,
+                    blocks_observed=r_cov.blocks_observed,
+                    blocks_failed=r_cov.blocks_failed,
+                    gaps=r_cov.gaps,
+                )
+            fin_chg = rev.changes.get("financial_impact")
+            if isinstance(fin_chg, Mapping):
+                r_fin = FinancialImpact(
+                    confirmed_loss_usd_exact=fin_chg.get("to_confirmed_loss_usd", r_fin.confirmed_loss_usd_exact),
+                    uncertain_exposure_usd_exact=r_fin.uncertain_exposure_usd_exact,
+                    recovered_usd_exact=fin_chg.get("to_recovered_usd", r_fin.recovered_usd_exact),
+                    native_amounts=r_fin.native_amounts,
+                    accounting_conventions=r_fin.accounting_conventions,
+                    uncertainty_notes=r_fin.uncertainty_notes,
+                )
+
+    kept_ev_ids = {e.evidence_id for e in kept_ev}
+    if snap_plan is not None:
+        # Check if any action evidence_basis references a pruned future evidence ID
+        pruned_ids = {e.evidence_id for e in incident.evidence if e.evidence_id not in kept_ev_ids}
+        leaks_future_ev = bool(
+            pruned_ids
+            and any(
+                any(ref in pruned_ids for ref in act.evidence_basis)
+                for act in snap_plan.actions
+            )
+        )
+        r_plan = (
+            recommend_defenses(
+                r_vecs,
+                context={
+                    "incident_id": incident.incident_id,
+                    "protocol": incident.protocol,
+                    "chain": incident.chain,
+                    "status": r_status,
+                    "has_coverage_gap": r_cov.has_gaps,
+                    "evidence_refs": [e.evidence_id for e in kept_ev],
+                },
+            )
+            if leaks_future_ev
+            else snap_plan
+        )
+    else:
+        r_plan = recommend_defenses(
+            r_vecs,
+            context={
+                "incident_id": incident.incident_id,
+                "protocol": incident.protocol,
+                "chain": incident.chain,
+                "status": r_status,
+                "has_coverage_gap": r_cov.has_gaps,
+                "evidence_refs": [e.evidence_id for e in kept_ev],
+            },
+        )
+
+    body = _record_body_dict(
+        schema_version=incident.schema_version,
+        incident_id=incident.incident_id,
+        title=incident.title,
+        protocol=incident.protocol,
+        chain=incident.chain,
+        status=r_status,
+        first_observed_at=incident.first_observed_at,
+        first_observed_ts=incident.first_observed_ts,
+        first_observed_block=incident.first_observed_block,
+        provenance=incident.provenance,
+        coverage=r_cov,
+        attack_vectors=r_vecs,
+        financial_impact=r_fin,
+        evidence=kept_ev,
+        attributions=r_attr,
+        defensive_plan=r_plan,
+        revisions=kept_revs,
+        metadata=r_meta,
+        event_fingerprint=incident.event_fingerprint,
+    )
+    return IncidentRecord(
+        schema_version=incident.schema_version,
+        incident_id=incident.incident_id,
+        title=incident.title,
+        protocol=incident.protocol,
+        chain=incident.chain,
+        status=r_status,
+        first_observed_at=incident.first_observed_at,
+        first_observed_ts=incident.first_observed_ts,
+        first_observed_block=incident.first_observed_block,
+        provenance=incident.provenance,
+        coverage=r_cov,
+        attack_vectors=r_vecs,
+        financial_impact=r_fin,
+        evidence=kept_ev,
+        attributions=r_attr,
+        defensive_plan=r_plan,
+        revisions=kept_revs,
+        record_sha256=sha256_hex(body),
+        metadata=r_meta,
+        event_fingerprint=incident.event_fingerprint,
     )
 
 
@@ -842,6 +1360,10 @@ def incident_from_watchdog_alert(
     *,
     incident_id: str | None = None,
     title: str | None = None,
+    provenance: str | None = None,
+    preset_id: str | None = None,
+    provider_url: str | None = None,
+    trusted_runtime_verification: bool = False,
 ) -> IncidentRecord:
     """Adapt a ``WatchdogAlert`` instance or dict into an ``IncidentRecord`` (v2)."""
     data = alert.to_dict() if hasattr(alert, "to_dict") else dict(alert)
@@ -851,11 +1373,52 @@ def incident_from_watchdog_alert(
     features = data.get("features") or {}
     pin = str(data.get("alertSha256") or sha256_hex(data))
 
-    chain = str(dep.get("chain") or _CHAIN_ID_TO_NAME.get(int(dep.get("chain_id", 1)), "ethereum")).lower()
+    chain_id = int(dep.get("chain_id", 1))
+    chain = str(dep.get("chain") or _CHAIN_ID_TO_NAME.get(chain_id, "ethereum")).lower()
     block_ts = int(dep.get("block_timestamp") or ts_from_iso_utc(utc_now_iso()))
     block_num = int(dep["block_number"]) if dep.get("block_number") is not None else None
     contract_addr = str(dep.get("contract_address") or "").lower()
     tx_hash = str(dep.get("tx_hash") or "").lower()
+    code_sha256 = str(features.get("code_sha256") or "").lower()
+    eff_provider = provider_url or dep.get("provider_url") or dep.get("rpc_provider")
+    eff_preset_id = preset_id or data.get("preset_id") or dep.get("preset_id")
+
+    meta: dict[str, Any] = {
+        "source_alert_sha256": pin,
+        "contract_address": contract_addr,
+        "deployer": dep.get("deployer"),
+        "tx_hash": tx_hash,
+        "chain_id": chain_id,
+    }
+    if eff_provider:
+        meta["provider_url"] = str(eff_provider)
+    if eff_preset_id:
+        meta["preset_id"] = str(eff_preset_id)
+        meta["is_preset"] = True
+    if data.get("is_synthetic") is True or dep.get("is_synthetic") is True:
+        meta["is_synthetic"] = True
+
+    if is_preset_or_synthetic_metadata(meta):
+        resolved_provenance = "synthetic_fixture"
+    elif provenance is not None:
+        resolved_provenance = provenance
+    elif trusted_runtime_verification and block_num is not None and (tx_hash.startswith("0x") or eff_provider):
+        resolved_provenance = "live_observed"
+    else:
+        resolved_provenance = "user_submitted_unverified"
+
+    fp_kwargs: dict[str, str | None] = {}
+    if eff_preset_id:
+        fp_kwargs["preset_id"] = str(eff_preset_id)
+    if tx_hash:
+        fp_kwargs["tx_hash"] = tx_hash
+    if contract_addr:
+        fp_kwargs["contract_address"] = contract_addr
+    if code_sha256:
+        fp_kwargs["bytecode_sha256"] = code_sha256
+    if not fp_kwargs:
+        fp_kwargs["bytecode_sha256"] = pin
+    event_fp = compute_event_fingerprint("watchdog_deployment", chain, **fp_kwargs)
 
     matched_protocols = list(triage.get("matched_protocols") or ())
     if deep and deep.get("target_protocols"):
@@ -870,22 +1433,29 @@ def incident_from_watchdog_alert(
     inc_title = title or f"Watchdog {label} deployment alert on {protocol} ({chain})"
     obs_iso = iso_utc_from_ts(block_ts)
 
+    deploy_ev_data: dict[str, Any] = {
+        "contract_address": contract_addr,
+        "deployer": dep.get("deployer"),
+        "tx_hash": tx_hash,
+        "block_number": block_num,
+        "chain_id": chain_id,
+        "code_sha256": features.get("code_sha256"),
+        "alert_sha256": pin,
+    }
+    if eff_provider:
+        deploy_ev_data["provider_url"] = str(eff_provider)
+    if trusted_runtime_verification and resolved_provenance in OPERATIONAL_PROVENANCES:
+        deploy_ev_data["observation_verified_by_runtime"] = True
+
     ev_items: list[EvidenceItem] = [
         EvidenceItem(
             evidence_id=f"{inc_id}-ev-deploy",
             kind="watchdog_deployment",
-            fact_type="on_chain_fact",
+            fact_type="on_chain_fact" if resolved_provenance in OPERATIONAL_PROVENANCES else "static_observation",
             source=f"watchdog:{chain}:tx:{tx_hash}" if tx_hash else f"watchdog:{chain}",
             observed_at=obs_iso,
             summary=f"Contract {contract_addr} deployed by {dep.get('deployer', '')} at block {block_num}.",
-            data={
-                "contract_address": contract_addr,
-                "deployer": dep.get("deployer"),
-                "tx_hash": tx_hash,
-                "block_number": block_num,
-                "code_sha256": features.get("code_sha256"),
-                "alert_sha256": pin,
-            },
+            data=deploy_ev_data,
         ),
         EvidenceItem(
             evidence_id=f"{inc_id}-ev-triage",
@@ -935,17 +1505,13 @@ def incident_from_watchdog_alert(
         status=status,
         first_observed_ts=block_ts,
         first_observed_block=block_num,
-        provenance="live_watchdog",
+        provenance=resolved_provenance,
         coverage=cov,
         attack_vectors=vectors,
         evidence=ev_items,
-        metadata={
-            "source_alert_sha256": pin,
-            "contract_address": contract_addr,
-            "deployer": dep.get("deployer"),
-            "tx_hash": tx_hash,
-            "chain_id": dep.get("chain_id", 1),
-        },
+        metadata=meta,
+        event_fingerprint=event_fp,
+        trusted_runtime_verification=trusted_runtime_verification,
     )
 
 
@@ -956,6 +1522,8 @@ def incident_from_scan_report(
     title: str | None = None,
     protocol: str | None = None,
     observed_at: str | None = None,
+    provenance: str | None = None,
+    preset_id: str | None = None,
 ) -> IncidentRecord:
     """Adapt a ``ScanReport`` instance or scan-report/1 dict into an ``IncidentRecord``."""
     data = report.to_dict() if hasattr(report, "to_dict") else dict(report)
@@ -965,6 +1533,28 @@ def incident_from_scan_report(
     target = str(data.get("target") or "unknown-target")
     proto = protocol or target
     obs_iso = observed_at or utc_now_iso()
+    eff_preset_id = preset_id or data.get("preset_id")
+
+    meta: dict[str, Any] = {"source_report_sha256": pin, "target": target, "chain_id": chain_id}
+    if eff_preset_id:
+        meta["preset_id"] = str(eff_preset_id)
+        meta["is_preset"] = True
+    if data.get("is_synthetic") is True:
+        meta["is_synthetic"] = True
+
+    if is_preset_or_synthetic_metadata(meta):
+        resolved_provenance = "synthetic_fixture"
+    elif provenance is not None:
+        resolved_provenance = provenance
+    else:
+        resolved_provenance = "user_submitted_unverified"
+
+    event_fp = compute_event_fingerprint(
+        "source_scan",
+        chain,
+        source_sha256=pin,
+        preset_id=str(eff_preset_id) if eff_preset_id else None,
+    )
 
     vectors = assess_from_scanner(data)
     findings = list(data.get("findings") or ())
@@ -1005,14 +1595,15 @@ def incident_from_scan_report(
         status=status,
         first_observed_at=obs_iso,
         first_observed_block=None,
-        provenance="static_scan",
+        provenance=resolved_provenance,
         coverage=CoverageSummary(status="complete", blocks_attempted=0, blocks_observed=0, blocks_failed=0),
         attack_vectors=vectors,
         evidence=ev_items,
         financial_impact=FinancialImpact(
             uncertainty_notes=("Static scan does not measure realized on-chain loss.",),
         ),
-        metadata={"source_report_sha256": pin, "target": target, "chain_id": chain_id},
+        metadata=meta,
+        event_fingerprint=event_fp,
     )
 
 
@@ -1026,6 +1617,10 @@ def incident_from_trace_summary(
     confirmed_loss_usd_exact: str = "0.00",
     recovered_usd_exact: str = "0.00",
     vector_hints: Sequence[str] = (),
+    provenance: str | None = None,
+    preset_id: str | None = None,
+    provider_url: str | None = None,
+    trusted_runtime_verification: bool = False,
 ) -> IncidentRecord:
     """Adapt a ``dual-trace-report/1`` dict into an ``IncidentRecord`` (v2)."""
     data = dict(report)
@@ -1039,6 +1634,33 @@ def incident_from_trace_summary(
     fifo = dict(methods.get("fifo") or {})
     haircut = dict(methods.get("haircut") or {})
     obs_iso = observed_at or utc_now_iso()
+    eff_preset_id = preset_id or data.get("preset_id")
+
+    meta: dict[str, Any] = {"source_trace_sha256": pin, "chain_id": chain_id, "asset": asset}
+    if eff_preset_id:
+        meta["preset_id"] = str(eff_preset_id)
+        meta["is_preset"] = True
+    if provider_url:
+        meta["provider_url"] = str(provider_url)
+    if data.get("is_synthetic") is True:
+        meta["is_synthetic"] = True
+
+    if is_preset_or_synthetic_metadata(meta):
+        resolved_provenance = "synthetic_fixture"
+    elif provenance is not None:
+        resolved_provenance = provenance
+    elif trusted_runtime_verification and provider_url:
+        resolved_provenance = "live_observed"
+    else:
+        resolved_provenance = "user_submitted_unverified"
+
+    slice_pin = str(data.get("sliceSha256") or "").strip()
+    event_fp = compute_event_fingerprint(
+        "trace_bundle",
+        chain,
+        source_sha256=slice_pin or pin,
+        preset_id=str(eff_preset_id) if eff_preset_id else None,
+    )
 
     inc_id = incident_id or f"trace-{chain}-{pin[:12]}"
     inc_title = title or f"Dual-accounting trace for {protocol} ({asset} on {chain})"
@@ -1092,23 +1714,30 @@ def incident_from_trace_summary(
         uncertainty_notes=("USD valuation requires external price feed pinned to incident timestamp.",) if confirmed_loss_usd_exact == "0.00" else (),
     )
 
+    ev_data: dict[str, Any] = {
+        "report_sha256": pin,
+        "slice_sha256": data.get("sliceSha256"),
+        "seed_principal_raw": seed_raw,
+        "conserved": conserved,
+        "chain_id": chain_id,
+        "label_sources": list(data.get("labelSources") or ()),
+    }
+    if provider_url:
+        ev_data["provider_url"] = str(provider_url)
+    if trusted_runtime_verification and resolved_provenance in OPERATIONAL_PROVENANCES:
+        ev_data["observation_verified_by_runtime"] = True
+
     ev = EvidenceItem(
         evidence_id=f"{inc_id}-ev-trace",
         kind="dual_accounting_report",
-        fact_type="on_chain_fact",
+        fact_type="on_chain_fact" if resolved_provenance in OPERATIONAL_PROVENANCES else "static_observation",
         source=f"tracer:dual-trace-report/1:{pin[:12]}",
         observed_at=obs_iso,
         summary=(
             f"Dual FIFO/Haircut trace on {chain} ({asset}): seed_raw={seed_raw}, "
             f"conserved={conserved}, fifo_labeled={fifo.get('labeledTerminalShareDecimal')}."
         ),
-        data={
-            "report_sha256": pin,
-            "slice_sha256": data.get("sliceSha256"),
-            "seed_principal_raw": seed_raw,
-            "conserved": conserved,
-            "label_sources": list(data.get("labelSources") or ()),
-        },
+        data=ev_data,
     )
 
     return build_incident_record(
@@ -1119,10 +1748,12 @@ def incident_from_trace_summary(
         status="investigating",
         first_observed_at=obs_iso,
         first_observed_block=None,
-        provenance="trace_intake",
+        provenance=resolved_provenance,
         coverage=cov,
         attack_vectors=vectors,
         financial_impact=fin,
         evidence=(ev,),
-        metadata={"source_trace_sha256": pin, "chain_id": chain_id, "asset": asset},
+        metadata=meta,
+        event_fingerprint=event_fp,
+        trusted_runtime_verification=trusted_runtime_verification,
     )

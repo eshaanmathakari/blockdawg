@@ -749,6 +749,24 @@ class ContextualVerifier:
             if "funder_history_unavailable" not in uncertainty:
                 uncertainty.append("funder_history_unavailable")
 
+        established_ctx = bool(triage.established_deployer_context)
+        calibration_note = triage.live_mainnet_calibration_note
+        if not established_ctx and event.deployer_nonce is not None and event.deployer_nonce >= 10 and (
+            features.matched_flashloan_selectors
+            or (event.deploy_status == 1 and features.code_size == 0 and features.creation_size > 100)
+            or features.has_selfdestruct
+            or features.has_create2
+        ):
+            established_ctx = True
+            calibration_note = (
+                f"Established deployer wallet (nonce={event.deployer_nonce} >= 10) deployed "
+                f"flash-loan/constructor bytecode; live Ethereum mainnet 50-block calibration "
+                f"observed 4/13 real deployments from nonce 13-101 wallets consistent with "
+                f"MEV/arbitrage bots. Score is NOT suppressed; verify intent manually."
+            )
+        if established_ctx and "established_deployer_context" not in uncertainty:
+            uncertainty.append("established_deployer_context")
+
         # Update confidence gently based on contextual evidence (never jumping to 1.0).
         conf = triage.confidence if triage.confidence > 0 else min(0.95, max(0.05, final_score / 100.0))
         if any(s.code == "MIXER_FUNDED_DEPLOYER" for s in funding_signals):
@@ -771,6 +789,8 @@ class ContextualVerifier:
             uncertainty_reasons=tuple(uncertainty),
             attack_vectors=triage.attack_vectors,
             defensible_actions=triage.defensible_actions,
+            established_deployer_context=established_ctx,
+            live_mainnet_calibration_note=calibration_note,
         )
 
 

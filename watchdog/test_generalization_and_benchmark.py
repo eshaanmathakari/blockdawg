@@ -220,5 +220,108 @@ class TestMultiVectorGeneralization(unittest.TestCase):
         self.assertIsNotNone(m["precision"])
 
 
+class TestPhase06ProvenanceAndCalibration(unittest.TestCase):
+    def test_offline_benchmark_provenance_classes_and_warnings(self) -> None:
+        summary = run_benchmark_summary()
+        self.assertEqual(summary["status"], "ok")
+        self.assertEqual(summary["evidence_classification"], "reconstructed_and_synthetic_fixtures_only")
+        self.assertFalse(summary["demonstrates_real_world_accuracy"])
+        self.assertIn("reconstructed bytecode stubs", summary["representation_warning"])
+        self.assertIn("NOT as demonstrated real-world historical detection accuracy", summary["representation_warning"])
+
+        self.assertEqual(summary["failed_cases"], [])
+        self.assertEqual(summary["skipped_cases"], [])
+        self.assertEqual(len(summary["unavailable_checks"]), 3)
+        unavailable_names = {c["check"] for c in summary["unavailable_checks"]}
+        self.assertEqual(
+            unavailable_names,
+            {"archive_rpc_bytecode_fetch", "routescan_funder_history", "anvil_fork_state_probe"},
+        )
+
+        by_class = summary["by_provenance_class"]
+        self.assertEqual(set(by_class.keys()), {
+            "reconstructed_bytecode",
+            "synthetic_fixture",
+            "historical_verified",
+            "live_observed",
+        })
+        self.assertEqual(by_class["reconstructed_bytecode"]["total"], 3)
+        self.assertEqual(by_class["reconstructed_bytecode"]["attack_count"], 3)
+        self.assertEqual(by_class["synthetic_fixture"]["attack_count"], 8)
+        self.assertEqual(by_class["synthetic_fixture"]["benign_count"], 30)
+        self.assertEqual(by_class["historical_verified"]["total"], 0)
+        self.assertEqual(by_class["live_observed"]["total"], 0)
+
+        for row in summary["attacks"]:
+            self.assertFalse(row["independently_verified_onchain"])
+            if row["category"] == "historical_replay":
+                self.assertEqual(row["provenance_class"], "reconstructed_bytecode")
+            else:
+                self.assertEqual(row["provenance_class"], "synthetic_fixture")
+        for row in summary["normal_deployments"]:
+            self.assertEqual(row["provenance_class"], "synthetic_fixture")
+            self.assertFalse(row["independently_verified_onchain"])
+
+    def test_benchmark_surfaces_partial_and_total_evaluation_failures(self) -> None:
+        real_scorer = HeuristicDecisionModel()
+
+        class _FlakyScorer(HeuristicDecisionModel):
+            def score(self, event, features, *, as_of=None):
+                if event.block_number == 16817994:
+                    raise RuntimeError("boom on euler #1")
+                return real_scorer.score(event, features, as_of=as_of)
+
+        partial = run_replay_benchmark(live=False, _scorer=_FlakyScorer())
+        self.assertEqual(partial["status"], "degraded")
+        self.assertEqual(len(partial["failed_cases"]), 1)
+        self.assertEqual(partial["failed_cases"][0]["error_type"], "RuntimeError")
+        self.assertEqual(partial["metrics"]["failed_case_count"], 1)
+        self.assertLess(partial["metrics"]["coverage_availability"], 1.0)
+
+        class _AlwaysFailScorer(HeuristicDecisionModel):
+            def score(self, event, features, *, as_of=None):
+                raise RuntimeError("total scorer crash")
+
+        failed = run_replay_benchmark(live=False, _scorer=_AlwaysFailScorer())
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["metrics"]["overall_attack_recall"], None)
+        self.assertEqual(failed["metrics"]["precision"], None)
+        self.assertEqual(failed["metrics"]["brier_score"], None)
+        self.assertEqual(failed["metrics"]["failed_case_count"], 41)
+
+    def test_established_deployer_context_flags_without_suppressing_alerts(self) -> None:
+        # High-nonce (140) wallet deploying flash-loan callback + Uniswap V3 router
+        uni_v3_router = "e592427a0aece92de3edee1f18e0157c05861564"
+        code = "0x" + _push4("fa461e33") + _push4("414bf389") + _push20(uni_v3_router) + "6000f100"
+        event = _make_event(deployed=code, nonce=140)
+        features = extract_features(event.creation_bytecode, event.deployed_bytecode)
+        triage = score_deployment(event, features)
+        self.assertEqual(triage.label, "SUSPICIOUS")
+        self.assertEqual(triage.score, 55)  # NOT suppressed!
+        self.assertTrue(triage.established_deployer_context)
+        self.assertIn("established_deployer_context", triage.uncertainty_reasons)
+        self.assertIsNotNone(triage.live_mainnet_calibration_note)
+        self.assertIn("MEV/arbitrage bots", triage.live_mainnet_calibration_note)
+
+        # Fresh nonce-0 wallet MUST NOT receive established_deployer_context
+        fresh_triage = score_deployment(_make_event(deployed=code, nonce=0))
+        self.assertFalse(fresh_triage.established_deployer_context)
+        self.assertNotIn("established_deployer_context", fresh_triage.uncertainty_reasons)
+        self.assertIsNone(fresh_triage.live_mainnet_calibration_note)
+
+        # Propagates cleanly through ContextualVerifier
+        verifier = ContextualVerifier(
+            rpc_client=None,
+            index_fetch=lambda action, addr, start, end: ([], "empty", ""),
+            run_fork=False,
+        )
+        ctx = verifier.verify(event, features, triage)
+        self.assertTrue(ctx.established_deployer_context)
+        self.assertIn("established_deployer_context", ctx.uncertainty_reasons)
+        self.assertEqual(ctx.final_score, 55)
+        self.assertEqual(ctx.to_dict()["established_deployer_context"], True)
+        self.assertIsNotNone(ctx.to_dict()["live_mainnet_calibration_note"])
+
+
 if __name__ == "__main__":
     unittest.main()

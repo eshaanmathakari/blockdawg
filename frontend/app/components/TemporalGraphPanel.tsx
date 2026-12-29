@@ -111,15 +111,18 @@ export default function TemporalGraphPanel({
   incidentId,
   initialGraph,
   refreshKey = 0,
+  onAsOfChange,
 }: {
   incidentId: string;
   initialGraph: IncidentGraphResponse | null;
   refreshKey?: number;
+  onAsOfChange?: (asOfTs: number | null) => void;
 }) {
   const [graph, setGraph] = useState<IncidentGraphResponse | null>(initialGraph);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [timeline, setTimeline] = useState<number[]>(initialGraph?.timeline_timestamps || []);
+  const [allMilestones, setAllMilestones] = useState(initialGraph?.revision_milestones || []);
   const [selectedIndex, setSelectedIndex] = useState<number>(
     Math.max(0, (initialGraph?.timeline_timestamps?.length || 1) - 1),
   );
@@ -143,6 +146,7 @@ export default function TemporalGraphPanel({
     setGraph(initialGraph);
     const bounds = computeTimelineBounds(initialGraph.timeline_timestamps || []);
     setTimeline(bounds.sorted);
+    setAllMilestones(initialGraph.revision_milestones || []);
     setSelectedIndex(Math.max(0, bounds.sorted.length - 1));
     const incNode = initialGraph.snapshot.nodes.find((n) => n.node_type === "incident");
     setSelectedNodeId(incNode?.node_id || initialGraph.snapshot.nodes[0]?.node_id || null);
@@ -150,15 +154,16 @@ export default function TemporalGraphPanel({
   }, [initialGraph, refreshKey]);
 
   const loadAtTimestamp = useCallback(
-    async (ts: number) => {
+    async (ts: number, fullMaxTs?: number | null) => {
       setLoading(true);
       setError(null);
       try {
         const res = await fetchIncidentGraph(incidentId, ts);
         setGraph(res);
-        if (res.timeline_timestamps?.length) {
-          const bounds = computeTimelineBounds(res.timeline_timestamps);
-          setTimeline(bounds.sorted);
+        // Notify parent so Incident detail & Investigator brief also scrub strictly <= as_of
+        if (onAsOfChange) {
+          const isLatest = typeof fullMaxTs === "number" && ts >= fullMaxTs;
+          onAsOfChange(isLatest ? null : ts);
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -166,14 +171,15 @@ export default function TemporalGraphPanel({
         setLoading(false);
       }
     },
-    [incidentId],
+    [incidentId, onAsOfChange],
   );
 
   const handleStep = (index: number) => {
     if (timeline.length === 0) return;
     const clamped = Math.max(0, Math.min(timeline.length - 1, index));
     setSelectedIndex(clamped);
-    void loadAtTimestamp(timeline[clamped]);
+    const fullMax = timeline[timeline.length - 1] ?? null;
+    void loadAtTimestamp(timeline[clamped], fullMax);
   };
 
   useEffect(() => {
@@ -185,7 +191,8 @@ export default function TemporalGraphPanel({
           setPlaying(false);
           return prev;
         }
-        void loadAtTimestamp(timeline[next]);
+        const fullMax = timeline[timeline.length - 1] ?? null;
+        void loadAtTimestamp(timeline[next], fullMax);
         return next;
       });
     }, 1100);
@@ -347,14 +354,15 @@ export default function TemporalGraphPanel({
               </div>
             </div>
 
-            {graph?.revision_milestones && graph.revision_milestones.length > 0 && (
+            {allMilestones.length > 0 && (
               <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                 <span className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
                   Milestones:
                 </span>
-                {graph.revision_milestones.map((ms) => {
+                {allMilestones.map((ms) => {
                   const mTs = getMilestoneTs(ms);
                   const isActive = mTs !== null && activeTs === mTs;
+                  const isFutureOfSlice = mTs !== null && activeTs !== null && mTs > activeTs;
                   return (
                     <button
                       key={ms.revision_id}
@@ -364,13 +372,18 @@ export default function TemporalGraphPanel({
                         setPlaying(false);
                         const idx = timeline.findIndex((t) => t >= mTs);
                         if (idx >= 0) setSelectedIndex(idx);
-                        void loadAtTimestamp(mTs);
+                        const fullMax = timeline[timeline.length - 1] ?? null;
+                        void loadAtTimestamp(mTs, fullMax);
                       }}
-                      title={ms.reason || ms.timestamp_iso || String(ms.timestamp)}
+                      title={
+                        ms.reason || ms.timestamp_iso || String(ms.timestamp)
+                      }
                       className={`rounded border px-2 py-0.5 font-mono text-[10px] transition ${
                         isActive
                           ? "border-sky-400/60 bg-sky-500/20 text-sky-200"
-                          : "border-slate-700/80 bg-slate-900/70 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+                          : isFutureOfSlice
+                            ? "border-slate-800/80 bg-slate-950/60 text-slate-500 hover:border-slate-600 hover:text-slate-300"
+                            : "border-slate-700/80 bg-slate-900/70 text-slate-400 hover:border-slate-600 hover:text-slate-200"
                       }`}
                     >
                       {ms.revision_id}

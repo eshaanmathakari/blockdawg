@@ -88,6 +88,13 @@ DEFAULT_NORMAL_BLOCK_END = 16817979  # 20 real mainnet blocks prior to Euler exp
 ASSUMED_MAINNET_DEPLOYMENTS_PER_DAY = 2500
 AVG_ETHEREUM_BLOCK_SECONDS = 12
 
+PROVENANCE_CLASSES: tuple[str, ...] = (
+    "reconstructed_bytecode",
+    "synthetic_fixture",
+    "historical_verified",
+    "live_observed",
+)
+
 
 def _push4(sel_hex: str) -> str:
     return "63" + sel_hex.removeprefix("0x").lower()
@@ -165,11 +172,23 @@ def _summarize_alert(alert: WatchdogAlert, extra: dict[str, Any] | None = None) 
         "registry_cutoff_date": reg_audit["cutoff_date"],
         "registry_protocols_excluded": reg_audit["protocols_excluded"],
         "registry_funders_excluded": reg_audit["funders_excluded"],
+        "established_deployer_context": (
+            alert.deep.established_deployer_context
+            if alert.deep is not None
+            else alert.triage.established_deployer_context
+        ),
+        "live_mainnet_calibration_note": (
+            alert.deep.live_mainnet_calibration_note
+            if alert.deep is not None
+            else alert.triage.live_mainnet_calibration_note
+        ),
         "summary": alert.deep.summary if alert.deep is not None else None,
         "alert_sha256": alert.alert_sha256,
     }
     if extra:
         row.update(extra)
+    row.setdefault("provenance_class", "synthetic_fixture")
+    row.setdefault("independently_verified_onchain", False)
     return row
 
 
@@ -257,6 +276,8 @@ def _offline_fixtures() -> tuple[list[tuple[dict[str, Any], DeploymentEvent]], l
             {
                 "incident": HISTORICAL_ATTACKS[0]["incident"],
                 "category": "historical_replay",
+                "provenance_class": "reconstructed_bytecode",
+                "independently_verified_onchain": False,
                 "exploit_block": HISTORICAL_ATTACKS[0]["exploit_block"],
                 "note": HISTORICAL_ATTACKS[0]["note"],
             },
@@ -279,6 +300,8 @@ def _offline_fixtures() -> tuple[list[tuple[dict[str, Any], DeploymentEvent]], l
             {
                 "incident": HISTORICAL_ATTACKS[1]["incident"],
                 "category": "historical_replay",
+                "provenance_class": "reconstructed_bytecode",
+                "independently_verified_onchain": False,
                 "exploit_block": HISTORICAL_ATTACKS[1]["exploit_block"],
                 "note": HISTORICAL_ATTACKS[1]["note"],
             },
@@ -301,6 +324,8 @@ def _offline_fixtures() -> tuple[list[tuple[dict[str, Any], DeploymentEvent]], l
             {
                 "incident": HISTORICAL_ATTACKS[2]["incident"],
                 "category": "historical_replay",
+                "provenance_class": "reconstructed_bytecode",
+                "independently_verified_onchain": False,
                 "exploit_block": HISTORICAL_ATTACKS[2]["exploit_block"],
                 "note": HISTORICAL_ATTACKS[2]["note"],
             },
@@ -433,6 +458,8 @@ def _offline_fixtures() -> tuple[list[tuple[dict[str, Any], DeploymentEvent]], l
                 {
                     "incident": name,
                     "category": "generalization_synthetic",
+                    "provenance_class": "synthetic_fixture",
+                    "independently_verified_onchain": False,
                     "expected_vector": expected_vec,
                     "exploit_block": None,
                     "note": "Out-of-distribution synthetic fixture using unknown non-registry addresses.",
@@ -630,6 +657,61 @@ def _compute_brier_score(pairs: list[tuple[float, float]]) -> float | None:
     return round(mse, 4)
 
 
+def _build_by_provenance_class(
+    attack_results: list[dict[str, Any]],
+    normal_results: list[dict[str, Any]],
+    threshold_rank: int,
+    susp_rank: int,
+) -> dict[str, dict[str, int]]:
+    out: dict[str, dict[str, int]] = {
+        cls: {
+            "total": 0,
+            "attack_count": 0,
+            "benign_count": 0,
+            "flagged_count": 0,
+            "suspicious_or_critical_count": 0,
+        }
+        for cls in PROVENANCE_CLASSES
+    }
+    for row in attack_results:
+        cls = str(row.get("provenance_class") or "synthetic_fixture")
+        if cls not in out:
+            out[cls] = {
+                "total": 0,
+                "attack_count": 0,
+                "benign_count": 0,
+                "flagged_count": 0,
+                "suspicious_or_critical_count": 0,
+            }
+        bucket = out[cls]
+        bucket["total"] += 1
+        bucket["attack_count"] += 1
+        r = verdict_rank(row["final_label"])
+        if r >= threshold_rank:
+            bucket["flagged_count"] += 1
+        if r >= susp_rank:
+            bucket["suspicious_or_critical_count"] += 1
+    for row in normal_results:
+        cls = str(row.get("provenance_class") or "synthetic_fixture")
+        if cls not in out:
+            out[cls] = {
+                "total": 0,
+                "attack_count": 0,
+                "benign_count": 0,
+                "flagged_count": 0,
+                "suspicious_or_critical_count": 0,
+            }
+        bucket = out[cls]
+        bucket["total"] += 1
+        bucket["benign_count"] += 1
+        r = verdict_rank(row["final_label"])
+        if r >= threshold_rank:
+            bucket["flagged_count"] += 1
+        if r >= susp_rank:
+            bucket["suspicious_or_critical_count"] += 1
+    return out
+
+
 def run_replay_benchmark(
     *,
     live: bool = False,
@@ -641,43 +723,115 @@ def run_replay_benchmark(
     rpc_url: str | None = None,
     alert_threshold: str = "WATCH",
     assumed_deployments_per_day: int = ASSUMED_MAINNET_DEPLOYMENTS_PER_DAY,
+    _scorer: HeuristicDecisionModel | None = None,
 ) -> dict[str, Any]:
     """Run the unbiased, strict time-bounded attack + benign replay benchmark."""
     started = time.monotonic()
-    scorer = HeuristicDecisionModel()
+    scorer = _scorer if _scorer is not None else HeuristicDecisionModel()
     attack_results: list[dict[str, Any]] = []
     normal_results: list[dict[str, Any]] = []
     errors: list[str] = []
+    failed_cases: list[dict[str, Any]] = []
+    skipped_cases: list[dict[str, Any]] = []
+    unavailable_checks: list[dict[str, Any]] = []
     gaps: list[CoverageGap] = []
     items_attempted = 0
     items_failed = 0
 
     if not live:
+        unavailable_checks.extend(
+            [
+                {
+                    "check": "archive_rpc_bytecode_fetch",
+                    "status": "unavailable_offline",
+                    "reason": "Offline benchmark mode uses reconstructed/synthetic fixtures, not live archive RPC bytecode.",
+                },
+                {
+                    "check": "routescan_funder_history",
+                    "status": "unavailable_offline",
+                    "reason": "Offline benchmark mode does not query external funder-history APIs.",
+                },
+                {
+                    "check": "anvil_fork_state_probe",
+                    "status": "unavailable_offline",
+                    "reason": "Offline benchmark mode does not execute local Anvil fork state probes.",
+                },
+            ]
+        )
         fixtures, normal_events = _offline_fixtures()
         # Same exact evaluation path for BOTH attack and benign deployments (strict parity!).
         for meta, event in fixtures:
             items_attempted += 1
-            alert = evaluate_event(
-                event,
-                scorer=scorer,
-                verifier=None,
-                deep_threshold=deep_threshold,
-                deep_all=deep_all,
-                as_of=event.block_timestamp,
-            )
-            attack_results.append(_summarize_alert(alert, dict(meta)))
+            case_id = str(meta.get("incident") or event.tx_hash)
+            try:
+                alert = evaluate_event(
+                    event,
+                    scorer=scorer,
+                    verifier=None,
+                    deep_threshold=deep_threshold,
+                    deep_all=deep_all,
+                    as_of=event.block_timestamp,
+                )
+                attack_results.append(_summarize_alert(alert, dict(meta)))
+            except Exception as exc:
+                items_failed += 1
+                msg = f"attack {case_id}: {type(exc).__name__}: {exc}"
+                errors.append(msg)
+                failed_cases.append(
+                    {
+                        "case_id": case_id,
+                        "kind": "attack",
+                        "provenance_class": meta.get("provenance_class", "synthetic_fixture"),
+                        "stage": "evaluate_event",
+                        "error_type": type(exc).__name__,
+                        "error_message": str(exc)[:300],
+                    }
+                )
         for event in normal_events:
             items_attempted += 1
-            alert = evaluate_event(
-                event,
-                scorer=scorer,
-                verifier=None,
-                deep_threshold=deep_threshold,
-                deep_all=deep_all,
-                as_of=event.block_timestamp,
-            )
-            normal_results.append(_summarize_alert(alert, {"category": "benign_control"}))
+            case_id = event.tx_hash
+            try:
+                alert = evaluate_event(
+                    event,
+                    scorer=scorer,
+                    verifier=None,
+                    deep_threshold=deep_threshold,
+                    deep_all=deep_all,
+                    as_of=event.block_timestamp,
+                )
+                normal_results.append(
+                    _summarize_alert(
+                        alert,
+                        {
+                            "category": "benign_control",
+                            "provenance_class": "synthetic_fixture",
+                            "independently_verified_onchain": False,
+                        },
+                    )
+                )
+            except Exception as exc:
+                items_failed += 1
+                msg = f"benign {case_id}: {type(exc).__name__}: {exc}"
+                errors.append(msg)
+                failed_cases.append(
+                    {
+                        "case_id": case_id,
+                        "kind": "benign_control",
+                        "provenance_class": "synthetic_fixture",
+                        "stage": "evaluate_event",
+                        "error_type": type(exc).__name__,
+                        "error_message": str(exc)[:300],
+                    }
+                )
         mode = "offline_benchmark"
+        evidence_classification = "reconstructed_and_synthetic_fixtures_only"
+        representation_warning = (
+            "WARNING: Offline benchmark metrics evaluate reconstructed bytecode stubs (Euler #1, Euler #2, Beanstalk) "
+            "and synthetic unseen fixtures — NOT live-fetched archive receipts or real-world mainnet traffic. "
+            "Use these numbers ONLY to verify deterministic heuristic behavior, chronological anti-leakage, and "
+            "threshold parity, NOT as demonstrated real-world historical detection accuracy."
+        )
+        demonstrates_real_world_accuracy = False
     else:
         rpc_urls = [rpc_url] if rpc_url else None
         adapter = EvmChainAdapter(chain=chain, rpc_urls=rpc_urls)
@@ -687,50 +841,54 @@ def run_replay_benchmark(
             run_fork=False,
         )
         mode = "live_archive_rpc"
+        unavailable_checks.append(
+            {
+                "check": "anvil_fork_state_probe",
+                "status": "disabled",
+                "reason": "run_fork=False in live replay benchmark (contextual balance/funder checks only).",
+            }
+        )
 
         # Strict threshold parity: identical deep_threshold & deep_all for attacks AND normal blocks!
         for spec in HISTORICAL_ATTACKS:
             items_attempted += 1
+            case_id = str(spec["incident"])
             try:
                 event = adapter.get_tx_deployment(spec["tx_hash"])
             except Exception as exc:
                 items_failed += 1
-                errors.append(f"attack {spec['tx_hash']}: {type(exc).__name__}: {exc}")
+                msg = f"attack {spec['tx_hash']}: {type(exc).__name__}: {exc}"
+                errors.append(msg)
+                failed_cases.append(
+                    {
+                        "case_id": case_id,
+                        "tx_hash": spec["tx_hash"],
+                        "kind": "historical_attack",
+                        "provenance_class": "historical_verified",
+                        "stage": "get_tx_deployment",
+                        "error_type": type(exc).__name__,
+                        "error_message": str(exc)[:300],
+                    }
+                )
                 continue
             gaps.extend(adapter.last_gaps)
             if event is None:
                 items_failed += 1
-                errors.append(f"attack {spec['tx_hash']}: not found or not a contract creation")
-                continue
-            alert = evaluate_event(
-                event,
-                scorer=scorer,
-                verifier=verifier,
-                deep_threshold=deep_threshold,
-                deep_all=deep_all,
-                as_of=event.block_timestamp,
-            )
-            attack_results.append(
-                _summarize_alert(
-                    alert,
+                msg = f"attack {spec['tx_hash']}: not found or not a contract creation"
+                errors.append(msg)
+                failed_cases.append(
                     {
-                        "incident": spec["incident"],
-                        "category": "historical_replay",
-                        "exploit_block": spec["exploit_block"],
-                        "note": spec["note"],
-                    },
+                        "case_id": case_id,
+                        "tx_hash": spec["tx_hash"],
+                        "kind": "historical_attack",
+                        "provenance_class": "historical_verified",
+                        "stage": "get_tx_deployment",
+                        "error_type": "DeploymentNotFound",
+                        "error_message": "not found or not a contract creation",
+                    }
                 )
-            )
-
-        for blk in range(normal_from, normal_to + 1):
-            items_attempted += 1
-            deployments, blk_gaps = adapter.get_block_deployments_with_coverage(blk)
-            gaps.extend(blk_gaps)
-            if not adapter.last_block_observed:
-                items_failed += 1
-                errors.append(f"block {blk}: failed to observe block")
                 continue
-            for event in deployments:
+            try:
                 alert = evaluate_event(
                     event,
                     scorer=scorer,
@@ -739,17 +897,120 @@ def run_replay_benchmark(
                     deep_all=deep_all,
                     as_of=event.block_timestamp,
                 )
-                normal_results.append(_summarize_alert(alert, {"category": "benign_mainnet"}))
+                attack_results.append(
+                    _summarize_alert(
+                        alert,
+                        {
+                            "incident": spec["incident"],
+                            "category": "historical_replay",
+                            "provenance_class": "historical_verified",
+                            "independently_verified_onchain": True,
+                            "exploit_block": spec["exploit_block"],
+                            "note": spec["note"],
+                        },
+                    )
+                )
+            except Exception as exc:
+                items_failed += 1
+                msg = f"attack {spec['tx_hash']}: {type(exc).__name__}: {exc}"
+                errors.append(msg)
+                failed_cases.append(
+                    {
+                        "case_id": case_id,
+                        "tx_hash": spec["tx_hash"],
+                        "kind": "historical_attack",
+                        "provenance_class": "historical_verified",
+                        "stage": "evaluate_event",
+                        "error_type": type(exc).__name__,
+                        "error_message": str(exc)[:300],
+                    }
+                )
+
+        for blk in range(normal_from, normal_to + 1):
+            items_attempted += 1
+            deployments, blk_gaps = adapter.get_block_deployments_with_coverage(blk)
+            gaps.extend(blk_gaps)
+            if not adapter.last_block_observed:
+                items_failed += 1
+                msg = f"block {blk}: failed to observe block"
+                errors.append(msg)
+                failed_cases.append(
+                    {
+                        "case_id": f"block:{blk}",
+                        "block_number": blk,
+                        "kind": "benign_block",
+                        "provenance_class": "live_observed",
+                        "stage": "get_block_deployments_with_coverage",
+                        "error_type": "BlockUnobserved",
+                        "error_message": "failed to observe block",
+                    }
+                )
+                continue
+            for event in deployments:
+                try:
+                    alert = evaluate_event(
+                        event,
+                        scorer=scorer,
+                        verifier=verifier,
+                        deep_threshold=deep_threshold,
+                        deep_all=deep_all,
+                        as_of=event.block_timestamp,
+                    )
+                    normal_results.append(
+                        _summarize_alert(
+                            alert,
+                            {
+                                "category": "benign_mainnet",
+                                "provenance_class": "live_observed",
+                                "independently_verified_onchain": True,
+                            },
+                        )
+                    )
+                except Exception as exc:
+                    msg = f"block {blk} tx {event.tx_hash}: {type(exc).__name__}: {exc}"
+                    errors.append(msg)
+                    failed_cases.append(
+                        {
+                            "case_id": event.tx_hash,
+                            "block_number": blk,
+                            "kind": "benign_mainnet",
+                            "provenance_class": "live_observed",
+                            "stage": "evaluate_event",
+                            "error_type": type(exc).__name__,
+                            "error_message": str(exc)[:300],
+                        }
+                    )
+
+        evidence_classification = (
+            "live_archive_rpc_verified" if not failed_cases else "partial_live_archive_rpc"
+        )
+        representation_warning = (
+            f"Live replay fetched {len(attack_results)} historical attack tx(s) and observed "
+            f"blocks {normal_from}..{normal_to} ({len(normal_results)} deployment(s)). "
+            "Small block windows are not statistically sufficient to bound long-term false-positive rates."
+        )
+        demonstrates_real_world_accuracy = False
 
     coverage = build_coverage_report(chain, items_attempted, items_failed, gaps)
     coverage_availability = (
         round((coverage.blocks_observed / coverage.blocks_attempted), 4)
         if coverage.blocks_attempted > 0
-        else 1.0
+        else None
     )
+
+    if items_attempted > 0 and coverage.blocks_observed == 0 and not attack_results and not normal_results:
+        status = "failed"
+    elif failed_cases or skipped_cases or errors or (live and coverage.coverage_status != "complete"):
+        status = "degraded"
+    else:
+        status = "ok"
 
     threshold_rank = verdict_rank(alert_threshold)
     susp_rank = verdict_rank("SUSPICIOUS")
+
+    by_provenance_class = _build_by_provenance_class(
+        attack_results, normal_results, threshold_rank, susp_rank
+    )
 
     hist_rows = [r for r in attack_results if r.get("category") == "historical_replay"]
     hist_pre_eligible = [r for r in hist_rows if r["timing_classification"] == "pre_exploit_early_warning"]
@@ -778,7 +1039,11 @@ def run_replay_benchmark(
 
     elapsed = round(time.monotonic() - started, 3)
     return {
+        "status": status,
         "mode": mode,
+        "evidence_classification": evidence_classification,
+        "demonstrates_real_world_accuracy": demonstrates_real_world_accuracy,
+        "representation_warning": representation_warning,
         "chain": chain,
         "scorer_id": scorer.scorer_id,
         "alert_threshold": alert_threshold,
@@ -796,6 +1061,7 @@ def run_replay_benchmark(
         "normal_block_window": [normal_from, normal_to] if live else None,
         "elapsed_seconds": elapsed,
         "coverage": coverage.to_dict(),
+        "by_provenance_class": by_provenance_class,
         "metrics": {
             "attack_count": len(attack_results),
             "attacks_flagged_at_threshold": tp,
@@ -837,15 +1103,22 @@ def run_replay_benchmark(
             "brier_score": brier_score,
             "coverage_availability": coverage_availability,
             "threshold_parity_verified": True,
+            "failed_case_count": len(failed_cases),
+            "skipped_case_count": len(skipped_cases),
+            "unavailable_check_count": len(unavailable_checks),
         },
         "limitations": [
-            "Offline benchmark uses compact bytecode reconstructions and synthetic unseen fixtures, not full live archive mempool traffic.",
+            "Offline benchmark uses reconstructed bytecode stubs and synthetic unseen fixtures, NOT live-fetched archive receipts or mempool traffic.",
             "Estimated false alarms per day extrapolates from the benchmark control suite using assumed_deployments_per_day.",
             "Post-exploit deployments (e.g., Euler #2 after exploit block) are excluded from pre-exploit early-warning recall.",
             "Contextual verification is observational (funding/balance checks) and does not prove exploitability.",
+            "Live Ethereum mainnet 50-block calibration found 4/13 real deployments from nonce 13-101 wallets look like MEV/arb bots; established_deployer_context flags these without suppressing alerts.",
         ],
         "attacks": attack_results,
         "normal_deployments": normal_results,
+        "failed_cases": failed_cases,
+        "skipped_cases": skipped_cases,
+        "unavailable_checks": unavailable_checks,
         "errors": errors,
     }
 

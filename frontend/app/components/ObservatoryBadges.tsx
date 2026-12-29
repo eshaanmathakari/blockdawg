@@ -1,10 +1,12 @@
 "use client";
 
 import {
+  AlertCircle,
   AlertTriangle,
   CheckCircle2,
   FlaskConical,
   History,
+  Radio,
   ShieldAlert,
   ShieldCheck,
   XCircle,
@@ -29,21 +31,28 @@ export function StatusBadge({ status }: { status: string | undefined }) {
 
 export function ProvenanceBadge({ provenance }: { provenance: string | undefined }) {
   const meta = getProvenanceMeta(provenance);
+  const title = meta.isOperational
+    ? `Operational evidence (${provenance}): verified by runtime or independent corroboration`
+    : meta.isSynthetic
+      ? `Synthetic fixture (${provenance}): demonstration/test case — excluded from operational metrics`
+      : meta.isUnverified
+        ? `User-submitted unverified (${provenance}): awaiting runtime or independent verification`
+        : provenance === "historical_verified"
+          ? "Historical incident verified against live archive RPC receipts"
+          : `Historical reconstruction (${provenance}): curated from public post-mortems, not live archive RPC`;
   return (
     <span
       className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${meta.badgeClass}`}
-      title={
-        meta.isHistorical
-          ? "Curated from documented public historical incident records"
-          : meta.isSynthetic
-            ? "Synthetic scenario created for verification and testing"
-            : `Source provenance: ${provenance}`
-      }
+      title={title}
     >
-      {meta.isHistorical ? (
-        <History size={11} className="shrink-0" />
+      {meta.isOperational ? (
+        <Radio size={11} className="shrink-0" />
       ) : meta.isSynthetic ? (
         <FlaskConical size={11} className="shrink-0" />
+      ) : meta.isUnverified ? (
+        <AlertCircle size={11} className="shrink-0" />
+      ) : meta.isHistorical ? (
+        <History size={11} className="shrink-0" />
       ) : null}
       {meta.label}
     </span>

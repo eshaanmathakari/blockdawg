@@ -2,9 +2,9 @@
 
 Covers all canonical attack vectors plus benign/false-alarm and novel-anomaly
 controls. Every item carries explicit provenance:
-  - ``historical_documented``: well-known public historical incidents with
+  - ``historical_reconstruction``: well-known public historical incidents with
     multi-revision timelines (initial report -> accounting update -> recovery/closure).
-  - ``synthetic_scenario``: clearly labeled deterministic test/benchmark fixtures
+  - ``synthetic_fixture``: clearly labeled deterministic test/benchmark fixtures
     (NEVER represented as live real-world hacks).
 
 All monetary values use exact integer/Decimal strings (never binary floats).
@@ -33,7 +33,7 @@ def _make_ronin_2022() -> IncidentRecord:
         status="investigating",
         first_observed_at="2022-03-23T15:30:00Z",
         first_observed_block=14442886,
-        provenance="historical_documented",
+        provenance="historical_reconstruction",
         coverage=CoverageSummary(
             status="partial",
             blocks_attempted=12,
@@ -158,7 +158,7 @@ def _make_beanstalk_2022() -> IncidentRecord:
         status="investigating",
         first_observed_at="2022-04-17T12:09:00Z",
         first_observed_block=14602790,
-        provenance="historical_documented",
+        provenance="historical_reconstruction",
         coverage=CoverageSummary(status="complete", blocks_attempted=4, blocks_observed=4, blocks_failed=0),
         attack_vectors=normalize_signals(
             ["flash_loan_voting", "emergency_execute_abuse", "quorum_bypass", "FLASHLOAN_CALLBACK"]
@@ -230,7 +230,7 @@ def _make_nomad_2022() -> IncidentRecord:
         status="investigating",
         first_observed_at="2022-08-01T21:32:00Z",
         first_observed_block=15259101,
-        provenance="historical_documented",
+        provenance="historical_reconstruction",
         coverage=CoverageSummary(status="complete", blocks_attempted=40, blocks_observed=40, blocks_failed=0),
         attack_vectors=normalize_signals(
             ["initializer_hijack", "zero_root_acceptance", "merkle_proof_bypass", "bridge_drain"]
@@ -302,7 +302,7 @@ def _make_mango_2022() -> IncidentRecord:
         status="confirmed",
         first_observed_at="2022-10-11T22:18:00Z",
         first_observed_block=155059200,
-        provenance="historical_documented",
+        provenance="historical_reconstruction",
         coverage=CoverageSummary(status="complete", blocks_attempted=5, blocks_observed=5, blocks_failed=0),
         attack_vectors=normalize_signals(
             ["spot_price_oracle", "low_liquidity_mark_price", "price_skew_collateral_borrow"]
@@ -369,7 +369,7 @@ def _make_euler_2023() -> IncidentRecord:
         status="investigating",
         first_observed_at="2023-03-13T08:56:00Z",
         first_observed_block=16817996,
-        provenance="historical_documented",
+        provenance="historical_reconstruction",
         coverage=CoverageSummary(status="complete", blocks_attempted=6, blocks_observed=6, blocks_failed=0),
         attack_vectors=normalize_signals(
             ["donation_attack", "liquidation_invariant_break", "health_factor_desync", "FLASHLOAN_CALLBACK"]
@@ -467,7 +467,7 @@ def _make_curve_vyper_2023() -> IncidentRecord:
         status="confirmed",
         first_observed_at="2023-07-30T13:30:00Z",
         first_observed_block=17806055,
-        provenance="historical_documented",
+        provenance="historical_reconstruction",
         coverage=CoverageSummary(status="complete", blocks_attempted=15, blocks_observed=15, blocks_failed=0),
         attack_vectors=normalize_signals(
             ["compiler_reentrancy_lock_bug", "read_only_reentrancy", "SOL-004"]
@@ -537,7 +537,7 @@ def _make_synth_erc4626_inflation() -> IncidentRecord:
         status="investigating",
         first_observed_at="2026-10-05T09:15:00Z",
         first_observed_block=21000120,
-        provenance="synthetic_scenario",
+        provenance="synthetic_fixture",
         coverage=CoverageSummary(
             status="partial",
             blocks_attempted=10,
@@ -589,7 +589,7 @@ def _make_synth_permit_delegate_drain() -> IncidentRecord:
         status="confirmed",
         first_observed_at="2026-11-12T14:40:00Z",
         first_observed_block=275400881,
-        provenance="synthetic_scenario",
+        provenance="synthetic_fixture",
         coverage=CoverageSummary(status="complete", blocks_attempted=3, blocks_observed=3, blocks_failed=0),
         attack_vectors=normalize_signals(
             ["SCR-003", "SOL-005", "arbitrary_transfer_from", "EMPTY_RUNTIME_IN_CONSTRUCTOR", "HAS_SELFDESTRUCT"]
@@ -635,7 +635,7 @@ def _make_synth_novel_anomaly() -> IncidentRecord:
         status="monitoring",
         first_observed_at="2026-12-01T03:00:00Z",
         first_observed_block=21305001,
-        provenance="synthetic_scenario",
+        provenance="synthetic_fixture",
         coverage=CoverageSummary(
             status="partial",
             blocks_attempted=5,
@@ -684,7 +684,7 @@ def _make_synth_benign_control() -> IncidentRecord:
         status="false_positive",
         first_observed_at="2026-12-10T11:20:00Z",
         first_observed_block=21370042,
-        provenance="synthetic_scenario",
+        provenance="synthetic_fixture",
         coverage=CoverageSummary(status="complete", blocks_attempted=1, blocks_observed=1, blocks_failed=0),
         attack_vectors=normalize_signals(["BENIGN_FACTORY_DEPLOYMENT", "KNOWN_BENIGN_CODE_HASH"]),
         financial_impact=FinancialImpact(

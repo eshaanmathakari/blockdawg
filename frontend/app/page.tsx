@@ -35,6 +35,7 @@ import {
   formatExactUsd,
   formatUtcTimestamp,
   formatVectorLabel,
+  seedDemoCorpus,
   type BenchmarksResponse,
   type CoverageAuditResponse,
   type IncidentRecord,
@@ -66,6 +67,8 @@ export default function ObservatoryHomePage() {
 
   const [loadingFeed, setLoadingFeed] = useState(true);
   const [feedError, setFeedError] = useState<string | null>(null);
+  const [seeding, setSeeding] = useState(false);
+  const [seedMessage, setSeedMessage] = useState<string | null>(null);
 
   // Filters
   const [query, setQuery] = useState("");
@@ -196,6 +199,28 @@ export default function ObservatoryHomePage() {
 
   const isOffline = healthState.status === "offline";
 
+  const handleSeedDemo = async () => {
+    setSeeding(true);
+    setSeedMessage(null);
+    try {
+      const res = await seedDemoCorpus();
+      setSeedMessage(
+        `Loaded ${res.seeded} demonstration record(s) (historical reconstructions & synthetic fixtures — excluded from live operational metrics).`,
+      );
+      refreshAll();
+    } catch (err) {
+      setSeedMessage(`Failed to load demonstration corpus: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const opCount = coverage?.operational_incidents ?? null;
+  const demoCount = coverage?.demonstration_incidents ?? null;
+  const synthCount = coverage?.synthetic_incidents ?? null;
+  const opCov = coverage?.operational_coverage ?? null;
+  const demoCov = coverage?.demonstration_coverage ?? null;
+
   return (
     <div className="obs-shell flex flex-col">
       <ObservatoryNav healthState={healthState} onRefresh={refreshAll} />
@@ -207,6 +232,12 @@ export default function ObservatoryHomePage() {
             error={healthState.error}
             onRetry={refreshAll}
           />
+        )}
+
+        {seedMessage && (
+          <div className="rounded-xl border border-cyan-500/35 bg-cyan-950/25 px-4 py-2.5 text-xs text-cyan-200">
+            {seedMessage}
+          </div>
         )}
 
         {/* Hero Intelligence Banner */}
@@ -222,10 +253,11 @@ export default function ObservatoryHomePage() {
                 BlockDawg Security Observatory
               </h1>
               <p className="max-w-2xl text-sm leading-relaxed text-slate-300">
-                Inspect documented exploits alongside clearly marked synthetic test scenarios.
-                Every record separates <strong className="text-slate-100">on-chain facts</strong>{" "}
-                from external claims, tracks <strong className="text-slate-100">explicit coverage gaps</strong>,
-                and renders a time-travel knowledge graph with zero future leakage.
+                Inspect <strong className="text-slate-100">operational evidence</strong> separately
+                from <strong className="text-slate-100">historical reconstructions</strong> and{" "}
+                <strong className="text-slate-100">synthetic fixtures</strong>. Every record tracks
+                explicit coverage gaps and enforces strict <code className="font-mono text-sky-300">as_of</code>{" "}
+                temporal anti-leakage.
               </p>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link
@@ -252,32 +284,44 @@ export default function ObservatoryHomePage() {
               </div>
             </div>
 
-            {/* Live Coverage & Benchmark Snapshot */}
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-2">
-              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
-                  Complete Coverage
+            {/* Live Provenance-Separated Coverage & Operational KPIs */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3.5">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-emerald-300/90">
+                  Operational Incidents
                 </div>
                 <div className="mt-1 flex items-baseline gap-2">
                   <span className="text-2xl font-bold text-emerald-300 tabular-nums">
-                    {coverage ? coverage.complete_count : "—"}
+                    {opCount !== null ? opCount : "—"}
                   </span>
-                  <span className="font-mono text-[11px] text-slate-500">
-                    / {coverage ? coverage.total_incidents : "—"}
+                  <span className="font-mono text-[10px] text-slate-400">
+                    live / confirmed
                   </span>
+                </div>
+                <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                  {opCov
+                    ? `complete ${opCov.complete_count} · partial ${opCov.partial_count} · unavail ${opCov.unavailable_count}`
+                    : "Excluded from synthetic"}
                 </div>
               </div>
-              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
-                  Partial / Unavailable
+              <div className="rounded-xl border border-purple-500/25 bg-purple-950/15 p-3.5">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-purple-300/90">
+                  Demo / Non-Operational
                 </div>
                 <div className="mt-1 flex items-baseline gap-2">
-                  <span className="text-2xl font-bold text-amber-300 tabular-nums">
-                    {coverage ? coverage.partial_count : "—"}
+                  <span className="text-2xl font-bold text-purple-200 tabular-nums">
+                    {demoCount !== null ? demoCount : coverage ? coverage.total_incidents : "—"}
                   </span>
-                  <span className="font-mono text-sm text-rose-300 tabular-nums">
-                    / {coverage ? coverage.unavailable_count : "—"}
-                  </span>
+                  {synthCount !== null && (
+                    <span className="font-mono text-[10px] text-purple-300/80">
+                      ({synthCount} synth)
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                  {demoCov
+                    ? `complete ${demoCov.complete_count} · partial ${demoCov.partial_count} · unavail ${demoCov.unavailable_count}`
+                    : "Never mixed into live KPIs"}
                 </div>
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
@@ -299,7 +343,7 @@ export default function ObservatoryHomePage() {
                   )}
                 </div>
                 <div className="mt-0.5 font-mono text-[10px] text-slate-500">
-                  {coverage ? `${coverage.open_gaps?.length ?? 0} open gap(s)` : "Waiting for backend"}
+                  {coverage ? `${coverage.open_gaps?.length ?? 0} total gap(s)` : "Waiting for backend"}
                 </div>
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
@@ -312,7 +356,7 @@ export default function ObservatoryHomePage() {
                     : "—"}
                 </div>
                 <div className="mt-0.5 font-mono text-[10px] text-slate-500">
-                  {benchmarks ? "Live /benchmarks" : "Requires backend"}
+                  {benchmarks ? "Synthetic holdout suite" : "Requires backend"}
                 </div>
               </div>
             </div>
@@ -404,12 +448,16 @@ export default function ObservatoryHomePage() {
               className="rounded-lg border border-slate-700/90 bg-slate-950/80 px-2.5 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
             >
               <option value="">All Provenance</option>
-              <option value="historical_documented">Historical Documented</option>
-              <option value="synthetic_scenario">Synthetic Scenario</option>
-              <option value="live_watchdog">Watchdog Triage</option>
-              <option value="static_scan">Static Scan</option>
-              <option value="trace_intake">Trace Intake</option>
-              <option value="analyst_submitted">Analyst Submitted</option>
+              <optgroup label="Operational">
+                <option value="live_observed">Live Observed</option>
+                <option value="independently_confirmed">Independently Confirmed</option>
+              </optgroup>
+              <optgroup label="Demonstration / Unverified">
+                <option value="historical_verified">Historical Verified</option>
+                <option value="historical_reconstruction">Historical Reconstruction</option>
+                <option value="synthetic_fixture">Synthetic Fixture</option>
+                <option value="user_submitted_unverified">User-Submitted (Unverified)</option>
+              </optgroup>
             </select>
 
             <select
@@ -492,18 +540,52 @@ export default function ObservatoryHomePage() {
             </button>
           </div>
         ) : incidents.length === 0 ? (
-          <div className="obs-panel p-10 text-center">
-            <p className="text-sm font-medium text-slate-300">
-              No incidents match your current filters.
-            </p>
-            {hasFilters && (
-              <button
-                type="button"
-                onClick={resetFilters}
-                className="mt-3 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25"
-              >
-                Reset filters
-              </button>
+          <div className="obs-panel p-10 text-center space-y-4">
+            {hasFilters ? (
+              <>
+                <p className="text-sm font-medium text-slate-300">
+                  No incidents match your current filters.
+                </p>
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25"
+                >
+                  Reset filters
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="space-y-1">
+                  <p className="text-base font-semibold text-slate-100">
+                    Database is Empty (Production Default)
+                  </p>
+                  <p className="mx-auto max-w-xl text-xs leading-relaxed text-slate-400">
+                    BlockDawg Observatory starts empty so demonstration fixtures are never mistaken
+                    for live operational incidents. You can run your own analysis or explicitly load
+                    the labeled demonstration corpus (<code className="font-mono text-slate-300">historical_reconstruction</code>{" "}
+                    &amp; <code className="font-mono text-slate-300">synthetic_fixture</code>).
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    disabled={seeding}
+                    onClick={() => void handleSeedDemo()}
+                    className="inline-flex items-center gap-2 rounded-lg border border-purple-500/40 bg-purple-500/15 px-4 py-2 text-xs font-semibold text-purple-200 transition hover:bg-purple-500/25 disabled:opacity-50"
+                  >
+                    <Database size={14} />
+                    {seeding ? "Loading Demonstration Corpus…" : "Load Demonstration Corpus"}
+                  </button>
+                  <Link
+                    href="/analyze"
+                    className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
+                  >
+                    <ScanSearch size={14} />
+                    Analyze Unknown Contract / Tx
+                  </Link>
+                </div>
+              </>
             )}
           </div>
         ) : (

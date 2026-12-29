@@ -22,12 +22,31 @@ export type FactType =
   | "analyst_inference";
 
 export type ProvenanceType =
+  | "synthetic_fixture"
+  | "historical_reconstruction"
+  | "historical_verified"
+  | "user_submitted_unverified"
+  | "live_observed"
+  | "independently_confirmed"
+  // Legacy display compatibility
   | "historical_documented"
   | "synthetic_scenario"
   | "live_watchdog"
   | "static_scan"
   | "trace_intake"
   | "analyst_submitted";
+
+export const OPERATIONAL_PROVENANCES: readonly string[] = [
+  "live_observed",
+  "independently_confirmed",
+];
+
+export const DEMONSTRATION_PROVENANCES: readonly string[] = [
+  "synthetic_fixture",
+  "historical_reconstruction",
+  "historical_verified",
+  "user_submitted_unverified",
+];
 
 export type DefensePriority = "P0_IMMEDIATE" | "P1_URGENT" | "P2_FOLLOWUP";
 export type DefenseCategory =
@@ -189,6 +208,11 @@ export interface ObservatoryHealth {
   service: string;
   version: string;
   incident_count: number;
+  operational_incidents?: number;
+  demonstration_incidents?: number;
+  synthetic_incidents?: number;
+  by_provenance?: Record<string, number>;
+  schema_version?: number;
   coverage_summary: Record<string, unknown>;
   db_path: string;
   modules: Record<string, unknown>;
@@ -419,6 +443,7 @@ export interface AnalyzeDeploymentRequest {
   is_factory_clone?: boolean;
   factory_address?: string;
   protocol_name?: string;
+  preset_id?: string;
   promote_to_incident?: boolean;
 }
 
@@ -431,6 +456,9 @@ export interface AnalyzeDeploymentResponse {
   similar_incidents: SimilarityMatch[];
   coverage: CoverageSummary;
   incident_id?: string | null;
+  deduplicated?: boolean;
+  observation_id?: string | null;
+  event_fingerprint?: string | null;
 }
 
 export interface AnalyzeSourceRequest {
@@ -439,6 +467,7 @@ export interface AnalyzeSourceRequest {
   chain_id?: number;
   min_severity?: string;
   protocol_name?: string;
+  preset_id?: string;
   promote_to_incident?: boolean;
 }
 
@@ -448,6 +477,9 @@ export interface AnalyzeSourceResponse {
   defense_plan: DefensePlan;
   similar_incidents: SimilarityMatch[];
   incident_id?: string | null;
+  deduplicated?: boolean;
+  observation_id?: string | null;
+  event_fingerprint?: string | null;
 }
 
 export interface TxBundleTransfer {
@@ -480,6 +512,7 @@ export interface AnalyzeTxBundleRequest {
   missing_blocks?: number[];
   max_hops?: number;
   min_transfer_raw?: string;
+  preset_id?: string;
   promote_to_incident?: boolean;
 }
 
@@ -489,15 +522,38 @@ export interface AnalyzeTxBundleResponse {
   defense_plan: DefensePlan;
   report_sha256: string;
   incident_id?: string | null;
+  deduplicated?: boolean;
+  observation_id?: string | null;
+  event_fingerprint?: string | null;
+}
+
+export interface CoverageBucketSummary {
+  total: number;
+  complete_count: number;
+  partial_count: number;
+  unavailable_count: number;
+  open_gap_count: number;
 }
 
 export interface CoverageAuditResponse {
   total_incidents: number;
+  operational_incidents?: number;
+  demonstration_incidents?: number;
+  synthetic_incidents?: number;
+  by_provenance?: Record<string, number>;
   complete_count: number;
   partial_count: number;
   unavailable_count: number;
+  operational_coverage?: CoverageBucketSummary;
+  demonstration_coverage?: CoverageBucketSummary;
   open_gaps: Array<Record<string, unknown>>;
   fault_injection_verified: boolean;
+}
+
+export interface SeedDemoResponse {
+  seeded: number;
+  provenance_counts?: Record<string, unknown>;
+  notice?: string;
 }
 
 export interface BenchmarksResponse {
@@ -649,12 +705,24 @@ export function fetchIncidents(
   return requestJson<IncidentListResponse>(`${API_PREFIX}/incidents${qs}`, { method: "GET" }, opts);
 }
 
+export function seedDemoCorpus(opts?: ObservatoryClientOptions): Promise<SeedDemoResponse> {
+  return requestJson<SeedDemoResponse>(`${API_PREFIX}/demo/seed`, { method: "POST" }, opts);
+}
+
 export function fetchIncidentDetail(
   incidentId: string,
-  opts?: ObservatoryClientOptions,
+  asOfOrOpts?: number | null | ObservatoryClientOptions,
+  maybeOpts?: ObservatoryClientOptions,
 ): Promise<IncidentDetailResponse> {
+  const isOpts = typeof asOfOrOpts === "object" && asOfOrOpts !== null;
+  const asOfTs = isOpts ? null : asOfOrOpts;
+  const opts = isOpts ? asOfOrOpts : maybeOpts;
+  const suffix =
+    typeof asOfTs === "number" && Number.isFinite(asOfTs)
+      ? `?as_of=${encodeURIComponent(String(Math.floor(asOfTs)))}`
+      : "";
   return requestJson<IncidentDetailResponse>(
-    `${API_PREFIX}/incidents/${encodeURIComponent(incidentId)}`,
+    `${API_PREFIX}/incidents/${encodeURIComponent(incidentId)}${suffix}`,
     { method: "GET" },
     opts,
   );
@@ -678,10 +746,18 @@ export function fetchIncidentGraph(
 
 export function fetchIncidentInvestigation(
   incidentId: string,
-  opts?: ObservatoryClientOptions,
+  asOfOrOpts?: number | null | ObservatoryClientOptions,
+  maybeOpts?: ObservatoryClientOptions,
 ): Promise<InvestigationBrief> {
+  const isOpts = typeof asOfOrOpts === "object" && asOfOrOpts !== null;
+  const asOfTs = isOpts ? null : asOfOrOpts;
+  const opts = isOpts ? asOfOrOpts : maybeOpts;
+  const suffix =
+    typeof asOfTs === "number" && Number.isFinite(asOfTs)
+      ? `?as_of=${encodeURIComponent(String(Math.floor(asOfTs)))}`
+      : "";
   return requestJson<InvestigationBrief>(
-    `${API_PREFIX}/incidents/${encodeURIComponent(incidentId)}/investigation`,
+    `${API_PREFIX}/incidents/${encodeURIComponent(incidentId)}/investigation${suffix}`,
     { method: "GET" },
     opts,
   );
@@ -858,58 +934,132 @@ export function getCoverageMeta(status: string | undefined): {
   };
 }
 
+export function isOperationalProvenance(provenance: string | undefined): boolean {
+  const p = (provenance || "").toLowerCase();
+  return OPERATIONAL_PROVENANCES.includes(p);
+}
+
+export function isDemonstrationProvenance(provenance: string | undefined): boolean {
+  return !isOperationalProvenance(provenance);
+}
+
 export function getProvenanceMeta(provenance: string | undefined): {
   label: string;
+  groupLabel: "Operational" | "Historical" | "Synthetic" | "Unverified";
   badgeClass: string;
+  isOperational: boolean;
   isHistorical: boolean;
   isSynthetic: boolean;
+  isUnverified: boolean;
 } {
-  const p = (provenance || "analyst_submitted").toLowerCase();
-  if (p === "historical_documented") {
+  const p = (provenance || "user_submitted_unverified").toLowerCase();
+  if (p === "independently_confirmed") {
     return {
-      label: "Historical Documented",
-      badgeClass: "bg-sky-500/15 text-sky-300 border-sky-500/35",
-      isHistorical: true,
+      label: "Independently Confirmed",
+      groupLabel: "Operational",
+      badgeClass: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+      isOperational: true,
+      isHistorical: false,
       isSynthetic: false,
+      isUnverified: false,
     };
   }
-  if (p === "synthetic_scenario") {
+  if (p === "live_observed") {
     return {
-      label: "Synthetic Scenario",
+      label: "Live Observed",
+      groupLabel: "Operational",
+      badgeClass: "bg-teal-500/15 text-teal-300 border-teal-500/40",
+      isOperational: true,
+      isHistorical: false,
+      isSynthetic: false,
+      isUnverified: false,
+    };
+  }
+  if (p === "historical_verified") {
+    return {
+      label: "Historical Verified",
+      groupLabel: "Historical",
+      badgeClass: "bg-sky-500/15 text-sky-300 border-sky-500/40",
+      isOperational: false,
+      isHistorical: true,
+      isSynthetic: false,
+      isUnverified: false,
+    };
+  }
+  if (p === "historical_reconstruction" || p === "historical_documented") {
+    return {
+      label: "Historical Reconstruction",
+      groupLabel: "Historical",
+      badgeClass: "bg-cyan-500/15 text-cyan-200 border-cyan-500/35",
+      isOperational: false,
+      isHistorical: true,
+      isSynthetic: false,
+      isUnverified: false,
+    };
+  }
+  if (p === "synthetic_fixture" || p === "synthetic_scenario") {
+    return {
+      label: "Synthetic Fixture",
+      groupLabel: "Synthetic",
       badgeClass: "bg-purple-500/15 text-purple-300 border-purple-500/35",
+      isOperational: false,
       isHistorical: false,
       isSynthetic: true,
+      isUnverified: false,
+    };
+  }
+  if (p === "user_submitted_unverified") {
+    return {
+      label: "User-Submitted (Unverified)",
+      groupLabel: "Unverified",
+      badgeClass: "bg-amber-500/15 text-amber-200 border-amber-500/35",
+      isOperational: false,
+      isHistorical: false,
+      isSynthetic: false,
+      isUnverified: true,
     };
   }
   if (p === "live_watchdog") {
     return {
-      label: "Watchdog Triage",
+      label: "Watchdog Triage (Legacy)",
+      groupLabel: "Unverified",
       badgeClass: "bg-cyan-500/15 text-cyan-300 border-cyan-500/35",
+      isOperational: false,
       isHistorical: false,
       isSynthetic: false,
+      isUnverified: true,
     };
   }
   if (p === "static_scan") {
     return {
-      label: "Static Scan",
+      label: "Static Scan (Legacy)",
+      groupLabel: "Unverified",
       badgeClass: "bg-indigo-500/15 text-indigo-300 border-indigo-500/35",
+      isOperational: false,
       isHistorical: false,
       isSynthetic: false,
+      isUnverified: true,
     };
   }
   if (p === "trace_intake") {
     return {
-      label: "Trace Intake",
+      label: "Trace Intake (Legacy)",
+      groupLabel: "Unverified",
       badgeClass: "bg-teal-500/15 text-teal-300 border-teal-500/35",
+      isOperational: false,
       isHistorical: false,
       isSynthetic: false,
+      isUnverified: true,
     };
   }
   return {
-    label: "Analyst Submitted",
+    label: "User-Submitted (Unverified)",
+    groupLabel: "Unverified",
     badgeClass: "bg-slate-500/20 text-slate-300 border-slate-500/40",
+    isOperational: false,
     isHistorical: false,
     isSynthetic: false,
+    isUnverified: true,
   };
 }
 

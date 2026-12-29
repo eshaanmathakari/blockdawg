@@ -37,36 +37,49 @@ for _p in (str(_REPO_ROOT), str(_TRACER_DIR)):
 
 from observatory import (  # noqa: E402
     COVERAGE_STATUSES,
+    DEMONSTRATION_PROVENANCES,
     FACT_TYPES,
     INCIDENT_STATUSES,
+    OPERATIONAL_PROVENANCES,
     PROVENANCE_TYPES,
     TAXONOMY_VERSION,
+    AlertRecord,
     AttributionRecord,
     CoverageSummary,
     EvidenceInvestigator,
     EvidenceItem,
     FinancialImpact,
+    ImmutableHistoryError,
     IncidentNotFoundError,
     IncidentRecord,
+    ObservationRecord,
     ObservatoryStore,
+    StaleRevisionError,
     VectorAssessment,
     append_revision,
     assess_from_scanner,
     assess_from_watchdog,
+    build_corpus_graph,
     build_incident_graph,
     build_incident_record,
     canonical_json,
+    compute_event_fingerprint,
     format_base_units,
+    is_operational_provenance,
+    is_preset_or_synthetic_metadata,
     iso_utc_from_ts,
     list_vectors,
     merge_assessments,
     recommend_defenses,
+    reconstruct_incident_as_of,
     resolve_vector_id,
     sha256_hex,
+    timeline_milestones,
     ts_from_iso_utc,
     utc_now_iso,
     validate_exact_decimal,
     validate_exact_int_str,
+    validate_provenance_evidence,
     verify_record_pin,
 )
 from scanner.detectors import scan_source_string  # noqa: E402
@@ -675,16 +688,58 @@ def _build_presets() -> dict[str, list[dict[str, Any]]]:
     }
 
 
+def _env_seed_demo_enabled() -> bool:
+    return os.getenv("BLOCKDAWG_SEED_DEMO", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _match_deployment_preset_id(creation_code: str, deployed_code: str) -> str | None:
+    for p in _build_presets()["deployments"]:
+        pl = p["payload"]
+        if (
+            _normalize_hex(pl["creation_bytecode"], "creation_bytecode") == creation_code
+            and _normalize_hex(pl["deployed_bytecode"], "deployed_bytecode", allow_empty=True) == deployed_code
+        ):
+            return p["preset_id"]
+    return None
+
+
+def _match_source_preset_id(source: str) -> str | None:
+    for p in _build_presets()["sources"]:
+        if p["payload"]["source"].strip() == source.strip():
+            return p["preset_id"]
+    return None
+
+
+def _match_tx_bundle_preset_id(seed_addr: str, seed_tx: str, seed_raw: str) -> str | None:
+    for p in _build_presets()["tx_bundles"]:
+        pl = p["payload"]
+        if (
+            pl["seed_address"].lower() == seed_addr.lower()
+            and pl["seed_tx_hash"].lower() == seed_tx.lower()
+            and str(pl["seed_amount_raw"]) == str(seed_raw)
+        ):
+            return p["preset_id"]
+    return None
+
+
 class ObservatoryService:
     """Thread-safe orchestration layer for the unified BlockDawg Observatory API."""
 
-    def __init__(self, store: ObservatoryStore | None = None, *, db_path: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        store: ObservatoryStore | None = None,
+        *,
+        db_path: str | Path | None = None,
+        seed_demo: bool | None = None,
+    ) -> None:
+        should_seed = _env_seed_demo_enabled() if seed_demo is None else bool(seed_demo)
         if store is not None:
             self.store = store
+            if seed_demo is True:
+                self.store.seed_demo_corpus()
         else:
             target_path = str(db_path) if db_path is not None else _default_db_path()
-            self.store = ObservatoryStore(target_path, auto_seed=True)
-        self.store.seed_corpus_if_empty()
+            self.store = ObservatoryStore(target_path, auto_seed=should_seed)
         self._scorer = HeuristicDecisionModel()
         self._verifier = ContextualVerifier(rpc_client=None, index_fetch=_offline_index_fetch)
         self._investigator = EvidenceInvestigator()
@@ -692,35 +747,66 @@ class ObservatoryService:
         self._bench_cache: dict[str, Any] | None = None
         self._fault_cache: dict[str, Any] | None = None
 
+    def seed_demo_corpus(self) -> dict[str, Any]:
+        """Explicitly seed the demonstration corpus idempotently (demo/test use only)."""
+        added = self.store.seed_demo_corpus()
+        with self._bench_lock:
+            self._bench_cache = None
+        counts = self.store.provenance_counts()
+        return {
+            "seeded": added,
+            "provenance_counts": counts,
+            "notice": "Demonstration corpus contains historical_reconstruction and synthetic_fixture records, NOT live operational incidents.",
+        }
+
     # ------------------------------------------------------------------
     # Health, taxonomy, coverage, presets
     # ------------------------------------------------------------------
 
     def get_coverage(self) -> dict[str, Any]:
         incidents = self.store.list_incidents()
-        complete_count = 0
-        partial_count = 0
-        unavailable_count = 0
+        prov_counts = self.store.provenance_counts()
+
+        op_complete = op_partial = op_unavailable = 0
+        demo_complete = demo_partial = demo_unavailable = 0
+        complete_count = partial_count = unavailable_count = 0
         open_gaps: list[dict[str, Any]] = []
+        operational_open_gaps: list[dict[str, Any]] = []
 
         for inc in incidents:
             cov = inc.coverage
+            is_op = is_operational_provenance(inc.provenance)
             if cov.status == "complete":
                 complete_count += 1
+                if is_op:
+                    op_complete += 1
+                else:
+                    demo_complete += 1
             elif cov.status == "partial":
                 partial_count += 1
+                if is_op:
+                    op_partial += 1
+                else:
+                    demo_partial += 1
             else:
                 unavailable_count += 1
+                if is_op:
+                    op_unavailable += 1
+                else:
+                    demo_unavailable += 1
             for gap in cov.gaps:
-                open_gaps.append(
-                    {
-                        "incident_id": inc.incident_id,
-                        "title": inc.title,
-                        "chain": inc.chain,
-                        "coverage_status": cov.status,
-                        **dict(gap),
-                    }
-                )
+                gap_entry = {
+                    "incident_id": inc.incident_id,
+                    "title": inc.title,
+                    "chain": inc.chain,
+                    "provenance": inc.provenance,
+                    "is_operational": is_op,
+                    "coverage_status": cov.status,
+                    **dict(gap),
+                }
+                open_gaps.append(gap_entry)
+                if is_op:
+                    operational_open_gaps.append(gap_entry)
 
         with self._bench_lock:
             if self._fault_cache is None:
@@ -729,9 +815,27 @@ class ObservatoryService:
 
         return {
             "total_incidents": len(incidents),
+            "operational_incidents": prov_counts["operational_incidents"],
+            "demonstration_incidents": prov_counts["demonstration_incidents"],
+            "synthetic_incidents": prov_counts["synthetic_incidents"],
+            "by_provenance": prov_counts["by_provenance"],
             "complete_count": complete_count,
             "partial_count": partial_count,
             "unavailable_count": unavailable_count,
+            "operational_coverage": {
+                "total": prov_counts["operational_incidents"],
+                "complete_count": op_complete,
+                "partial_count": op_partial,
+                "unavailable_count": op_unavailable,
+                "open_gap_count": len(operational_open_gaps),
+            },
+            "demonstration_coverage": {
+                "total": prov_counts["demonstration_incidents"],
+                "complete_count": demo_complete,
+                "partial_count": demo_partial,
+                "unavailable_count": demo_unavailable,
+                "open_gap_count": len(open_gaps) - len(operational_open_gaps),
+            },
             "open_gaps": open_gaps,
             "fault_injection_verified": fault_verified,
         }
@@ -743,11 +847,17 @@ class ObservatoryService:
             "service": OBSERVATORY_SERVICE_NAME,
             "version": OBSERVATORY_API_VERSION,
             "incident_count": cov["total_incidents"],
+            "operational_incidents": cov["operational_incidents"],
+            "demonstration_incidents": cov["demonstration_incidents"],
+            "synthetic_incidents": cov["synthetic_incidents"],
+            "by_provenance": cov["by_provenance"],
+            "schema_version": self.store.schema_version(),
             "coverage_summary": {
                 "complete_count": cov["complete_count"],
                 "partial_count": cov["partial_count"],
                 "unavailable_count": cov["unavailable_count"],
                 "open_gap_count": len(cov["open_gaps"]),
+                "operational_open_gap_count": cov["operational_coverage"]["open_gap_count"],
                 "fault_injection_verified": cov["fault_injection_verified"],
             },
             "db_path": self.store.db_path,
@@ -797,12 +907,32 @@ class ObservatoryService:
             "incidents": [r.to_dict() for r in sliced],
         }
 
-    def get_incident(self, incident_id: str) -> dict[str, Any]:
+    def get_incident(self, incident_id: str, *, as_of: int | None = None) -> dict[str, Any]:
         _validate_incident_id(incident_id)
         record = self.store.get_incident(incident_id)
+        if as_of is not None:
+            record = reconstruct_incident_as_of(record, int(as_of))
+        obs = self.store.list_observations(incident_id=incident_id)
+        alerts = self.store.list_alerts(incident_id=incident_id)
         return {
             "incident": record.to_dict(),
             "pin_valid": verify_record_pin(record),
+            "observation_count": len(obs),
+            "alert_count": len(alerts),
+        }
+
+    def list_incident_observations(self, incident_id: str) -> dict[str, Any]:
+        _validate_incident_id(incident_id)
+        # Verify incident exists so callers get clean 404 semantics
+        self.store.get_incident(incident_id)
+        obs = self.store.list_observations(incident_id=incident_id)
+        alerts = self.store.list_alerts(incident_id=incident_id)
+        return {
+            "incident_id": incident_id,
+            "observation_count": len(obs),
+            "alert_count": len(alerts),
+            "observations": [o.to_dict() for o in obs],
+            "alerts": [a.to_dict() for a in alerts],
         }
 
     def create_incident(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -825,10 +955,15 @@ class ObservatoryService:
         if status not in INCIDENT_STATUSES:
             raise ObservatoryValidationError(f"Invalid status={status!r}; expected one of {INCIDENT_STATUSES}")
 
-        provenance = str(payload.get("provenance") or "analyst_submitted").strip().lower()
+        provenance = str(payload.get("provenance") or "user_submitted_unverified").strip().lower()
         if provenance not in PROVENANCE_TYPES:
             raise ObservatoryValidationError(
                 f"Invalid provenance={provenance!r}; expected one of {PROVENANCE_TYPES}"
+            )
+        if is_operational_provenance(provenance):
+            raise ObservatoryValidationError(
+                f"Caller-submitted incidents cannot claim operational provenance={provenance!r}; "
+                "use 'user_submitted_unverified' or 'synthetic_fixture'."
             )
 
         # Coverage
@@ -950,50 +1085,61 @@ class ObservatoryService:
 
     def get_incident_graph(self, incident_id: str, *, as_of: int | None = None) -> dict[str, Any]:
         _validate_incident_id(incident_id)
-        incident = self.store.get_incident(incident_id)
+        full_incident = self.store.get_incident(incident_id)
 
-        # Build sorted unique timeline timestamps across revisions & evidence
-        ts_set: set[int] = {incident.first_observed_ts}
-        for rev in incident.revisions:
-            ts_set.add(rev.timestamp_ts)
-        for ev in incident.evidence:
-            ts_set.add(ev.observed_at_ts)
-        timeline_timestamps = sorted(ts_set)
-
-        # Build revision milestones carrying resolved status
-        revision_milestones: list[dict[str, Any]] = []
-        running_status = incident.status
-        for rev in incident.revisions:
-            if "status" in rev.changes and isinstance(rev.changes["status"], str):
-                running_status = rev.changes["status"]
-            revision_milestones.append(
-                {
-                    "revision_id": rev.revision_id,
-                    "timestamp": rev.timestamp_ts,
-                    "timestamp_iso": rev.timestamp,
-                    "reason": rev.reason,
-                    "status": running_status,
-                }
+        if as_of is not None:
+            effective_as_of = int(as_of)
+            reconstructed = reconstruct_incident_as_of(full_incident, effective_as_of)
+            inc_graph = build_incident_graph(full_incident, as_of_ts=effective_as_of)
+            milestones = timeline_milestones(full_incident, as_of_ts=effective_as_of)
+            ts_set: set[int] = {reconstructed.first_observed_ts} if reconstructed.first_observed_ts <= effective_as_of else set()
+            for rev in reconstructed.revisions:
+                ts_set.add(rev.timestamp_ts)
+            for ev in reconstructed.evidence:
+                ts_set.add(ev.observed_at_ts)
+            timeline_timestamps = sorted(ts_set)
+            all_incidents = self.store.list_incidents()
+            corpus_graph = build_corpus_graph(all_incidents, add_similarity_edges=False, as_of_ts=effective_as_of)
+            similar = corpus_graph.find_similar_incidents(
+                reconstructed,
+                as_of_ts=effective_as_of,
+                top_k=5,
+                min_similarity=0.05,
+                incidents=all_incidents,
             )
-
-        effective_as_of = int(as_of) if as_of is not None else max(timeline_timestamps)
-
-        inc_graph = build_incident_graph(incident)
-        snapshot = inc_graph.snapshot_as_of(effective_as_of)
-
-        corpus_graph = self.store.build_graph(add_similarity_edges=False)
-        similar = corpus_graph.find_similar_incidents(
-            incident,
-            as_of_ts=effective_as_of,
-            top_k=5,
-            min_similarity=0.05,
-        )
+            snapshot = inc_graph.snapshot_as_of(effective_as_of)
+            reconstructed_status = reconstructed.status
+            reconstructed_sha = reconstructed.record_sha256
+        else:
+            all_ts: set[int] = {full_incident.first_observed_ts}
+            for rev in full_incident.revisions:
+                all_ts.add(rev.timestamp_ts)
+            for ev in full_incident.evidence:
+                all_ts.add(ev.observed_at_ts)
+            timeline_timestamps = sorted(all_ts)
+            effective_as_of = max(timeline_timestamps)
+            milestones = timeline_milestones(full_incident)
+            inc_graph = build_incident_graph(full_incident)
+            snapshot = inc_graph.snapshot_as_of(effective_as_of)
+            all_incidents = self.store.list_incidents()
+            corpus_graph = build_corpus_graph(all_incidents, add_similarity_edges=False, as_of_ts=effective_as_of)
+            similar = corpus_graph.find_similar_incidents(
+                full_incident,
+                as_of_ts=effective_as_of,
+                top_k=5,
+                min_similarity=0.05,
+                incidents=all_incidents,
+            )
+            reconstructed_status = full_incident.status
+            reconstructed_sha = full_incident.record_sha256
 
         return {
-            "incident_id": incident.incident_id,
+            "incident_id": full_incident.incident_id,
             "as_of_ts": effective_as_of,
+            "status": reconstructed_status,
+            "record_sha256": reconstructed_sha,
             "timeline_timestamps": timeline_timestamps,
-            "revision_milestones": revision_milestones,
+            "revision_milestones": milestones,
             "snapshot": snapshot.to_dict(),
             "similar_incidents": [m.to_dict() for m in similar],
         }
@@ -1002,15 +1148,18 @@ class ObservatoryService:
     # Investigation, Claim Reconciliation & Evidence Append
     # ------------------------------------------------------------------
 
-    def get_investigation(self, incident_id: str) -> dict[str, Any]:
+    def get_investigation(self, incident_id: str, *, as_of: int | None = None) -> dict[str, Any]:
         _validate_incident_id(incident_id)
         incident = self.store.get_incident(incident_id)
-        brief = self._investigator.investigate(incident)
+        brief = self._investigator.investigate(incident, as_of_ts=int(as_of) if as_of is not None else None)
         return brief.to_dict()
 
     def submit_claim(self, incident_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         _validate_incident_id(incident_id)
         incident = self.store.get_incident(incident_id)
+        head_rev_id = incident.revisions[-1].revision_id if incident.revisions else None
+        expected_parent = payload.get("expected_parent_revision_id") or head_rev_id
+        expected_sha = payload.get("expected_record_sha256") or incident.record_sha256
 
         summary = str(payload.get("summary") or "").strip()
         source = str(payload.get("source") or "").strip()
@@ -1036,7 +1185,6 @@ class ObservatoryService:
             claim_data["evidence_refs"] = [str(r) for r in payload["evidence_refs"]]
 
         observed_at = str(payload.get("observed_at") or utc_now_iso())
-        # Ensure timestamp is valid ISO UTC
         try:
             ts_from_iso_utc(observed_at)
         except Exception as exc:
@@ -1062,7 +1210,11 @@ class ObservatoryService:
             timestamp=observed_at,
             promote_status_on_conflict=promote_status,
         )
-        self.store.save_incident(updated_incident)
+        self.store.save_incident(
+            updated_incident,
+            expected_parent_revision_id=str(expected_parent) if expected_parent is not None else None,
+            expected_record_sha256=str(expected_sha) if expected_sha is not None else None,
+        )
         latest_rev = updated_incident.revisions[-1].to_dict() if updated_incident.revisions else None
 
         return {
@@ -1075,6 +1227,9 @@ class ObservatoryService:
     def submit_evidence(self, incident_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         _validate_incident_id(incident_id)
         incident = self.store.get_incident(incident_id)
+        head_rev_id = incident.revisions[-1].revision_id if incident.revisions else None
+        expected_parent = payload.get("expected_parent_revision_id") or head_rev_id
+        expected_sha = payload.get("expected_record_sha256") or incident.record_sha256
 
         kind = str(payload.get("kind") or "").strip()
         fact_type = str(payload.get("fact_type") or "").strip()
@@ -1120,7 +1275,11 @@ class ObservatoryService:
             changes={"evidence_added": [ev_id], **({"status": new_status} if new_status else {})},
             recompute_defenses=True,
         )
-        self.store.save_incident(updated_incident)
+        self.store.save_incident(
+            updated_incident,
+            expected_parent_revision_id=str(expected_parent) if expected_parent is not None else None,
+            expected_record_sha256=str(expected_sha) if expected_sha is not None else None,
+        )
         brief = self._investigator.investigate(updated_incident)
 
         return {
@@ -1251,12 +1410,78 @@ class ObservatoryService:
             ),
         )
 
+        raw_prov = payload.get("provenance")
+        if raw_prov is not None and str(raw_prov).strip():
+            req_prov = str(raw_prov).strip().lower()
+            if req_prov not in PROVENANCE_TYPES:
+                raise ObservatoryValidationError(
+                    f"Invalid provenance={req_prov!r}; expected one of {PROVENANCE_TYPES}"
+                )
+            if is_operational_provenance(req_prov):
+                raise ObservatoryValidationError(
+                    f"Caller-submitted deployments cannot claim operational provenance={req_prov!r}; "
+                    "use 'user_submitted_unverified' or 'synthetic_fixture'."
+                )
+        else:
+            req_prov = None
+
+        explicit_preset_id = str(payload.get("preset_id")).strip() if payload.get("preset_id") else None
+        matched_preset_id = explicit_preset_id or _match_deployment_preset_id(creation_code, deployed_code)
+        effective_provenance = "synthetic_fixture" if matched_preset_id else (req_prov or "user_submitted_unverified")
+
+        bytecode_digest = sha256_hex(f"{creation_code}:{deployed_code}")
+        has_real_tx = tx_hash != "0x" + "00" * 32
+        has_real_addr = contract_address != "0x" + "00" * 20
+        event_fp = compute_event_fingerprint(
+            "deployment",
+            chain,
+            tx_hash=tx_hash if has_real_tx else None,
+            contract_address=contract_address if has_real_addr else None,
+            bytecode_sha256=bytecode_digest,
+            preset_id=matched_preset_id,
+        )
+
         promoted_id: str | None = None
+        observation_id: str | None = None
+        observation_count = 0
+        deduplicated = False
+        created_new = False
         if bool(payload.get("promote_to_incident", False)):
-            promoted_id = f"wd-{uuid.uuid4().hex[:10]}"
             obs_iso = iso_utc_from_ts(block_timestamp)
+            obs_id = f"obs-{uuid.uuid4().hex[:12]}"
+            observation_id = obs_id
+            obs_rec = ObservationRecord(
+                observation_id=obs_id,
+                event_fingerprint=event_fp,
+                chain=chain,
+                source_type="watchdog_deployment",
+                provenance=effective_provenance,
+                observed_at=obs_iso,
+                observed_ts=block_timestamp,
+                payload={
+                    "tx_hash": tx_hash,
+                    "contract_address": contract_address,
+                    "deployer": deployer,
+                    "bytecode_sha256": bytecode_digest,
+                    "triage_label": triage.label,
+                    "triage_score": triage.score,
+                    "verification_mode": deep.verification_mode,
+                    "alert_sha256": alert.alert_sha256,
+                    **({"preset_id": matched_preset_id} if matched_preset_id else {}),
+                },
+            )
+            alert_rec = AlertRecord(
+                alert_id=f"alt-{uuid.uuid4().hex[:12]}",
+                observation_id=obs_id,
+                event_fingerprint=event_fp,
+                verdict=triage.label,
+                score=int(triage.score),
+                vectors=tuple(v.to_dict() for v in vectors),
+                created_at=obs_iso,
+            )
+            cand_id = f"wd-{event_fp[:10]}"
             ev_item = EvidenceItem(
-                evidence_id=f"{promoted_id}-ev-001",
+                evidence_id=f"{cand_id}-ev-{obs_rec.content_sha256[:8]}",
                 kind="watchdog_alert",
                 fact_type="static_observation",
                 source=f"watchdog://deployment/{chain}/{contract_address}",
@@ -1273,10 +1498,12 @@ class ObservatoryService:
                     "triage_score": triage.score,
                     "verification_mode": deep.verification_mode,
                     "alert_sha256": alert.alert_sha256,
+                    "bytecode_sha256": bytecode_digest,
+                    **({"preset_id": matched_preset_id} if matched_preset_id else {}),
                 },
             )
-            record = build_incident_record(
-                incident_id=promoted_id,
+            candidate_record = build_incident_record(
+                incident_id=cand_id,
                 title=f"Watchdog Triage: {protocol_name} ({triage.label})",
                 protocol=protocol_name,
                 chain=chain,
@@ -1284,7 +1511,8 @@ class ObservatoryService:
                 first_observed_at=obs_iso,
                 first_observed_ts=block_timestamp,
                 first_observed_block=block_number if block_number > 0 else None,
-                provenance="live_watchdog",
+                provenance=effective_provenance,
+                event_fingerprint=event_fp,
                 coverage=coverage,
                 attack_vectors=vectors,
                 financial_impact=FinancialImpact(
@@ -1298,9 +1526,16 @@ class ObservatoryService:
                     "tx_hash": tx_hash,
                     "verification_mode": deep.verification_mode,
                     "alert_sha256": alert.alert_sha256,
+                    "bytecode_sha256": bytecode_digest,
+                    **({"preset_id": matched_preset_id} if matched_preset_id else {}),
                 },
             )
-            self.store.save_incident(record)
+            persisted, created_new = self.store.ingest_observation_for_incident(
+                obs_rec, candidate_record, alert=alert_rec
+            )
+            promoted_id = persisted.incident_id
+            deduplicated = not created_new
+            observation_count = len(self.store.list_observations(incident_id=promoted_id))
 
         deep_dict = deep.to_dict()
         return {
@@ -1311,7 +1546,14 @@ class ObservatoryService:
             "defense_plan": defense_plan.to_dict(),
             "similar_incidents": [m.to_dict() for m in similar],
             "coverage": coverage.to_dict(),
+            "provenance": effective_provenance,
+            "preset_id": matched_preset_id,
+            "event_fingerprint": event_fp,
             "incident_id": promoted_id,
+            "created_new": created_new,
+            "deduplicated": deduplicated,
+            "observation_id": observation_id,
+            "observation_count": observation_count,
         }
 
     def analyze_source(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -1374,13 +1616,70 @@ class ObservatoryService:
             else []
         )
 
+        raw_prov = payload.get("provenance")
+        if raw_prov is not None and str(raw_prov).strip():
+            req_prov = str(raw_prov).strip().lower()
+            if req_prov not in PROVENANCE_TYPES:
+                raise ObservatoryValidationError(
+                    f"Invalid provenance={req_prov!r}; expected one of {PROVENANCE_TYPES}"
+                )
+            if is_operational_provenance(req_prov):
+                raise ObservatoryValidationError(
+                    f"Caller-submitted source scans cannot claim operational provenance={req_prov!r}; "
+                    "use 'user_submitted_unverified' or 'synthetic_fixture'."
+                )
+        else:
+            req_prov = None
+
+        explicit_preset_id = str(payload.get("preset_id")).strip() if payload.get("preset_id") else None
+        matched_preset_id = explicit_preset_id or _match_source_preset_id(source)
+        effective_provenance = "synthetic_fixture" if matched_preset_id else (req_prov or "user_submitted_unverified")
+        source_digest = sha256_hex(source)
+        event_fp = compute_event_fingerprint(
+            "source_scan",
+            chain_name,
+            source_sha256=source_digest,
+            preset_id=matched_preset_id,
+        )
+
         promoted_id: str | None = None
+        observation_id: str | None = None
+        observation_count = 0
+        deduplicated = False
+        created_new = False
         if bool(payload.get("promote_to_incident", False)):
-            promoted_id = f"scn-{uuid.uuid4().hex[:10]}"
             obs_iso = iso_utc_from_ts(now_ts)
+            obs_id = f"obs-{uuid.uuid4().hex[:12]}"
+            observation_id = obs_id
             finding_count = len(scan_report.get("findings") or ())
+            obs_rec = ObservationRecord(
+                observation_id=obs_id,
+                event_fingerprint=event_fp,
+                chain=chain_name,
+                source_type="scanner_source",
+                provenance=effective_provenance,
+                observed_at=obs_iso,
+                observed_ts=now_ts,
+                payload={
+                    "filename": Path(filename).name,
+                    "source_sha256": source_digest,
+                    "report_sha256": scan_report["report_sha256"],
+                    "finding_count": finding_count,
+                    **({"preset_id": matched_preset_id} if matched_preset_id else {}),
+                },
+            )
+            alert_rec = AlertRecord(
+                alert_id=f"alt-{uuid.uuid4().hex[:12]}",
+                observation_id=obs_id,
+                event_fingerprint=event_fp,
+                verdict="FINDINGS" if has_findings else "CLEAN",
+                score=min(100, finding_count * 25),
+                vectors=tuple(v.to_dict() for v in vectors),
+                created_at=obs_iso,
+            )
+            cand_id = f"scn-{event_fp[:10]}"
             ev_item = EvidenceItem(
-                evidence_id=f"{promoted_id}-ev-001",
+                evidence_id=f"{cand_id}-ev-{obs_rec.content_sha256[:8]}",
                 kind="static_scan_report",
                 fact_type="static_observation",
                 source=f"scanner://source/{Path(filename).name}",
@@ -1393,18 +1692,21 @@ class ObservatoryService:
                     "filename": Path(filename).name,
                     "finding_count": finding_count,
                     "report_sha256": scan_report["report_sha256"],
+                    "source_sha256": source_digest,
                     "summary": scan_report.get("summary", {}),
+                    **({"preset_id": matched_preset_id} if matched_preset_id else {}),
                 },
             )
-            record = build_incident_record(
-                incident_id=promoted_id,
+            candidate_record = build_incident_record(
+                incident_id=cand_id,
                 title=f"Static Scan: {protocol_name} ({finding_count} finding{'s' if finding_count != 1 else ''})",
                 protocol=protocol_name,
                 chain=chain_name,
                 status="investigating" if has_findings else "false_positive",
                 first_observed_at=obs_iso,
                 first_observed_ts=now_ts,
-                provenance="static_scan",
+                provenance=effective_provenance,
+                event_fingerprint=event_fp,
                 coverage=CoverageSummary(
                     status="partial",
                     blocks_attempted=0,
@@ -1429,16 +1731,30 @@ class ObservatoryService:
                 metadata={
                     "filename": Path(filename).name,
                     "report_sha256": scan_report["report_sha256"],
+                    "source_sha256": source_digest,
+                    **({"preset_id": matched_preset_id} if matched_preset_id else {}),
                 },
             )
-            self.store.save_incident(record)
+            persisted, created_new = self.store.ingest_observation_for_incident(
+                obs_rec, candidate_record, alert=alert_rec
+            )
+            promoted_id = persisted.incident_id
+            deduplicated = not created_new
+            observation_count = len(self.store.list_observations(incident_id=promoted_id))
 
         return {
             "scan_report": scan_report,
             "attack_vectors": [v.to_dict() for v in vectors],
             "defense_plan": defense_plan.to_dict(),
             "similar_incidents": [m.to_dict() for m in similar],
+            "provenance": effective_provenance,
+            "preset_id": matched_preset_id,
+            "event_fingerprint": event_fp,
             "incident_id": promoted_id,
+            "created_new": created_new,
+            "deduplicated": deduplicated,
+            "observation_id": observation_id,
+            "observation_count": observation_count,
         }
 
     def analyze_tx_bundle(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -1601,16 +1917,68 @@ class ObservatoryService:
         )
         report_sha256 = dual_report["reportSha256"]
 
+        raw_prov = payload.get("provenance")
+        if raw_prov is not None and str(raw_prov).strip():
+            req_prov = str(raw_prov).strip().lower()
+            if req_prov not in PROVENANCE_TYPES:
+                raise ObservatoryValidationError(
+                    f"Invalid provenance={req_prov!r}; expected one of {PROVENANCE_TYPES}"
+                )
+            if is_operational_provenance(req_prov):
+                raise ObservatoryValidationError(
+                    f"Caller-submitted tx bundles cannot claim operational provenance={req_prov!r}; "
+                    "use 'user_submitted_unverified' or 'synthetic_fixture'."
+                )
+        else:
+            req_prov = None
+
+        explicit_preset_id = str(payload.get("preset_id")).strip() if payload.get("preset_id") else None
+        matched_preset_id = explicit_preset_id or _match_tx_bundle_preset_id(seed_addr, seed_tx, seed_raw)
+        effective_provenance = "synthetic_fixture" if matched_preset_id else (req_prov or "user_submitted_unverified")
+
+        has_real_seed_tx = seed_tx != "0x" + "aa" * 32
+        event_fp = compute_event_fingerprint(
+            "tx_bundle",
+            chain,
+            tx_hash=seed_tx if has_real_seed_tx else None,
+            contract_address=seed_addr,
+            preset_id=matched_preset_id,
+        )
+
         promoted_id: str | None = None
+        observation_id: str | None = None
+        observation_count = 0
+        deduplicated = False
+        created_new = False
         if bool(payload.get("promote_to_incident", False)):
-            promoted_id = f"trc-{uuid.uuid4().hex[:10]}"
             obs_ts = min(timestamps) if timestamps else int(time.time())
             obs_iso = iso_utc_from_ts(obs_ts)
             fifo_sum = dual_report["methods"]["fifo"]
             hc_sum = dual_report["methods"]["haircut"]
 
+            obs_id = f"obs-{uuid.uuid4().hex[:12]}"
+            observation_id = obs_id
+            obs_rec = ObservationRecord(
+                observation_id=obs_id,
+                event_fingerprint=event_fp,
+                chain=chain,
+                source_type="tracer_tx_bundle",
+                provenance=effective_provenance,
+                observed_at=obs_iso,
+                observed_ts=obs_ts,
+                payload={
+                    "report_sha256": report_sha256,
+                    "seed_tx_hash": seed_tx,
+                    "seed_address": seed_addr,
+                    "seed_amount_raw": seed_raw,
+                    "transfer_count": len(transfers_for_slice),
+                    "coverage_status": coverage.status,
+                    **({"preset_id": matched_preset_id} if matched_preset_id else {}),
+                },
+            )
+            cand_id = f"trc-{event_fp[:10]}"
             ev_item = EvidenceItem(
-                evidence_id=f"{promoted_id}-ev-001",
+                evidence_id=f"{cand_id}-ev-{obs_rec.content_sha256[:8]}",
                 kind="accounting_report",
                 fact_type="on_chain_fact",
                 source=f"tracer://dual-accounting/{report_sha256[:16]}",
@@ -1627,6 +1995,7 @@ class ObservatoryService:
                     "haircut_labeled_terminal_share": hc_sum["labeledTerminalShareDecimal"],
                     "seed_tx_hash": seed_tx,
                     "seed_address": seed_addr,
+                    **({"preset_id": matched_preset_id} if matched_preset_id else {}),
                 },
             )
             fin = FinancialImpact(
@@ -1663,8 +2032,8 @@ class ObservatoryService:
                     ),
                 ),
             )
-            record = build_incident_record(
-                incident_id=promoted_id,
+            candidate_record = build_incident_record(
+                incident_id=cand_id,
                 title=title,
                 protocol=protocol,
                 chain=chain,
@@ -1672,7 +2041,8 @@ class ObservatoryService:
                 first_observed_at=obs_iso,
                 first_observed_ts=obs_ts,
                 first_observed_block=seed_block,
-                provenance="trace_intake",
+                provenance=effective_provenance,
+                event_fingerprint=event_fp,
                 coverage=coverage,
                 attack_vectors=(),
                 financial_impact=fin,
@@ -1682,16 +2052,27 @@ class ObservatoryService:
                     "seed_tx_hash": seed_tx,
                     "seed_address": seed_addr,
                     "report_sha256": report_sha256,
+                    **({"preset_id": matched_preset_id} if matched_preset_id else {}),
                 },
             )
-            self.store.save_incident(record)
+            persisted, created_new = self.store.ingest_observation_for_incident(obs_rec, candidate_record)
+            promoted_id = persisted.incident_id
+            deduplicated = not created_new
+            observation_count = len(self.store.list_observations(incident_id=promoted_id))
 
         return {
             "accounting": dual_report,
             "coverage": coverage.to_dict(),
             "defense_plan": defense_plan.to_dict(),
             "report_sha256": report_sha256,
+            "provenance": effective_provenance,
+            "preset_id": matched_preset_id,
+            "event_fingerprint": event_fp,
             "incident_id": promoted_id,
+            "created_new": created_new,
+            "deduplicated": deduplicated,
+            "observation_id": observation_id,
+            "observation_count": observation_count,
         }
 
     # ------------------------------------------------------------------
@@ -1752,8 +2133,12 @@ class ObservatoryService:
                 }
             )
 
+        prov_counts = self.store.provenance_counts()
         investigator_summary = {
             "incidents_evaluated": len(incidents),
+            "operational_incidents": prov_counts["operational_incidents"],
+            "demonstration_incidents": prov_counts["demonstration_incidents"],
+            "synthetic_incidents": prov_counts["synthetic_incidents"],
             "verified_facts_total": verified_facts_total,
             "conflicts_caught_total": conflicts_total,
             "unsupported_claims_flagged_total": unsupported_total,
@@ -1768,14 +2153,39 @@ class ObservatoryService:
             "per_incident": per_incident,
         }
 
+        wd_status = str(watchdog_summary.get("status", "ok"))
+        if wd_status == "failed" or not fault_summary.get("verified", False):
+            overall_status = "failed"
+        elif (
+            wd_status == "degraded"
+            or watchdog_summary.get("failed_cases")
+            or watchdog_summary.get("errors")
+        ):
+            overall_status = "degraded"
+        else:
+            overall_status = "ok"
+
         honest_limitations = [
+            *(
+                [watchdog_summary["representation_warning"]]
+                if watchdog_summary.get("representation_warning")
+                else []
+            ),
             *list(watchdog_summary.get("limitations") or ()),
             *list(STATIC_ANALYSIS_LIMITATIONS),
             "Offline contextual verification does not execute live fork simulations or claim runtime exploitability.",
-            "Corpus investigator metrics reflect curated historical and synthetic scenarios persisted in the local SQLite store.",
+            "Corpus investigator metrics reflect only the incidents currently persisted in the local SQLite store (demonstration and operational counts separated explicitly).",
         ]
 
         result = {
+            "status": overall_status,
+            "evidence_classification": watchdog_summary.get(
+                "evidence_classification", "reconstructed_and_synthetic_fixtures_only"
+            ),
+            "demonstrates_real_world_accuracy": bool(
+                watchdog_summary.get("demonstrates_real_world_accuracy", False)
+            ),
+            "representation_warning": watchdog_summary.get("representation_warning"),
             "watchdog": watchdog_summary,
             "scanner": scanner_summary,
             "coverage_fault_injection": fault_summary,
@@ -1816,6 +2226,8 @@ try:
         actor: str = "analyst"
         observed_at: str | None = None
         promote_status_on_conflict: bool = False
+        expected_parent_revision_id: str | None = None
+        expected_record_sha256: str | None = None
 
     class EvidenceRequest(_PydanticBaseModel):
         kind: str = _PydanticField(..., min_length=1)
@@ -1826,6 +2238,8 @@ try:
         actor: str = "analyst"
         new_status: str | None = None
         observed_at: str | None = None
+        expected_parent_revision_id: str | None = None
+        expected_record_sha256: str | None = None
 
     class DeploymentAnalysisRequest(_PydanticBaseModel):
         chain: str = "ethereum"
@@ -1842,6 +2256,8 @@ try:
         is_factory_clone: bool = False
         factory_address: str | None = None
         protocol_name: str | None = None
+        preset_id: str | None = None
+        provenance: str | None = None
         promote_to_incident: bool = False
 
     class SourceAnalysisRequest(_PydanticBaseModel):
@@ -1850,6 +2266,8 @@ try:
         chain_id: int = 1
         min_severity: str = "low"
         protocol_name: str | None = None
+        preset_id: str | None = None
+        provenance: str | None = None
         promote_to_incident: bool = False
 
     class TransferInput(_PydanticBaseModel):
@@ -1880,6 +2298,8 @@ try:
         missing_blocks: list[int] | None = None
         max_hops: int = 12
         min_transfer_raw: Any = "0"
+        preset_id: str | None = None
+        provenance: str | None = None
         promote_to_incident: bool = False
 
     class IncidentCreateRequest(_PydanticBaseModel):
@@ -1888,7 +2308,7 @@ try:
         protocol: str = _PydanticField(..., min_length=1)
         chain: str = "ethereum"
         status: str = "investigating"
-        provenance: str = "analyst_submitted"
+        provenance: str = "user_submitted_unverified"
         first_observed_at: str | None = None
         first_observed_ts: int | None = None
         first_observed_block: int | None = None
@@ -1920,6 +2340,10 @@ def create_observatory_router(service: ObservatoryService | None = None):
     def health() -> dict[str, Any]:
         return svc.get_health()
 
+    @router.post("/demo/seed")
+    def seed_demo() -> dict[str, Any]:
+        return svc.seed_demo_corpus()
+
     @router.get("/taxonomy")
     def taxonomy() -> dict[str, Any]:
         return svc.get_taxonomy()
@@ -1946,9 +2370,21 @@ def create_observatory_router(service: ObservatoryService | None = None):
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.get("/incidents/{incident_id}")
-    def get_incident(incident_id: str) -> dict[str, Any]:
+    def get_incident(
+        incident_id: str,
+        as_of: int | None = Query(None),
+    ) -> dict[str, Any]:
         try:
-            return svc.get_incident(incident_id)
+            return svc.get_incident(incident_id, as_of=as_of)
+        except IncidentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/incidents/{incident_id}/observations")
+    def list_incident_observations(incident_id: str) -> dict[str, Any]:
+        try:
+            return svc.list_incident_observations(incident_id)
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
@@ -1958,6 +2394,8 @@ def create_observatory_router(service: ObservatoryService | None = None):
     def create_incident(payload: IncidentCreateRequest) -> dict[str, Any]:
         try:
             return svc.create_incident(payload.model_dump())
+        except (StaleRevisionError, ImmutableHistoryError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1974,9 +2412,12 @@ def create_observatory_router(service: ObservatoryService | None = None):
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.get("/incidents/{incident_id}/investigation")
-    def get_investigation(incident_id: str) -> dict[str, Any]:
+    def get_investigation(
+        incident_id: str,
+        as_of: int | None = Query(None),
+    ) -> dict[str, Any]:
         try:
-            return svc.get_investigation(incident_id)
+            return svc.get_investigation(incident_id, as_of=as_of)
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
@@ -1988,6 +2429,8 @@ def create_observatory_router(service: ObservatoryService | None = None):
             return svc.submit_claim(incident_id, payload.model_dump())
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (StaleRevisionError, ImmutableHistoryError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1997,6 +2440,8 @@ def create_observatory_router(service: ObservatoryService | None = None):
             return svc.submit_evidence(incident_id, payload.model_dump())
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (StaleRevisionError, ImmutableHistoryError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -2004,6 +2449,8 @@ def create_observatory_router(service: ObservatoryService | None = None):
     def analyze_deployment(payload: DeploymentAnalysisRequest) -> dict[str, Any]:
         try:
             return svc.analyze_deployment(payload.model_dump())
+        except (StaleRevisionError, ImmutableHistoryError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -2011,6 +2458,8 @@ def create_observatory_router(service: ObservatoryService | None = None):
     def analyze_source(payload: SourceAnalysisRequest) -> dict[str, Any]:
         try:
             return svc.analyze_source(payload.model_dump())
+        except (StaleRevisionError, ImmutableHistoryError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -2025,6 +2474,8 @@ def create_observatory_router(service: ObservatoryService | None = None):
                 cleaned_transfers.append(ct)
             raw["transfers"] = cleaned_transfers
             return svc.analyze_tx_bundle(raw)
+        except (StaleRevisionError, ImmutableHistoryError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

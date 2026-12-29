@@ -174,6 +174,9 @@ function AnalyzeConsoleInner() {
   const [txLabelsJson, setTxLabelsJson] = useState(DEFAULT_TERMINAL_LABELS);
   const [txUnservedJson, setTxUnservedJson] = useState("{}");
   const [txResult, setTxResult] = useState<AnalyzeTxBundleResponse | null>(null);
+  const [depPresetId, setDepPresetId] = useState<string>("");
+  const [srcPresetId, setSrcPresetId] = useState<string>("");
+  const [txPresetId, setTxPresetId] = useState<string>("");
 
   const loadPresets = useCallback(async () => {
     try {
@@ -190,6 +193,7 @@ function AnalyzeConsoleInner() {
 
   const applyDeploymentPreset = (p: ObservatoryPresetItem) => {
     const d = presetPayload(p);
+    setDepPresetId(String(p.preset_id || p.id || ""));
     if (typeof d.chain === "string") setDepChain(d.chain);
     if (typeof d.chain_id === "number") setDepChainId(String(d.chain_id));
     if (typeof d.protocol_name === "string") setDepProtocol(d.protocol_name);
@@ -208,6 +212,7 @@ function AnalyzeConsoleInner() {
 
   const applySourcePreset = (p: ObservatoryPresetItem) => {
     const d = presetPayload(p);
+    setSrcPresetId(String(p.preset_id || p.id || ""));
     if (typeof d.source === "string") setSrcCode(d.source);
     if (typeof d.filename === "string") setSrcFilename(d.filename);
     if (typeof d.protocol_name === "string") setSrcProtocol(d.protocol_name);
@@ -219,6 +224,7 @@ function AnalyzeConsoleInner() {
 
   const applyTxPreset = (p: ObservatoryPresetItem) => {
     const d = presetPayload(p);
+    setTxPresetId(String(p.preset_id || p.id || ""));
     if (typeof d.incident_title === "string") setTxTitle(d.incident_title);
     if (typeof d.protocol === "string") setTxProtocol(d.protocol);
     if (typeof d.chain === "string") setTxChain(d.chain);
@@ -268,10 +274,11 @@ function AnalyzeConsoleInner() {
         deployer_balance_wei: depBalanceWei.trim() || undefined,
         creation_bytecode: depCreation.trim(),
         deployed_bytecode: depDeployed.trim() || undefined,
+        preset_id: depPresetId || undefined,
         promote_to_incident: promote,
       });
       setDepResult(res);
-      if (promote && res.incident_id) {
+      if (promote && res.incident_id && !res.deduplicated) {
         router.push(`/incidents/${encodeURIComponent(res.incident_id)}`);
       }
     } catch (err) {
@@ -296,10 +303,11 @@ function AnalyzeConsoleInner() {
         chain_id: Number(srcChainId) || 1,
         min_severity: srcMinSeverity,
         protocol_name: srcProtocol.trim() || undefined,
+        preset_id: srcPresetId || undefined,
         promote_to_incident: promote,
       });
       setSrcResult(res);
-      if (promote && res.incident_id) {
+      if (promote && res.incident_id && !res.deduplicated) {
         router.push(`/incidents/${encodeURIComponent(res.incident_id)}`);
       }
     } catch (err) {
@@ -368,10 +376,11 @@ function AnalyzeConsoleInner() {
         terminal_labels: parsedLabels,
         unserved_accounts: parsedUnserved,
         missing_blocks: missingBlocks.length > 0 ? missingBlocks : undefined,
+        preset_id: txPresetId || undefined,
         promote_to_incident: promote,
       });
       setTxResult(res);
-      if (promote && res.incident_id) {
+      if (promote && res.incident_id && !res.deduplicated) {
         router.push(`/incidents/${encodeURIComponent(res.incident_id)}`);
       }
     } catch (err) {
@@ -628,6 +637,15 @@ function AnalyzeConsoleInner() {
                 ["Access Control", Array.isArray(feats.matched_access_control_selectors) ? (feats.matched_access_control_selectors as string[]) : []],
                 ["Approvals", Array.isArray(feats.matched_approval_selectors) ? (feats.matched_approval_selectors as string[]) : []],
               ].filter(([, list]) => list.length > 0) as Array<[string, string[]]>;
+              const establishedDeployer =
+                ctx.established_deployer_context === true ||
+                triage.established_deployer_context === true;
+              const calibrationNote =
+                typeof ctx.live_mainnet_calibration_note === "string"
+                  ? ctx.live_mainnet_calibration_note
+                  : typeof triage.live_mainnet_calibration_note === "string"
+                    ? triage.live_mainnet_calibration_note
+                    : null;
               const verdictCls =
                 verdict === "BENIGN"
                   ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
@@ -636,6 +654,25 @@ function AnalyzeConsoleInner() {
                     : "border-amber-500/40 bg-amber-500/15 text-amber-200";
               return (
               <div className="space-y-5">
+                {depResult.deduplicated && depResult.incident_id && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-500/40 bg-cyan-950/25 px-4 py-3 text-xs text-cyan-100">
+                    <div>
+                      <span className="font-semibold text-cyan-200">
+                        Matched existing incident · new observation attached
+                      </span>
+                      <span className="ml-2 font-mono text-[11px] text-cyan-300/80">
+                        ({depResult.incident_id}
+                        {depResult.observation_id ? ` · obs ${depResult.observation_id}` : ""})
+                      </span>
+                    </div>
+                    <Link
+                      href={`/incidents/${encodeURIComponent(depResult.incident_id)}`}
+                      className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/20 px-3 py-1.5 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/30"
+                    >
+                      Open Incident <ArrowRight size={12} />
+                    </Link>
+                  </div>
+                )}
                 <section className="obs-panel p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2">
@@ -653,6 +690,11 @@ function AnalyzeConsoleInner() {
                       <span className="rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-indigo-200">
                         mode: {verMode}
                       </span>
+                      {establishedDeployer && (
+                        <span className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-200">
+                          Established Deployer Context
+                        </span>
+                      )}
                       <CoverageBadge status={depResult.coverage?.status} compact />
                     </div>
                     {depResult.incident_id && (
@@ -667,6 +709,18 @@ function AnalyzeConsoleInner() {
                       </button>
                     )}
                   </div>
+
+                  {calibrationNote && (
+                    <div className="rounded-lg border border-amber-500/35 bg-amber-950/20 px-3.5 py-2.5 text-xs text-amber-100/90 flex items-start gap-2">
+                      <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-400" />
+                      <div>
+                        <span className="font-semibold text-amber-200">
+                          Live Mainnet Calibration Note:{" "}
+                        </span>
+                        {calibrationNote}
+                      </div>
+                    </div>
+                  )}
 
                   {typeof ctx.summary === "string" && ctx.summary && (
                     <p className="text-xs leading-relaxed text-slate-200">{ctx.summary}</p>
@@ -1033,6 +1087,25 @@ function AnalyzeConsoleInner() {
 
             {srcResult && (
               <div className="space-y-5">
+                {srcResult.deduplicated && srcResult.incident_id && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-500/40 bg-cyan-950/25 px-4 py-3 text-xs text-cyan-100">
+                    <div>
+                      <span className="font-semibold text-cyan-200">
+                        Matched existing incident · new observation attached
+                      </span>
+                      <span className="ml-2 font-mono text-[11px] text-cyan-300/80">
+                        ({srcResult.incident_id}
+                        {srcResult.observation_id ? ` · obs ${srcResult.observation_id}` : ""})
+                      </span>
+                    </div>
+                    <Link
+                      href={`/incidents/${encodeURIComponent(srcResult.incident_id)}`}
+                      className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/20 px-3 py-1.5 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/30"
+                    >
+                      Open Incident <ArrowRight size={12} />
+                    </Link>
+                  </div>
+                )}
                 <section className="obs-panel p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
@@ -1417,6 +1490,25 @@ function AnalyzeConsoleInner() {
 
               return (
               <div className="space-y-5">
+                {txResult.deduplicated && txResult.incident_id && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-500/40 bg-cyan-950/25 px-4 py-3 text-xs text-cyan-100">
+                    <div>
+                      <span className="font-semibold text-cyan-200">
+                        Matched existing incident · new observation attached
+                      </span>
+                      <span className="ml-2 font-mono text-[11px] text-cyan-300/80">
+                        ({txResult.incident_id}
+                        {txResult.observation_id ? ` · obs ${txResult.observation_id}` : ""})
+                      </span>
+                    </div>
+                    <Link
+                      href={`/incidents/${encodeURIComponent(txResult.incident_id)}`}
+                      className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/20 px-3 py-1.5 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/30"
+                    >
+                      Open Incident <ArrowRight size={12} />
+                    </Link>
+                  </div>
+                )}
                 <section className="obs-panel p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2">

@@ -384,26 +384,32 @@ class CorpusAndStoreTests(unittest.TestCase):
         corpus = build_seed_corpus()
         self.assertGreaterEqual(len(corpus), 9)
         provenances = {i.provenance for i in corpus}
-        self.assertIn("historical_documented", provenances)
-        self.assertIn("synthetic_scenario", provenances)
+        self.assertIn("historical_reconstruction", provenances)
+        self.assertIn("synthetic_fixture", provenances)
         for inc in corpus:
             self.assertTrue(verify_record_pin(inc), f"Pin failed for {inc.incident_id}")
-            if inc.provenance == "synthetic_scenario":
+            if inc.provenance == "synthetic_fixture":
                 self.assertIn("SYNTHETIC", inc.title)
 
     def test_sqlite_store_memory_and_file_roundtrip(self) -> None:
+        empty_store = ObservatoryStore(":memory:")
+        try:
+            self.assertEqual(empty_store.list_incidents(), [])
+        finally:
+            empty_store.close()
+
         store = ObservatoryStore(":memory:", auto_seed=True)
         try:
             all_inc = store.list_incidents()
             self.assertGreaterEqual(len(all_inc), 9)
             # Idempotent re-seed does not duplicate or overwrite
-            self.assertEqual(store.seed_corpus_if_empty(), 0)
+            self.assertEqual(store.seed_demo_corpus(), 0)
 
             eth_only = store.list_incidents(chain="ethereum")
             self.assertTrue(all(i.chain == "ethereum" for i in eth_only))
 
-            synth_only = store.list_incidents(provenance="synthetic_scenario")
-            self.assertTrue(all(i.provenance == "synthetic_scenario" for i in synth_only))
+            synth_only = store.list_incidents(provenance="synthetic_fixture")
+            self.assertTrue(all(i.provenance == "synthetic_fixture" for i in synth_only))
 
             ronin = store.get_incident("hist-ronin-2022")
             self.assertEqual(len(store.list_revisions("hist-ronin-2022")), 3)
