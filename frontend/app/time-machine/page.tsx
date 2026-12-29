@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -63,7 +64,9 @@ function formatClock(ts: number | null | undefined, emptyText: string): string {
   return formatUtcTimestamp(ts);
 }
 
-export default function TimeMachinePage() {
+function TimeMachineInner() {
+  const searchParams = useSearchParams();
+  const initialIncidentParam = searchParams.get("incident") || "";
   const healthState = useObservatoryHealth();
 
   const [storedIncidents, setStoredIncidents] = useState<IncidentRecord[]>([]);
@@ -71,7 +74,7 @@ export default function TimeMachinePage() {
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
 
-  const [selectedId, setSelectedId] = useState<string>("");
+  const [selectedId, setSelectedId] = useState<string>(initialIncidentParam);
   const [snapshots, setSnapshots] = useState<TimeMachineSnapshot[]>([]);
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [customReplay, setCustomReplay] = useState<TimeMachineSnapshot | null>(null);
@@ -1015,5 +1018,19 @@ export default function TimeMachinePage() {
         ) : null}
       </main>
     </div>
+  );
+}
+
+export default function TimeMachinePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="obs-shell flex min-h-screen items-center justify-center text-sm text-slate-400">
+          Loading Blockchain Time Machine…
+        </div>
+      }
+    >
+      <TimeMachineInner />
+    </Suspense>
   );
 }

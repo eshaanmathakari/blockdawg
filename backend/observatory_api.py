@@ -93,6 +93,26 @@ from corpus.loader import (  # noqa: E402
     load_manifest as load_corpus_manifest,
 )
 from corpus.validator import validate_corpus  # noqa: E402
+from observatory.store import (  # noqa: E402
+    EVIDENCE_BUNDLE_VERSION,
+    REVIEW_DECISIONS,
+    VISIBILITY_LEVELS,
+    verify_evidence_bundle,
+)
+try:
+    from backend.auth import (  # noqa: E402
+        AdminAuthError,
+        is_admin_authenticated,
+        get_configured_admin_token,
+        require_admin_auth,
+    )
+except ImportError:
+    from auth import (  # noqa: E402
+        AdminAuthError,
+        is_admin_authenticated,
+        get_configured_admin_token,
+        require_admin_auth,
+    )
 from observatory.time_machine import (  # noqa: E402
     compare_snapshots,
     generate_interval_snapshots,
@@ -770,6 +790,7 @@ class ObservatoryService:
         *,
         db_path: str | Path | None = None,
         seed_demo: bool | None = None,
+        admin_token: str | None = None,
     ) -> None:
         should_seed = _env_seed_demo_enabled() if seed_demo is None else bool(seed_demo)
         if store is not None:
@@ -779,12 +800,164 @@ class ObservatoryService:
         else:
             target_path = str(db_path) if db_path is not None else _default_db_path()
             self.store = ObservatoryStore(target_path, auto_seed=should_seed)
+        self._admin_token_override = admin_token
         self._scorer = HeuristicDecisionModel()
         self._verifier = ContextualVerifier(rpc_client=None, index_fetch=_offline_index_fetch)
         self._investigator = EvidenceInvestigator()
         self._bench_lock = threading.Lock()
         self._bench_cache: dict[str, Any] | None = None
         self._fault_cache: dict[str, Any] | None = None
+
+    # ------------------------------------------------------------------
+    # Phase 6: Public/Private Visibility, Evidence Bundles & Admin RBAC
+    # ------------------------------------------------------------------
+
+    def _assert_visible(self, incident_id: str, *, is_admin: bool = False) -> dict[str, Any]:
+        """Return review_state if caller may access incident, else raise 404 (no existence leak)."""
+        state = self.store.get_review_state(incident_id)
+        if state["visibility"] in {"private_unreviewed", "private_restricted"} and not is_admin:
+            raise IncidentNotFoundError(f"Incident not found: {incident_id}")
+        return state
+
+    def _validate_visibility_opt(self, value: Any) -> str | None:
+        if value is None or not str(value).strip():
+            return None
+        vis = str(value).strip().lower()
+        if vis not in VISIBILITY_LEVELS:
+            raise ObservatoryValidationError(
+                f"Invalid visibility={vis!r}; expected one of {VISIBILITY_LEVELS}"
+            )
+        return vis
+
+    def get_evidence_bundle(self, incident_id: str, *, is_admin: bool = False) -> dict[str, Any]:
+        _validate_incident_id(incident_id)
+        self._assert_visible(incident_id, is_admin=is_admin)
+        return self.store.export_evidence_bundle(incident_id)
+
+    def verify_evidence_or_envelope(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, Mapping):
+            raise ObservatoryValidationError("Verification payload must be a JSON object")
+        if (
+            payload.get("schema_version") == EVIDENCE_BUNDLE_VERSION
+            or payload.get("version") == EVIDENCE_BUNDLE_VERSION
+            or "bundle_sha256" in payload
+        ):
+            return verify_evidence_bundle(dict(payload))
+        if payload.get("schema_version") == "evidence-envelope/1" or "envelope_sha256" in payload:
+            ok = verify_envelope_integrity(payload)
+            return {
+                "valid": ok,
+                "kind": "evidence-envelope/1",
+                "checked_pins": ["envelope_sha256", "content_sha256"] if ok else ["envelope_sha256"],
+                "errors": [] if ok else ["Evidence envelope SHA-256 integrity verification failed."],
+            }
+        return {
+            "valid": False,
+            "kind": "unknown",
+            "checked_pins": [],
+            "errors": [
+                "Unsupported payload schema; expected 'evidence-bundle/1' or 'evidence-envelope/1'."
+            ],
+        }
+
+    def get_admin_status(
+        self,
+        *,
+        authorization: str | None = None,
+        x_admin_token: str | None = None,
+    ) -> dict[str, Any]:
+        configured = get_configured_admin_token(self._admin_token_override) is not None
+        authed = is_admin_authenticated(
+            authorization=authorization,
+            x_admin_token=x_admin_token,
+            configured_token=self._admin_token_override,
+        )
+        return {
+            "admin_configured": configured,
+            "authenticated": authed,
+            "public_access_mode": "read_only_default",
+        }
+
+    def get_admin_review_queue(
+        self,
+        *,
+        authorization: str | None = None,
+        x_admin_token: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        require_admin_auth(
+            authorization=authorization,
+            x_admin_token=x_admin_token,
+            configured_token=self._admin_token_override,
+        )
+        if type(limit) is not int or limit < 1 or limit > 500:
+            raise ObservatoryValidationError("limit must be an integer between 1 and 500")
+        items = self.store.list_review_queue(limit=limit)
+        audit = self.store.list_review_audit_log(limit=25)
+        return {
+            "count": len(items),
+            "items": items,
+            "audit_log": audit,
+        }
+
+    def submit_admin_review(
+        self,
+        incident_id: str,
+        payload: Mapping[str, Any],
+        *,
+        authorization: str | None = None,
+        x_admin_token: str | None = None,
+    ) -> dict[str, Any]:
+        require_admin_auth(
+            authorization=authorization,
+            x_admin_token=x_admin_token,
+            configured_token=self._admin_token_override,
+        )
+        _validate_incident_id(incident_id)
+        decision = str(payload.get("decision") or "").strip().lower()
+        reviewer = str(payload.get("reviewer") or "").strip()
+        rationale = str(payload.get("rationale") or "").strip()
+        if decision not in REVIEW_DECISIONS:
+            raise ObservatoryValidationError(
+                f"Invalid decision={decision!r}; expected one of {REVIEW_DECISIONS}"
+            )
+        if not reviewer:
+            raise ObservatoryValidationError("reviewer is required")
+        if not rationale:
+            raise ObservatoryValidationError("rationale is required")
+        try:
+            return self.store.set_review_decision(
+                incident_id,
+                decision=decision,
+                reviewer=reviewer,
+                rationale=rationale,
+            )
+        except ValueError as exc:
+            raise ObservatoryValidationError(str(exc)) from exc
+
+    def get_admin_audit_log(
+        self,
+        *,
+        incident_id: str | None = None,
+        authorization: str | None = None,
+        x_admin_token: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        require_admin_auth(
+            authorization=authorization,
+            x_admin_token=x_admin_token,
+            configured_token=self._admin_token_override,
+        )
+        if type(limit) is not int or limit < 1 or limit > 500:
+            raise ObservatoryValidationError("limit must be an integer between 1 and 500")
+        entries = self.store.list_review_audit_log(
+            incident_id=incident_id.strip() if incident_id and incident_id.strip() else None,
+            limit=limit,
+        )
+        return {
+            "count": len(entries),
+            "entries": entries,
+        }
 
     def seed_demo_corpus(self) -> dict[str, Any]:
         """Explicitly seed the demonstration corpus idempotently (demo/test use only)."""
@@ -1097,9 +1270,15 @@ class ObservatoryService:
     # Phase 3: Blockchain Time Machine
     # ------------------------------------------------------------------
 
-    def _resolve_incident_or_corpus(self, incident_id: str) -> IncidentRecord | dict[str, Any]:
+    def _resolve_incident_or_corpus(
+        self,
+        incident_id: str,
+        *,
+        is_admin: bool = False,
+    ) -> IncidentRecord | dict[str, Any]:
         _validate_incident_id(incident_id)
         try:
+            self._assert_visible(incident_id, is_admin=is_admin)
             return self.store.get_incident(incident_id)
         except IncidentNotFoundError:
             rec = get_corpus_incident(incident_id)
@@ -1112,8 +1291,8 @@ class ObservatoryService:
             return self.store.list_incidents()
         return load_corpus()
 
-    def get_time_machine_snapshots(self, incident_id: str) -> dict[str, Any]:
-        target = self._resolve_incident_or_corpus(incident_id)
+    def get_time_machine_snapshots(self, incident_id: str, *, is_admin: bool = False) -> dict[str, Any]:
+        target = self._resolve_incident_or_corpus(incident_id, is_admin=is_admin)
         candidates = self._all_similarity_candidates(target)
         snaps = generate_interval_snapshots(target, corpus_incidents=candidates)
         return {
@@ -1122,8 +1301,14 @@ class ObservatoryService:
             "snapshots": [s.to_dict() for s in snaps],
         }
 
-    def get_time_machine_replay(self, incident_id: str, *, cutoff_ts: int) -> dict[str, Any]:
-        target = self._resolve_incident_or_corpus(incident_id)
+    def get_time_machine_replay(
+        self,
+        incident_id: str,
+        *,
+        cutoff_ts: int,
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
+        target = self._resolve_incident_or_corpus(incident_id, is_admin=is_admin)
         candidates = self._all_similarity_candidates(target)
         snap = replay_at(target, int(cutoff_ts), corpus_incidents=candidates)
         return snap.to_dict()
@@ -1134,8 +1319,9 @@ class ObservatoryService:
         *,
         from_ts: int,
         to_ts: int,
+        is_admin: bool = False,
     ) -> dict[str, Any]:
-        target = self._resolve_incident_or_corpus(incident_id)
+        target = self._resolve_incident_or_corpus(incident_id, is_admin=is_admin)
         candidates = self._all_similarity_candidates(target)
         snap_a = replay_at(target, int(from_ts), corpus_incidents=candidates)
         snap_b = replay_at(target, int(to_ts), corpus_incidents=candidates)
@@ -1383,7 +1569,7 @@ class ObservatoryService:
             "paid_api_required": False,
         }
 
-    def run_investigator(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def run_investigator(self, payload: Mapping[str, Any], *, is_admin: bool = False) -> dict[str, Any]:
         if not isinstance(payload, Mapping):
             raise ObservatoryValidationError("Investigator run payload must be a JSON object")
         incident_id = str(payload.get("incident_id") or "").strip()
@@ -1393,7 +1579,7 @@ class ObservatoryService:
         cutoff_raw = payload.get("cutoff_ts")
         cutoff_ts = int(cutoff_raw) if cutoff_raw is not None else None
 
-        target = self._resolve_incident_or_corpus(incident_id)
+        target = self._resolve_incident_or_corpus(incident_id, is_admin=is_admin)
         candidates = self._all_similarity_candidates(target)
         inv = self._build_investigator_instance(investigator_name)
         res = inv.investigate(target, cutoff_ts=cutoff_ts, corpus_incidents=candidates)
@@ -1422,6 +1608,7 @@ class ObservatoryService:
         provenance: str | None = None,
         q: str | None = None,
         limit: int = 50,
+        include_private: bool = False,
     ) -> dict[str, Any]:
         if type(limit) is not int or limit < 1 or limit > 500:
             raise ObservatoryValidationError("limit must be an integer between 1 and 500")
@@ -1431,6 +1618,7 @@ class ObservatoryService:
             vector_id=vector.strip() if vector and vector.strip() else None,
             provenance=provenance.strip() if provenance and provenance.strip() else None,
             search=q.strip() if q and q.strip() else None,
+            include_private=include_private,
         )
         sliced = records[:limit]
         return {
@@ -1438,8 +1626,15 @@ class ObservatoryService:
             "incidents": [r.to_dict() for r in sliced],
         }
 
-    def get_incident(self, incident_id: str, *, as_of: int | None = None) -> dict[str, Any]:
+    def get_incident(
+        self,
+        incident_id: str,
+        *,
+        as_of: int | None = None,
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
         _validate_incident_id(incident_id)
+        review_state = self._assert_visible(incident_id, is_admin=is_admin)
         record = self.store.get_incident(incident_id)
         if as_of is not None:
             record = reconstruct_incident_as_of(record, int(as_of))
@@ -1450,12 +1645,12 @@ class ObservatoryService:
             "pin_valid": verify_record_pin(record),
             "observation_count": len(obs),
             "alert_count": len(alerts),
+            "review_state": review_state,
         }
 
-    def list_incident_observations(self, incident_id: str) -> dict[str, Any]:
+    def list_incident_observations(self, incident_id: str, *, is_admin: bool = False) -> dict[str, Any]:
         _validate_incident_id(incident_id)
-        # Verify incident exists so callers get clean 404 semantics
-        self.store.get_incident(incident_id)
+        self._assert_visible(incident_id, is_admin=is_admin)
         obs = self.store.list_observations(incident_id=incident_id)
         alerts = self.store.list_alerts(incident_id=incident_id)
         return {
@@ -1604,18 +1799,28 @@ class ObservatoryService:
         except Exception as exc:
             raise ObservatoryValidationError(str(exc)) from exc
 
-        self.store.save_incident(record)
+        visibility = self._validate_visibility_opt(payload.get("visibility"))
+        self.store.save_incident(record, visibility=visibility)
+        review_state = self.store.get_review_state(record.incident_id)
         return {
             "incident": record.to_dict(),
             "pin_valid": verify_record_pin(record),
+            "review_state": review_state,
         }
 
     # ------------------------------------------------------------------
     # Temporal Knowledge Graph & Time-Travel
     # ------------------------------------------------------------------
 
-    def get_incident_graph(self, incident_id: str, *, as_of: int | None = None) -> dict[str, Any]:
+    def get_incident_graph(
+        self,
+        incident_id: str,
+        *,
+        as_of: int | None = None,
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
         _validate_incident_id(incident_id)
+        self._assert_visible(incident_id, is_admin=is_admin)
         full_incident = self.store.get_incident(incident_id)
 
         if as_of is not None:
@@ -1679,14 +1884,28 @@ class ObservatoryService:
     # Investigation, Claim Reconciliation & Evidence Append
     # ------------------------------------------------------------------
 
-    def get_investigation(self, incident_id: str, *, as_of: int | None = None) -> dict[str, Any]:
+    def get_investigation(
+        self,
+        incident_id: str,
+        *,
+        as_of: int | None = None,
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
         _validate_incident_id(incident_id)
+        self._assert_visible(incident_id, is_admin=is_admin)
         incident = self.store.get_incident(incident_id)
         brief = self._investigator.investigate(incident, as_of_ts=int(as_of) if as_of is not None else None)
         return brief.to_dict()
 
-    def submit_claim(self, incident_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def submit_claim(
+        self,
+        incident_id: str,
+        payload: Mapping[str, Any],
+        *,
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
         _validate_incident_id(incident_id)
+        self._assert_visible(incident_id, is_admin=is_admin)
         incident = self.store.get_incident(incident_id)
         head_rev_id = incident.revisions[-1].revision_id if incident.revisions else None
         expected_parent = payload.get("expected_parent_revision_id") or head_rev_id
@@ -1777,8 +1996,15 @@ class ObservatoryService:
             "revision_added": latest_rev,
         }
 
-    def submit_evidence(self, incident_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def submit_evidence(
+        self,
+        incident_id: str,
+        payload: Mapping[str, Any],
+        *,
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
         _validate_incident_id(incident_id)
+        self._assert_visible(incident_id, is_admin=is_admin)
         incident = self.store.get_incident(incident_id)
         head_rev_id = incident.revisions[-1].revision_id if incident.revisions else None
         expected_parent = payload.get("expected_parent_revision_id") or head_rev_id
@@ -2108,8 +2334,9 @@ class ObservatoryService:
                     **({"preset_id": matched_preset_id} if matched_preset_id else {}),
                 },
             )
+            requested_vis = self._validate_visibility_opt(payload.get("visibility"))
             persisted, created_new = self.store.ingest_observation_for_incident(
-                obs_rec, candidate_record, alert=alert_rec
+                obs_rec, candidate_record, alert=alert_rec, visibility=requested_vis
             )
             self.store.save_evidence_envelope(
                 build_evidence_envelope(
@@ -2334,8 +2561,9 @@ class ObservatoryService:
                     **({"preset_id": matched_preset_id} if matched_preset_id else {}),
                 },
             )
+            requested_vis = self._validate_visibility_opt(payload.get("visibility"))
             persisted, created_new = self.store.ingest_observation_for_incident(
-                obs_rec, candidate_record, alert=alert_rec
+                obs_rec, candidate_record, alert=alert_rec, visibility=requested_vis
             )
             self.store.save_evidence_envelope(
                 build_evidence_envelope(
@@ -2673,7 +2901,10 @@ class ObservatoryService:
                     **({"preset_id": matched_preset_id} if matched_preset_id else {}),
                 },
             )
-            persisted, created_new = self.store.ingest_observation_for_incident(obs_rec, candidate_record)
+            requested_vis = self._validate_visibility_opt(payload.get("visibility"))
+            persisted, created_new = self.store.ingest_observation_for_incident(
+                obs_rec, candidate_record, visibility=requested_vis
+            )
             self.store.save_evidence_envelope(
                 build_evidence_envelope(
                     evidence_id=obs_id,
@@ -2896,6 +3127,7 @@ try:
         protocol_name: str | None = None
         preset_id: str | None = None
         provenance: str | None = None
+        visibility: str | None = None
         promote_to_incident: bool = False
 
     class SourceAnalysisRequest(_PydanticBaseModel):
@@ -2906,6 +3138,7 @@ try:
         protocol_name: str | None = None
         preset_id: str | None = None
         provenance: str | None = None
+        visibility: str | None = None
         promote_to_incident: bool = False
 
     class TransferInput(_PydanticBaseModel):
@@ -2938,6 +3171,7 @@ try:
         min_transfer_raw: Any = "0"
         preset_id: str | None = None
         provenance: str | None = None
+        visibility: str | None = None
         promote_to_incident: bool = False
 
     class IncidentCreateRequest(_PydanticBaseModel):
@@ -2947,6 +3181,7 @@ try:
         chain: str = "ethereum"
         status: str = "investigating"
         provenance: str = "user_submitted_unverified"
+        visibility: str | None = None
         first_observed_at: str | None = None
         first_observed_ts: int | None = None
         first_observed_block: int | None = None
@@ -2962,6 +3197,11 @@ try:
         investigator: str = "combined"
         cutoff_ts: int | None = None
 
+    class AdminReviewRequest(_PydanticBaseModel):
+        decision: str = _PydanticField(..., min_length=1)
+        reviewer: str = _PydanticField(..., min_length=1)
+        rationale: str = _PydanticField(..., min_length=1)
+
     _PYDANTIC_AVAILABLE = True
 except ImportError:
     _PYDANTIC_AVAILABLE = False
@@ -2972,12 +3212,19 @@ def create_observatory_router(service: ObservatoryService | None = None):
     if not _PYDANTIC_AVAILABLE:
         return None
     try:
-        from fastapi import APIRouter, HTTPException, Query  # type: ignore
+        from fastapi import APIRouter, Header, HTTPException, Query  # type: ignore
     except ImportError:
         return None
 
     svc = service or get_default_observatory_service()
     router = APIRouter(prefix="/api/v2/observatory", tags=["observatory"])
+
+    def _caller_is_admin(authorization: str | None, x_admin_token: str | None) -> bool:
+        return is_admin_authenticated(
+            authorization=authorization,
+            x_admin_token=x_admin_token,
+            configured_token=svc._admin_token_override,
+        )
 
     @router.get("/health")
     def health() -> dict[str, Any]:
@@ -2999,6 +3246,8 @@ def create_observatory_router(service: ObservatoryService | None = None):
         provenance: str | None = Query(None),
         q: str | None = Query(None),
         limit: int = Query(50, ge=1, le=500),
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         try:
             return svc.list_incidents(
@@ -3008,6 +3257,7 @@ def create_observatory_router(service: ObservatoryService | None = None):
                 provenance=provenance,
                 q=q,
                 limit=limit,
+                include_private=_caller_is_admin(authorization, x_blockdawg_admin_token),
             )
         except ObservatoryValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -3016,18 +3266,54 @@ def create_observatory_router(service: ObservatoryService | None = None):
     def get_incident(
         incident_id: str,
         as_of: int | None = Query(None),
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         try:
-            return svc.get_incident(incident_id, as_of=as_of)
+            return svc.get_incident(
+                incident_id,
+                as_of=as_of,
+                is_admin=_caller_is_admin(authorization, x_blockdawg_admin_token),
+            )
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.get("/incidents/{incident_id}/observations")
-    def list_incident_observations(incident_id: str) -> dict[str, Any]:
+    @router.get("/incidents/{incident_id}/evidence-bundle")
+    def get_evidence_bundle(
+        incident_id: str,
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
         try:
-            return svc.list_incident_observations(incident_id)
+            return svc.get_evidence_bundle(
+                incident_id,
+                is_admin=_caller_is_admin(authorization, x_blockdawg_admin_token),
+            )
+        except IncidentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/evidence/verify")
+    def verify_evidence(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return svc.verify_evidence_or_envelope(payload)
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/incidents/{incident_id}/observations")
+    def list_incident_observations(
+        incident_id: str,
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        try:
+            return svc.list_incident_observations(
+                incident_id,
+                is_admin=_caller_is_admin(authorization, x_blockdawg_admin_token),
+            )
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
@@ -3046,9 +3332,15 @@ def create_observatory_router(service: ObservatoryService | None = None):
     def get_incident_graph(
         incident_id: str,
         as_of: int | None = Query(None),
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         try:
-            return svc.get_incident_graph(incident_id, as_of=as_of)
+            return svc.get_incident_graph(
+                incident_id,
+                as_of=as_of,
+                is_admin=_caller_is_admin(authorization, x_blockdawg_admin_token),
+            )
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
@@ -3058,18 +3350,33 @@ def create_observatory_router(service: ObservatoryService | None = None):
     def get_investigation(
         incident_id: str,
         as_of: int | None = Query(None),
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         try:
-            return svc.get_investigation(incident_id, as_of=as_of)
+            return svc.get_investigation(
+                incident_id,
+                as_of=as_of,
+                is_admin=_caller_is_admin(authorization, x_blockdawg_admin_token),
+            )
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.post("/incidents/{incident_id}/claims")
-    def submit_claim(incident_id: str, payload: ClaimRequest) -> dict[str, Any]:
+    def submit_claim(
+        incident_id: str,
+        payload: ClaimRequest,
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
         try:
-            return svc.submit_claim(incident_id, payload.model_dump())
+            return svc.submit_claim(
+                incident_id,
+                payload.model_dump(),
+                is_admin=_caller_is_admin(authorization, x_blockdawg_admin_token),
+            )
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (StaleRevisionError, ImmutableHistoryError) as exc:
@@ -3078,9 +3385,18 @@ def create_observatory_router(service: ObservatoryService | None = None):
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.post("/incidents/{incident_id}/evidence")
-    def submit_evidence(incident_id: str, payload: EvidenceRequest) -> dict[str, Any]:
+    def submit_evidence(
+        incident_id: str,
+        payload: EvidenceRequest,
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
         try:
-            return svc.submit_evidence(incident_id, payload.model_dump())
+            return svc.submit_evidence(
+                incident_id,
+                payload.model_dump(),
+                is_admin=_caller_is_admin(authorization, x_blockdawg_admin_token),
+            )
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (StaleRevisionError, ImmutableHistoryError) as exc:
@@ -3225,9 +3541,16 @@ def create_observatory_router(service: ObservatoryService | None = None):
 
     # Phase 3: Blockchain Time Machine
     @router.get("/time-machine/{incident_id}/snapshots")
-    def time_machine_snapshots(incident_id: str) -> dict[str, Any]:
+    def time_machine_snapshots(
+        incident_id: str,
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
         try:
-            return svc.get_time_machine_snapshots(incident_id)
+            return svc.get_time_machine_snapshots(
+                incident_id,
+                is_admin=_caller_is_admin(authorization, x_blockdawg_admin_token),
+            )
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
@@ -3237,9 +3560,15 @@ def create_observatory_router(service: ObservatoryService | None = None):
     def time_machine_replay(
         incident_id: str,
         cutoff_ts: int = Query(...),
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         try:
-            return svc.get_time_machine_replay(incident_id, cutoff_ts=cutoff_ts)
+            return svc.get_time_machine_replay(
+                incident_id,
+                cutoff_ts=cutoff_ts,
+                is_admin=_caller_is_admin(authorization, x_blockdawg_admin_token),
+            )
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
@@ -3250,9 +3579,16 @@ def create_observatory_router(service: ObservatoryService | None = None):
         incident_id: str,
         from_ts: int = Query(...),
         to_ts: int = Query(...),
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         try:
-            return svc.get_time_machine_compare(incident_id, from_ts=from_ts, to_ts=to_ts)
+            return svc.get_time_machine_compare(
+                incident_id,
+                from_ts=from_ts,
+                to_ts=to_ts,
+                is_admin=_caller_is_admin(authorization, x_blockdawg_admin_token),
+            )
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
@@ -3286,9 +3622,16 @@ def create_observatory_router(service: ObservatoryService | None = None):
         return svc.list_investigators()
 
     @router.post("/investigators/run")
-    def run_investigator(payload: InvestigatorRunRequest) -> dict[str, Any]:
+    def run_investigator(
+        payload: InvestigatorRunRequest,
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
         try:
-            return svc.run_investigator(payload.model_dump())
+            return svc.run_investigator(
+                payload.model_dump(),
+                is_admin=_caller_is_admin(authorization, x_blockdawg_admin_token),
+            )
         except IncidentNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
@@ -3297,5 +3640,73 @@ def create_observatory_router(service: ObservatoryService | None = None):
     @router.get("/investigators/ablation")
     def investigator_ablation(refresh: bool = Query(False)) -> dict[str, Any]:
         return svc.get_investigator_ablation(refresh=refresh)
+
+    # Phase 6: Authenticated Admin Review Governance (Fail-Closed RBAC)
+    @router.get("/admin/status")
+    def admin_status(
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        return svc.get_admin_status(
+            authorization=authorization,
+            x_admin_token=x_blockdawg_admin_token,
+        )
+
+    @router.get("/admin/review-queue")
+    def admin_review_queue(
+        limit: int = Query(100, ge=1, le=500),
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        try:
+            return svc.get_admin_review_queue(
+                authorization=authorization,
+                x_admin_token=x_blockdawg_admin_token,
+                limit=limit,
+            )
+        except AdminAuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/admin/incidents/{incident_id}/review")
+    def admin_submit_review(
+        incident_id: str,
+        payload: AdminReviewRequest,
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        try:
+            return svc.submit_admin_review(
+                incident_id,
+                payload.model_dump(),
+                authorization=authorization,
+                x_admin_token=x_blockdawg_admin_token,
+            )
+        except AdminAuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        except IncidentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/admin/audit-log")
+    def admin_audit_log(
+        incident_id: str | None = Query(None),
+        limit: int = Query(100, ge=1, le=500),
+        authorization: str | None = Header(default=None),
+        x_blockdawg_admin_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        try:
+            return svc.get_admin_audit_log(
+                incident_id=incident_id,
+                authorization=authorization,
+                x_admin_token=x_blockdawg_admin_token,
+                limit=limit,
+            )
+        except AdminAuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return router

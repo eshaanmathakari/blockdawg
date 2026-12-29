@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   ArrowRight,
   BarChart3,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   FileCheck2,
   Filter,
   GitBranch,
+  History,
   RefreshCw,
   ScanSearch,
   Search,
@@ -29,16 +31,20 @@ import {
 } from "./components/ObservatoryBadges";
 import {
   fetchBenchmarks,
+  fetchCorpusIncidents,
   fetchCoverageSummary,
   fetchIncidents,
+  fetchObservationStatus,
   fetchTaxonomy,
   formatExactUsd,
   formatUtcTimestamp,
   formatVectorLabel,
   seedDemoCorpus,
   type BenchmarksResponse,
+  type CorpusIncidentSummary,
   type CoverageAuditResponse,
   type IncidentRecord,
+  type ObservationStatusResponse,
   type VectorDefinition,
 } from "./lib/ObservatoryClient";
 
@@ -61,11 +67,17 @@ export default function ObservatoryHomePage() {
   const healthState = useObservatoryHealth();
 
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
+  const [corpusIncidents, setCorpusIncidents] = useState<CorpusIncidentSummary[]>([]);
+  const [corpusTotal, setCorpusTotal] = useState<number>(0);
+  const [corpusSynthetic, setCorpusSynthetic] = useState<number>(0);
+  const [obsStatus, setObsStatus] = useState<ObservationStatusResponse | null>(null);
+  const [feedTab, setFeedTab] = useState<"observatory" | "corpus">("observatory");
   const [taxonomy, setTaxonomy] = useState<VectorDefinition[]>([]);
   const [coverage, setCoverage] = useState<CoverageAuditResponse | null>(null);
   const [benchmarks, setBenchmarks] = useState<BenchmarksResponse | null>(null);
 
   const [loadingFeed, setLoadingFeed] = useState(true);
+  const [loadingCorpus, setLoadingCorpus] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [seedMessage, setSeedMessage] = useState<string | null>(null);
@@ -79,14 +91,16 @@ export default function ObservatoryHomePage() {
 
   const loadMetadata = useCallback(async () => {
     try {
-      const [taxRes, covRes, benchRes] = await Promise.allSettled([
+      const [taxRes, covRes, benchRes, obsRes] = await Promise.allSettled([
         fetchTaxonomy(),
         fetchCoverageSummary(),
         fetchBenchmarks(false),
+        fetchObservationStatus(),
       ]);
       if (taxRes.status === "fulfilled") setTaxonomy(taxRes.value.vectors || []);
       if (covRes.status === "fulfilled") setCoverage(covRes.value);
       if (benchRes.status === "fulfilled") setBenchmarks(benchRes.value);
+      if (obsRes.status === "fulfilled") setObsStatus(obsRes.value);
     } catch {
       // Handled per-request above
     }
@@ -112,6 +126,25 @@ export default function ObservatoryHomePage() {
     }
   }, [statusFilter, chainFilter, vectorFilter, provenanceFilter, query]);
 
+  const loadCorpus = useCallback(async () => {
+    setLoadingCorpus(true);
+    try {
+      const res = await fetchCorpusIncidents({
+        chain: chainFilter || undefined,
+        vector: vectorFilter || undefined,
+        q: query.trim() || undefined,
+        limit: 100,
+      });
+      setCorpusIncidents(res.incidents || []);
+      setCorpusTotal(res.total_corpus_incidents ?? res.count ?? 0);
+      setCorpusSynthetic(res.synthetic_incidents ?? 0);
+    } catch {
+      setCorpusIncidents([]);
+    } finally {
+      setLoadingCorpus(false);
+    }
+  }, [chainFilter, vectorFilter, query]);
+
   useEffect(() => {
     void loadMetadata();
   }, [loadMetadata]);
@@ -119,14 +152,16 @@ export default function ObservatoryHomePage() {
   useEffect(() => {
     const t = setTimeout(() => {
       void loadIncidents();
+      void loadCorpus();
     }, 150);
     return () => clearTimeout(t);
-  }, [loadIncidents]);
+  }, [loadIncidents, loadCorpus]);
 
   const refreshAll = () => {
     healthState.refresh();
     void loadMetadata();
     void loadIncidents();
+    void loadCorpus();
   };
 
   const resetFilters = () => {
@@ -393,15 +428,84 @@ export default function ObservatoryHomePage() {
           )}
         </section>
 
+        {/* Observation & Service Health Strip */}
+        {obsStatus && (
+          <section className="obs-panel p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-200">
+                <Activity size={14} className="text-teal-400" />
+                Observation &amp; Service Health
+                <span className="font-mono text-[10px] font-normal text-slate-500">
+                  {obsStatus.schema_version}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-300 tabular-nums">
+                <span>
+                  runs: <strong className="text-slate-100">{obsStatus.run_count}</strong>
+                </span>
+                <span>
+                  blocks:{" "}
+                  <strong className="text-emerald-300">{obsStatus.blocks_observed}</strong>/
+                  {obsStatus.blocks_attempted}
+                </span>
+                <span>
+                  p50/p95:{" "}
+                  <strong className="text-sky-300">
+                    {obsStatus.p50_latency_ms !== null ? `${obsStatus.p50_latency_ms.toFixed(1)}` : "—"} /{" "}
+                    {obsStatus.p95_latency_ms !== null ? `${obsStatus.p95_latency_ms.toFixed(1)}ms` : "—"}
+                  </strong>
+                </span>
+                <span>
+                  envelopes:{" "}
+                  <strong className="text-indigo-300">{obsStatus.stored_evidence_envelopes}</strong>
+                </span>
+                <span>
+                  reorgs:{" "}
+                  <strong className={obsStatus.reorgs_detected > 0 ? "text-amber-300" : "text-slate-300"}>
+                    {obsStatus.reorgs_detected}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* Filter Toolbar */}
         <section className="obs-panel p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
-              <Filter size={13} className="text-sky-400" />
-              Public Security Incident Feed
-              <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-200 tabular-nums">
-                {loadingFeed ? "…" : incidents.length}
-              </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex rounded-lg border border-slate-700/80 bg-slate-950/70 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setFeedTab("observatory")}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition ${
+                    feedTab === "observatory"
+                      ? "bg-sky-500/20 text-sky-200"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Filter size={12} />
+                  Observatory Feed
+                  <span className="font-mono text-[10px] tabular-nums">
+                    ({loadingFeed ? "…" : incidents.length})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFeedTab("corpus")}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition ${
+                    feedTab === "corpus"
+                      ? "bg-cyan-500/20 text-cyan-200"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <History size={12} />
+                  Documented Corpus
+                  <span className="font-mono text-[10px] tabular-nums">
+                    ({corpusTotal || corpusIncidents.length} real · {corpusSynthetic} synth)
+                  </span>
+                </button>
+              </div>
             </div>
             <div className="flex items-center gap-2">
               {hasFilters && (
@@ -416,10 +520,10 @@ export default function ObservatoryHomePage() {
               )}
               <button
                 type="button"
-                onClick={() => void loadIncidents()}
+                onClick={refreshAll}
                 className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
               >
-                <RefreshCw size={12} className={loadingFeed ? "animate-spin" : ""} />
+                <RefreshCw size={12} className={loadingFeed || loadingCorpus ? "animate-spin" : ""} />
                 Refresh
               </button>
             </div>
@@ -506,8 +610,68 @@ export default function ObservatoryHomePage() {
           </div>
         </section>
 
-        {/* Incident Feed Grid */}
-        {loadingFeed ? (
+        {/* Incident Feed Grid OR 100-Incident Documented Historical Corpus */}
+        {feedTab === "corpus" ? (
+          loadingCorpus ? (
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {[0, 1, 2, 3, 4, 5].map((i) => (
+                <div key={i} className="obs-panel h-40 animate-pulse p-5">
+                  <div className="h-4 w-2/3 rounded bg-slate-800" />
+                  <div className="mt-3 h-3 w-1/2 rounded bg-slate-800/80" />
+                </div>
+              ))}
+            </div>
+          ) : corpusIncidents.length === 0 ? (
+            <div className="obs-panel p-10 text-center text-sm text-slate-400">
+              No documented corpus incidents match your filters.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/20 px-4 py-2 text-xs text-cyan-200 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Documented Historical Corpus: <strong>{corpusTotal || corpusIncidents.length}</strong> real exploits ·{" "}
+                  <strong>{corpusSynthetic}</strong> synthetic fixtures (strictly separated from live operational metrics).
+                </span>
+                <span className="font-mono text-[10px] text-cyan-300/80">
+                  Click any record to replay in Time Machine
+                </span>
+              </div>
+              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {corpusIncidents.map((c) => (
+                  <Link
+                    key={c.incident_id}
+                    href={`/time-machine?incident=${encodeURIComponent(c.incident_id)}`}
+                    className="obs-panel group flex flex-col justify-between gap-3 p-4 transition hover:border-cyan-500/45 hover:bg-[#111b2a]"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <ProvenanceBadge provenance={c.provenance} />
+                        {c.tier && (
+                          <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                            {c.tier}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-sm font-semibold leading-snug text-slate-100 group-hover:text-cyan-200 transition">
+                        {c.title}
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        {c.protocol} · <span className="uppercase font-mono text-[11px]">{c.chain}</span>
+                        {c.protocol_family ? ` · ${c.protocol_family}` : ""}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-slate-800/80 pt-2.5 text-[11px]">
+                      <code className="font-mono text-slate-500">{c.incident_id}</code>
+                      <span className="inline-flex items-center gap-1 font-medium text-cyan-400">
+                        Replay <ArrowRight size={12} />
+                      </span>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )
+        ) : loadingFeed ? (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {[0, 1, 2, 3, 4, 5].map((i) => (
               <div

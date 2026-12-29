@@ -174,7 +174,7 @@ class Phase1SchemaMigrationTests(unittest.TestCase):
         store = ObservatoryStore(":memory:")
         try:
             self.assertEqual(store.schema_version(), CURRENT_SCHEMA_VERSION)
-            self.assertEqual(CURRENT_SCHEMA_VERSION, 3)
+            self.assertGreaterEqual(CURRENT_SCHEMA_VERSION, 3)
             self.assertEqual(store.rollback_to(2), 2)
             self.assertEqual(store.rollback_to(1), 1)
             self.assertEqual(store.rollback_to(0), 0)
@@ -353,7 +353,8 @@ class DurableObserverTests(unittest.TestCase):
             self.assertEqual(res["alerts_emitted"], 1)
 
             # Unreviewed alert MUST NOT auto-promote to confirmed malicious incident!
-            self.assertEqual(len(store.list_incidents()), 1)
+            self.assertEqual(len(store.list_incidents()), 0)  # inc-sep is user_submitted_unverified -> private by default
+            self.assertEqual(len(store.list_incidents(include_private=True)), 1)
             dep_envs = store.list_evidence_envelopes(source_type="rpc_deployment_observation")
             self.assertEqual(len(dep_envs), 1)
             self.assertEqual(dep_envs[0].verification_status, "runtime_observed")

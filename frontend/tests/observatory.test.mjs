@@ -8,14 +8,27 @@ import {
   analyzeTxBundle,
   buildIncidentQueryString,
   computeTimelineBounds,
+  fetchAdminAuditLog,
+  fetchAdminReviewQueue,
+  fetchAdminStatus,
+  fetchArenaManifest,
+  fetchArenaScorecard,
   fetchBenchmarks,
   fetchCorpusIncidents,
+  fetchCorpusManifest,
   fetchCoverageSummary,
+  fetchEnvelopeDetail,
+  fetchEnvelopes,
   fetchHealth,
   fetchIncidentDetail,
+  fetchIncidentEvidenceBundle,
   fetchIncidentGraph,
   fetchIncidentInvestigation,
   fetchIncidents,
+  fetchInvestigatorAblation,
+  fetchInvestigators,
+  fetchObservationCoverage,
+  fetchObservationStatus,
   fetchPresets,
   fetchTaxonomy,
   fetchTimeMachineCompare,
@@ -37,11 +50,14 @@ import {
   isDemonstrationProvenance,
   isOperationalProvenance,
   resolveTimelineMilestone,
+  runInvestigator,
   seedDemoCorpus,
   shortHash,
   sortDefenseActions,
+  submitAdminReviewDecision,
   submitIncidentClaim,
   submitIncidentEvidence,
+  verifyEvidencePayload,
 } from "../app/lib/ObservatoryClient.ts";
 
 function jsonResponse(body, status = 200) {
@@ -384,4 +400,55 @@ test("Time Machine & Corpus API helpers hit exact paths and format interval offs
   assert.equal((await fetchTimeMachineCompare("hist-ronin-2022", 100, 200, opts)).diff.diff_sha256, "def");
   assert.equal((await fetchCorpusIncidents({ tier: "tier_10" }, opts)).count, 10);
   assert.equal(urls.length, 4);
+});
+
+test("Phase 6 client methods hit observation, envelopes, bundle/verify, arena, investigators, and admin endpoints with token header", async () => {
+  const calls = [];
+  const mockFetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || "GET", headers: init.headers || {}, body: init.body ? JSON.parse(init.body) : null });
+    if (url.endsWith("/observation/status")) return jsonResponse({ schema_version: "obs-status/1", run_count: 1 });
+    if (url.endsWith("/observation/coverage")) return jsonResponse({ ok: true });
+    if (url.endsWith("/corpus/manifest?refresh=true")) return jsonResponse({ synthetic_incidents: 0 });
+    if (url.includes("/envelopes?source_type=evm_rpc")) return jsonResponse({ count: 1, envelopes: [] });
+    if (url.endsWith("/envelopes/env-1")) return jsonResponse({ evidence_id: "env-1", content_sha256: "abc" });
+    if (url.endsWith("/incidents/hist-ronin-2022/evidence-bundle")) return jsonResponse({ bundle_sha256: "b123" });
+    if (url.endsWith("/evidence/verify")) return jsonResponse({ valid: true, kind: "evidence_bundle" });
+    if (url.endsWith("/arena/manifest")) return jsonResponse({ manifest: {}, verification: { ok: true } });
+    if (url.includes("/arena/scorecard?partition=dev&investigator=combined&refresh=true")) return jsonResponse({ scorecard_sha256: "s123" });
+    if (url.endsWith("/investigators")) return jsonResponse({ count: 5, investigators: [], paid_api_required: false });
+    if (url.endsWith("/investigators/run")) return jsonResponse({ result_sha256: "r123" });
+    if (url.endsWith("/investigators/ablation?refresh=true")) return jsonResponse({ report_sha256: "a123", summaries: [] });
+    if (url.endsWith("/admin/status")) return jsonResponse({ admin_configured: true, authenticated: true, public_access_mode: "read_only_default" });
+    if (url.endsWith("/admin/review-queue")) return jsonResponse({ count: 1, items: [{ incident_id: "scn-1", review_state: { visibility: "private_unreviewed", review_status: "unreviewed" } }] });
+    if (url.endsWith("/admin/incidents/scn-1/review")) return jsonResponse({ review_state: { visibility: "public_reviewed", review_status: "approved_public" }, audit_entry: { audit_sha256: "aud1" } });
+    if (url.endsWith("/admin/audit-log")) return jsonResponse({ count: 1, entries: [] });
+    return new Response("unexpected " + url, { status: 404 });
+  };
+
+  const opts = { baseUrl: "http://127.0.0.1:8000", fetchImpl: mockFetch };
+  assert.equal((await fetchObservationStatus(undefined, opts)).run_count, 1);
+  assert.equal((await fetchObservationCoverage(opts)).ok, true);
+  assert.equal((await fetchCorpusManifest(true, opts)).synthetic_incidents, 0);
+  assert.equal((await fetchEnvelopes({ source_type: "evm_rpc" }, opts)).count, 1);
+  assert.equal((await fetchEnvelopeDetail("env-1", opts)).evidence_id, "env-1");
+  assert.equal((await fetchIncidentEvidenceBundle("hist-ronin-2022", opts)).bundle_sha256, "b123");
+  assert.equal((await verifyEvidencePayload({ bundle_sha256: "b123" }, opts)).valid, true);
+  assert.equal((await fetchArenaManifest(false, opts)).verification.ok, true);
+  assert.equal((await fetchArenaScorecard({ partition: "dev", investigator: "combined", refresh: true }, opts)).scorecard_sha256, "s123");
+  assert.equal((await fetchInvestigators(opts)).paid_api_required, false);
+  assert.equal((await runInvestigator({ incident_id: "hist-ronin-2022", investigator: "combined" }, opts)).result_sha256, "r123");
+  assert.equal((await fetchInvestigatorAblation(true, opts)).report_sha256, "a123");
+  assert.equal((await fetchAdminStatus("secret-tok", opts)).authenticated, true);
+  const rq = await fetchAdminReviewQueue("secret-tok", opts);
+  assert.equal(rq.count, 1);
+  assert.equal(rq.items[0].review_state.visibility, "private_unreviewed");
+  assert.equal(
+    (await submitAdminReviewDecision("scn-1", { decision: "approve_public", reviewer: "alice", rationale: "reviewed ok" }, "secret-tok", opts)).review_state.visibility,
+    "public_reviewed",
+  );
+  assert.equal((await fetchAdminAuditLog("secret-tok", opts)).count, 1);
+  assert.equal(calls.length, 16);
+  assert.equal(calls[12].headers["X-BlockDawg-Admin-Token"], "secret-tok");
+  assert.equal(calls[14].headers["X-BlockDawg-Admin-Token"], "secret-tok");
+  assert.equal(calls[14].body.decision, "approve_public");
 });
