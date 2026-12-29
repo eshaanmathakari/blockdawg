@@ -39,6 +39,12 @@ jobs:
       - name: Run observatory unit tests
         run: python -B -S -m unittest discover -s observatory -p 'test_*.py'
 
+      - name: Run corpus unit tests
+        run: python -B -S -m unittest discover -s corpus -p 'test_*.py'
+
+      - name: Validate historical incident corpus
+        run: python -B -S -m corpus.cli validate
+
       - name: Run backend unit tests
         run: python -B -m unittest discover -s backend -p 'test_*.py'
 

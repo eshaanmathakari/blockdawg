@@ -6,6 +6,18 @@ evidence-grounded deterministic investigation, curated corpus, and SQLite store.
 """
 
 from observatory.corpus import build_seed_corpus
+from observatory.evidence_envelope import (
+    ENVELOPE_SCHEMA_VERSION,
+    SOURCE_TYPES as ENVELOPE_SOURCE_TYPES,
+    VERIFICATION_STATUSES as ENVELOPE_VERIFICATION_STATUSES,
+    EvidenceEnvelope,
+    append_transformation,
+    build_evidence_envelope,
+    compute_envelope_sha256,
+    mark_reorg_superseded,
+    verify_envelope_integrity,
+)
+from observatory.observer import DurableObserver
 from observatory.defense_engine import (
     CATEGORIES,
     DEFENSE_PLAYBOOK_VERSION,

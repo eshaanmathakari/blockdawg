@@ -123,7 +123,7 @@ class ObservatoryServiceUnitTest(unittest.TestCase):
         self.assertEqual(health["operational_incidents"], 0)
         self.assertEqual(health["demonstration_incidents"], 10)
         self.assertEqual(health["synthetic_incidents"], 4)
-        self.assertEqual(health["schema_version"], 2)
+        self.assertEqual(health["schema_version"], 3)
         self.assertEqual(health["modules"], {
             "observatory": "ok",
             "watchdog": "ok",
@@ -406,6 +406,112 @@ class ObservatoryServiceUnitTest(unittest.TestCase):
         b3 = self.svc.get_benchmarks(refresh=True)
         self.assertIsNot(b1, b3)
 
+    def test_phase1_observation_envelopes_and_phase2_corpus(self) -> None:
+        # Phase 1: record real checkpoint, coverage range, run, and envelope in store
+        self.store.record_coverage_range(
+            range_id="rng-test-001",
+            chain="ethereum",
+            chain_id=1,
+            from_block=21000000,
+            to_block=21000009,
+            status="observed",
+            provider_name="test-rpc",
+            provider_url="https://mock.local",
+            observed_at=1766880001,
+            latency_ms=120.5,
+        )
+        self.store.record_coverage_range(
+            range_id="rng-test-002",
+            chain="ethereum",
+            chain_id=1,
+            from_block=21000010,
+            to_block=21000011,
+            status="unavailable",
+            provider_name="test-rpc",
+            provider_url="https://mock.local",
+            observed_at=1766880002,
+            error_detail="simulated timeout",
+        )
+        self.store.save_observation_run(
+            {
+                "run_id": "run-test-001",
+                "chain": "ethereum",
+                "started_at": 1766880000,
+                "ended_at": 1766880005,
+                "blocks_attempted": 12,
+                "blocks_observed": 10,
+                "blocks_unavailable": 2,
+                "blocks_skipped": 0,
+                "deployments_observed": 1,
+                "alerts_emitted": 0,
+                "duplicates_skipped": 0,
+                "reorgs_detected": 0,
+                "provider_errors": 1,
+                "avg_latency_ms": 120.5,
+                "p95_latency_ms": 180.0,
+                "status": "degraded",
+                "metrics": {},
+            }
+        )
+
+        # Promote a deployment & submit a claim -> both must persist canonical immutable envelopes
+        presets = self.svc.get_presets()
+        dep = self.svc.analyze_deployment({**presets["deployments"][0]["payload"], "promote_to_incident": True})
+        clm = self.svc.submit_claim(
+            "hist-euler-2023",
+            {
+                "summary": "Envelope test claim",
+                "source": "https://example.org/claim-env",
+            },
+        )
+        self.assertTrue(clm["pin_valid"])
+
+        obs_status = self.svc.get_observation_status(chain="ethereum")
+        self.assertEqual(obs_status["schema_version"], 3)
+        self.assertEqual(obs_status["observation_coverage"]["observed_blocks"], 10)
+        self.assertEqual(obs_status["observation_coverage"]["unavailable_blocks"], 2)
+        # Observation coverage strictly separated from incident coverage!
+        self.assertIn("incident_coverage", obs_status)
+        self.assertNotEqual(obs_status["observation_coverage"], obs_status["incident_coverage"])
+
+        cov = self.svc.get_observation_coverage(chain="ethereum", status="unavailable")
+        self.assertEqual(cov["count"], 1)
+        self.assertEqual(cov["ranges"][0]["status"], "unavailable")
+
+        runs = self.svc.get_observation_runs(chain="ethereum")
+        self.assertEqual(runs["count"], 1)
+        self.assertEqual(runs["runs"][0]["run_id"], "run-test-001")
+
+        envs = self.svc.list_envelopes()
+        self.assertGreaterEqual(envs["count"], 2)
+        self.assertTrue(all(e["integrity_valid"] for e in envs["envelopes"]))
+        single_env = self.svc.get_envelope(dep["observation_id"])
+        self.assertTrue(single_env["integrity_valid"])
+        self.assertEqual(single_env["envelope"]["schema_version"], "evidence-envelope/1")
+        with self.assertRaises(IncidentNotFoundError):
+            self.svc.get_envelope("missing-envelope-id")
+
+        # Phase 2: documented historical corpus (100 real, 0 synthetic)
+        manifest = self.svc.get_corpus_manifest()
+        self.assertEqual(manifest["synthetic_incidents"], 0)
+        self.assertEqual(manifest["manifest"]["total_incidents"], 100)
+        self.assertTrue(manifest["validation"]["ok"])
+
+        all_c = self.svc.list_corpus_incidents(limit=100)
+        self.assertEqual(all_c["total_corpus_incidents"], 100)
+        self.assertEqual(all_c["count"], 100)
+        self.assertEqual(all_c["synthetic_incidents"], 0)
+
+        t10 = self.svc.list_corpus_incidents(tier="tier_10")
+        self.assertEqual(t10["count"], 10)
+
+        first_id = t10["incidents"][0]["incident_id"]
+        detail = self.svc.get_corpus_incident_detail(first_id)
+        self.assertEqual(detail["incident"]["incident_id"], first_id)
+        self.assertEqual(detail["observatory_record"]["incident_id"], first_id)
+        with self.assertRaises(IncidentNotFoundError):
+            self.svc.get_corpus_incident_detail("nonexistent-corpus-999")
+
 
 class ObservatoryLiveHTTPIntegrationTest(unittest.TestCase):
     """Spawns a real ephemeral uvicorn server backed by a temp SQLite DB and verifies every endpoint over HTTP."""
@@ -637,6 +743,52 @@ class ObservatoryLiveHTTPIntegrationTest(unittest.TestCase):
                 self.assertTrue(bench["watchdog"]["threshold_parity_verified"])
                 self.assertTrue(bench["coverage_fault_injection"]["verified"])
                 self.assertEqual(bench["investigator"]["operational_incidents"], 0)
+
+                # Phase 1: observation status, coverage, runs, canonical envelopes
+                st, obs_st, _ = _http_json(f"{base_url}/api/v2/observatory/observation/status")
+                self.assertEqual(st, 200)
+                self.assertEqual(obs_st["schema_version"], 3)
+                self.assertIn("observation_coverage", obs_st)
+                self.assertIn("incident_coverage", obs_st)
+
+                st, obs_cov, _ = _http_json(f"{base_url}/api/v2/observatory/observation/coverage")
+                self.assertEqual(st, 200)
+                self.assertIn("ranges", obs_cov)
+
+                st, obs_runs, _ = _http_json(f"{base_url}/api/v2/observatory/observation/runs")
+                self.assertEqual(st, 200)
+                self.assertIn("runs", obs_runs)
+
+                st, envs, _ = _http_json(f"{base_url}/api/v2/observatory/envelopes")
+                self.assertEqual(st, 200)
+                self.assertGreaterEqual(envs["count"], 2)
+                self.assertTrue(all(e["integrity_valid"] for e in envs["envelopes"]))
+
+                st, env1, _ = _http_json(f"{base_url}/api/v2/observatory/envelopes/{dep1['observation_id']}")
+                self.assertEqual(st, 200)
+                self.assertTrue(env1["integrity_valid"])
+                st, _env404, _ = _http_json(f"{base_url}/api/v2/observatory/envelopes/no-such-envelope")
+                self.assertEqual(st, 404)
+
+                # Phase 2: documented historical corpus (100 real, 0 synthetic)
+                st, c_man, _ = _http_json(f"{base_url}/api/v2/observatory/corpus/manifest")
+                self.assertEqual(st, 200)
+                self.assertEqual(c_man["synthetic_incidents"], 0)
+                self.assertEqual(c_man["manifest"]["total_incidents"], 100)
+                self.assertTrue(c_man["validation"]["ok"])
+
+                st, c_list, _ = _http_json(f"{base_url}/api/v2/observatory/corpus/incidents?tier=tier_10")
+                self.assertEqual(st, 200)
+                self.assertEqual(c_list["count"], 10)
+                self.assertEqual(c_list["synthetic_incidents"], 0)
+
+                cid = c_list["incidents"][0]["incident_id"]
+                st, c_det, _ = _http_json(f"{base_url}/api/v2/observatory/corpus/incidents/{cid}")
+                self.assertEqual(st, 200)
+                self.assertEqual(c_det["incident"]["incident_id"], cid)
+                self.assertEqual(c_det["observatory_record"]["incident_id"], cid)
+                st, _c404, _ = _http_json(f"{base_url}/api/v2/observatory/corpus/incidents/no-such-corpus")
+                self.assertEqual(st, 404)
             finally:
                 if proc.poll() is None:
                     proc.terminate()
