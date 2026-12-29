@@ -8,6 +8,7 @@ import {
   BarChart3,
   FileCheck2,
   Fingerprint,
+  History,
   RefreshCw,
   ScanSearch,
   ServerOff,
@@ -81,6 +82,7 @@ export function useObservatoryHealth(): HealthState {
 
 const NAV_ITEMS = [
   { href: "/", label: "Observatory", icon: Shield },
+  { href: "/time-machine", label: "Time Machine", icon: History },
   { href: "/analyze", label: "Drop-In Analyzer", icon: ScanSearch },
   { href: "/benchmark", label: "Honest Benchmarks", icon: BarChart3 },
   { href: "/evidence", label: "Local Verifier", icon: FileCheck2 },

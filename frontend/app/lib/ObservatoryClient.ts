@@ -582,6 +582,134 @@ export interface PresetsResponse {
   tx_bundles: ObservatoryPresetItem[];
 }
 
+export interface TimeMachineEvidenceItem extends EvidenceItem {
+  event_time: number | null;
+  observation_time: number | null;
+  publication_time: number | null;
+}
+
+export interface TimeMachineProgression {
+  available_count: number;
+  primary_onchain_count: number;
+  disclosure_count: number;
+  claims_count: number;
+  coverage_status: CoverageStatus | string;
+}
+
+export interface TimeMachineFinancialReconciliation {
+  confirmed_loss_usd_exact: string;
+  uncertain_exposure_usd_exact: string;
+  recovered_usd_exact: string;
+  net_loss_usd_exact: string;
+  conservation_ok: boolean | null;
+  reconciliation_status: string;
+  visible_claims: number;
+}
+
+export interface TimeMachineClaimItem {
+  evidence_id: string;
+  source: string;
+  summary: string;
+  publication_time: number | null;
+  observation_time: number | null;
+  claimed_loss_usd_exact?: string | null;
+  claimed_recovered_usd_exact?: string | null;
+  claimed_status?: string | null;
+  evidence_refs: string[];
+}
+
+export interface TimeMachineRecoveryUpdate {
+  evidence_id: string;
+  source: string;
+  observed_at: string;
+  summary: string;
+  recovered_usd_exact?: string | null;
+}
+
+export interface TimeMachineSnapshot {
+  schema_version: string;
+  incident_id: string;
+  protocol: string;
+  chain: string;
+  provenance: string;
+  cutoff_ts: number;
+  cutoff_iso: string;
+  status: string;
+  available_evidence: TimeMachineEvidenceItem[];
+  evidence_availability_progression: TimeMachineProgression;
+  financial_reconciliation: TimeMachineFinancialReconciliation;
+  claim_history: TimeMachineClaimItem[];
+  source_conflicts: ClaimConflict[];
+  recovery_updates: TimeMachineRecoveryUpdate[];
+  knowledge_graph: GraphSnapshot;
+  similar_incidents: SimilarityMatch[];
+  investigation_brief: InvestigationBrief;
+  revisions: RevisionMilestone[];
+  snapshot_sha256: string;
+}
+
+export interface TimeMachineSnapshotsResponse {
+  incident_id: string;
+  count: number;
+  snapshots: TimeMachineSnapshot[];
+}
+
+export interface TimeMachineDiff {
+  schema_version: string;
+  incident_id: string;
+  from_cutoff_ts: number;
+  to_cutoff_ts: number;
+  from_sha256: string;
+  to_sha256: string;
+  status_transition: { from?: string; to?: string; changed?: boolean; [key: string]: unknown };
+  evidence_added_ids: string[];
+  financial_changes: Record<string, { from?: string; to?: string; delta?: string; [key: string]: string | undefined }>;
+  new_conflicts: ClaimConflict[];
+  resolved_conflicts: ClaimConflict[];
+  recovery_changes: Array<Record<string, unknown>>;
+  graph_nodes_added: string[];
+  graph_edges_added: string[];
+  claims_changed: Array<Record<string, unknown>>;
+  diff_sha256: string;
+}
+
+export interface TimeMachineCompareResponse {
+  from_snapshot: TimeMachineSnapshot;
+  to_snapshot: TimeMachineSnapshot;
+  diff: TimeMachineDiff;
+}
+
+export interface CorpusIncidentSummary {
+  incident_id: string;
+  title: string;
+  protocol: string;
+  chain: string;
+  provenance: string;
+  tier?: string;
+  protocol_family?: string;
+  attack_vectors?: unknown[];
+  content_sha256?: string;
+  [key: string]: unknown;
+}
+
+export interface CorpusIncidentsFilters {
+  tier?: string;
+  chain?: string;
+  vector?: string;
+  protocol_family?: string;
+  provenance?: string;
+  q?: string;
+  limit?: number;
+}
+
+export interface CorpusIncidentsResponse {
+  count: number;
+  total_corpus_incidents?: number;
+  total_matched?: number;
+  synthetic_incidents?: number;
+  incidents: CorpusIncidentSummary[];
+}
+
 export class ObservatoryApiError extends Error {
   status: number | null;
   detail: string;
@@ -836,6 +964,77 @@ export function fetchCoverageSummary(
 
 export function fetchPresets(opts?: ObservatoryClientOptions): Promise<PresetsResponse> {
   return requestJson<PresetsResponse>(`${API_PREFIX}/presets`, { method: "GET" }, opts);
+}
+
+export function fetchTimeMachineSnapshots(
+  incidentId: string,
+  opts?: ObservatoryClientOptions,
+): Promise<TimeMachineSnapshotsResponse> {
+  return requestJson<TimeMachineSnapshotsResponse>(
+    `${API_PREFIX}/time-machine/${encodeURIComponent(incidentId)}/snapshots`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function fetchTimeMachineReplay(
+  incidentId: string,
+  cutoffTs: number,
+  opts?: ObservatoryClientOptions,
+): Promise<TimeMachineSnapshot> {
+  return requestJson<TimeMachineSnapshot>(
+    `${API_PREFIX}/time-machine/${encodeURIComponent(incidentId)}/replay?cutoff_ts=${encodeURIComponent(String(Math.floor(cutoffTs)))}`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function fetchTimeMachineCompare(
+  incidentId: string,
+  fromTs: number,
+  toTs: number,
+  opts?: ObservatoryClientOptions,
+): Promise<TimeMachineCompareResponse> {
+  const qs = `from_ts=${encodeURIComponent(String(Math.floor(fromTs)))}&to_ts=${encodeURIComponent(String(Math.floor(toTs)))}`;
+  return requestJson<TimeMachineCompareResponse>(
+    `${API_PREFIX}/time-machine/${encodeURIComponent(incidentId)}/compare?${qs}`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function fetchCorpusIncidents(
+  filters?: CorpusIncidentsFilters,
+  opts?: ObservatoryClientOptions,
+): Promise<CorpusIncidentsResponse> {
+  const params = new URLSearchParams();
+  if (filters?.tier) params.set("tier", filters.tier);
+  if (filters?.chain) params.set("chain", filters.chain);
+  if (filters?.vector) params.set("vector", filters.vector);
+  if (filters?.protocol_family) params.set("protocol_family", filters.protocol_family);
+  if (filters?.provenance) params.set("provenance", filters.provenance);
+  if (filters?.q) params.set("q", filters.q);
+  if (typeof filters?.limit === "number" && Number.isFinite(filters.limit)) {
+    params.set("limit", String(Math.floor(filters.limit)));
+  }
+  const qs = params.toString();
+  return requestJson<CorpusIncidentsResponse>(
+    `${API_PREFIX}/corpus/incidents${qs ? `?${qs}` : ""}`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function formatIntervalOffset(deltaSeconds: number): string {
+  const s = Math.max(0, Math.floor(deltaSeconds));
+  if (s === 0) return "T+0";
+  if (s % 86400 === 0) return `T+${s / 86400}d`;
+  if (s % 3600 === 0) return `T+${s / 3600}h`;
+  if (s % 60 === 0) return `T+${s / 60}m`;
+  if (s >= 86400) return `T+${Math.round(s / 86400)}d`;
+  if (s >= 3600) return `T+${Math.round(s / 3600)}h`;
+  if (s >= 60) return `T+${Math.round(s / 60)}m`;
+  return `T+${s}s`;
 }
 
 // ---------------------------------------------------------------------------

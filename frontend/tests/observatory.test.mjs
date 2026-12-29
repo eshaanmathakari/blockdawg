@@ -9,6 +9,7 @@ import {
   buildIncidentQueryString,
   computeTimelineBounds,
   fetchBenchmarks,
+  fetchCorpusIncidents,
   fetchCoverageSummary,
   fetchHealth,
   fetchIncidentDetail,
@@ -17,8 +18,12 @@ import {
   fetchIncidents,
   fetchPresets,
   fetchTaxonomy,
+  fetchTimeMachineCompare,
+  fetchTimeMachineReplay,
+  fetchTimeMachineSnapshots,
   formatDefensePlanMarkdown,
   formatExactUsd,
+  formatIntervalOffset,
   formatObservatoryError,
   formatUtcTimestamp,
   formatVectorLabel,
@@ -343,4 +348,40 @@ test("ObservatoryClient distinguishes HTTP errors and offline network failures",
       err.offline === true &&
       /FastAPI backend/.test(formatObservatoryError(err)),
   );
+});
+
+test("Time Machine & Corpus API helpers hit exact paths and format interval offsets", async () => {
+  assert.equal(formatIntervalOffset(0), "T+0");
+  assert.equal(formatIntervalOffset(300), "T+5m");
+  assert.equal(formatIntervalOffset(1800), "T+30m");
+  assert.equal(formatIntervalOffset(3600), "T+1h");
+  assert.equal(formatIntervalOffset(21600), "T+6h");
+  assert.equal(formatIntervalOffset(86400), "T+1d");
+  assert.equal(formatIntervalOffset(604800), "T+7d");
+  assert.equal(formatIntervalOffset(45), "T+45s");
+
+  const urls = [];
+  const mockFetch = async (url) => {
+    urls.push(url);
+    if (url.endsWith("/api/v2/observatory/time-machine/hist-ronin-2022/snapshots")) {
+      return jsonResponse({ incident_id: "hist-ronin-2022", count: 7, snapshots: [] });
+    }
+    if (url.includes("/api/v2/observatory/time-machine/hist-ronin-2022/replay?cutoff_ts=1648049400")) {
+      return jsonResponse({ incident_id: "hist-ronin-2022", cutoff_ts: 1648049400, snapshot_sha256: "abc" });
+    }
+    if (url.includes("/api/v2/observatory/time-machine/hist-ronin-2022/compare?from_ts=100&to_ts=200")) {
+      return jsonResponse({ from_snapshot: {}, to_snapshot: {}, diff: { diff_sha256: "def" } });
+    }
+    if (url.includes("/api/v2/observatory/corpus/incidents?tier=tier_10")) {
+      return jsonResponse({ count: 10, incidents: [{ incident_id: "hist-ronin-2022" }] });
+    }
+    return new Response("unexpected " + url, { status: 404 });
+  };
+
+  const opts = { baseUrl: "http://127.0.0.1:8000", fetchImpl: mockFetch };
+  assert.equal((await fetchTimeMachineSnapshots("hist-ronin-2022", opts)).count, 7);
+  assert.equal((await fetchTimeMachineReplay("hist-ronin-2022", 1648049400, opts)).snapshot_sha256, "abc");
+  assert.equal((await fetchTimeMachineCompare("hist-ronin-2022", 100, 200, opts)).diff.diff_sha256, "def");
+  assert.equal((await fetchCorpusIncidents({ tier: "tier_10" }, opts)).count, 10);
+  assert.equal(urls.length, 4);
 });

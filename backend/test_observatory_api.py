@@ -512,6 +512,72 @@ class ObservatoryServiceUnitTest(unittest.TestCase):
         with self.assertRaises(IncidentNotFoundError):
             self.svc.get_corpus_incident_detail("nonexistent-corpus-999")
 
+    def test_phase3_time_machine_phase4_arena_and_phase5_investigators(self) -> None:
+        # Phase 3: Time Machine on stored incident AND documented corpus incident
+        snaps = self.svc.get_time_machine_snapshots("hist-ronin-2022")
+        self.assertEqual(snaps["incident_id"], "hist-ronin-2022")
+        self.assertGreaterEqual(snaps["count"], 2)
+        t_first = snaps["snapshots"][0]["cutoff_ts"]
+        t_last = snaps["snapshots"][-1]["cutoff_ts"]
+
+        r_first = self.svc.get_time_machine_replay("hist-ronin-2022", cutoff_ts=t_first)
+        self.assertEqual(r_first["schema_version"], "time-machine-snapshot/1")
+        self.assertTrue(r_first["snapshot_sha256"])
+
+        cmp_res = self.svc.get_time_machine_compare("hist-ronin-2022", from_ts=t_first, to_ts=t_last)
+        self.assertEqual(cmp_res["diff"]["schema_version"], "time-machine-diff/1")
+        self.assertEqual(cmp_res["from_snapshot"]["snapshot_sha256"], r_first["snapshot_sha256"])
+
+        # Also works directly on a documented corpus/ incident
+        corpus_id = self.svc.list_corpus_incidents(tier="tier_10")["incidents"][0]["incident_id"]
+        c_snaps = self.svc.get_time_machine_snapshots(corpus_id)
+        self.assertGreaterEqual(c_snaps["count"], 1)
+        with self.assertRaises(IncidentNotFoundError):
+            self.svc.get_time_machine_snapshots("no-such-tm-incident")
+
+        # Phase 4: Blind Benchmark Arena manifest + dev scorecard + sealed guardrail
+        arena_man = self.svc.get_arena_manifest()
+        self.assertTrue(arena_man["verification"]["ok"])
+        self.assertEqual(arena_man["manifest"]["partitions"]["dev"]["count"], 50)
+        self.assertEqual(arena_man["manifest"]["partitions"]["val"]["count"], 20)
+        self.assertEqual(arena_man["manifest"]["partitions"]["sealed"]["count"], 30)
+
+        sc_det = self.svc.get_arena_scorecard(partition="dev", investigator="deterministic")
+        self.assertEqual(sc_det["schema_version"], "blind-investigation-scorecard/1")
+        self.assertEqual(sc_det["metrics"]["temporal_leakage_rate"]["value"], 0.0)
+
+        sc_comb = self.svc.get_arena_scorecard(partition="dev", investigator="combined")
+        self.assertEqual(sc_comb["schema_version"], "blind-investigation-scorecard/1")
+        self.assertEqual(sc_comb["metrics"]["temporal_leakage_rate"]["value"], 0.0)
+
+        with self.assertRaises(ObservatoryValidationError):
+            self.svc.get_arena_scorecard(partition="sealed", acknowledge_sealed_eval=False)
+
+        # Phase 5: Investigators list, run, and ablation
+        inv_list = self.svc.list_investigators()
+        self.assertEqual(inv_list["count"], 5)
+        self.assertFalse(inv_list["paid_api_required"])
+        self.assertIn("mlx_local", inv_list["adapters"])
+        self.assertIn("local_http", inv_list["adapters"])
+        self.assertIn("offline_extractive_fallback", inv_list["adapters"])
+
+        run_res = self.svc.run_investigator(
+            {"incident_id": "hist-ronin-2022", "investigator": "combined"}
+        )
+        self.assertEqual(run_res["investigator_name"], "combined")
+        self.assertTrue(run_res["result_sha256"])
+        self.assertIn("citation_validation_report", run_res)
+
+        with self.assertRaises(ObservatoryValidationError):
+            self.svc.run_investigator({"incident_id": "hist-ronin-2022", "investigator": "bogus_ai"})
+        with self.assertRaises(IncidentNotFoundError):
+            self.svc.run_investigator({"incident_id": "no-such-inv-id", "investigator": "deterministic"})
+
+        abl = self.svc.get_investigator_ablation()
+        self.assertTrue(abl["report_sha256"])
+        self.assertIn("negative_or_neutral_findings", abl)
+        self.assertGreaterEqual(len(abl["negative_or_neutral_findings"]), 1)
+
 
 class ObservatoryLiveHTTPIntegrationTest(unittest.TestCase):
     """Spawns a real ephemeral uvicorn server backed by a temp SQLite DB and verifies every endpoint over HTTP."""
@@ -789,6 +855,62 @@ class ObservatoryLiveHTTPIntegrationTest(unittest.TestCase):
                 self.assertEqual(c_det["observatory_record"]["incident_id"], cid)
                 st, _c404, _ = _http_json(f"{base_url}/api/v2/observatory/corpus/incidents/no-such-corpus")
                 self.assertEqual(st, 404)
+
+                # Phase 3: Blockchain Time Machine over HTTP
+                st, tm_snaps, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/time-machine/hist-ronin-2022/snapshots"
+                )
+                self.assertEqual(st, 200)
+                self.assertGreaterEqual(tm_snaps["count"], 2)
+                tf = tm_snaps["snapshots"][0]["cutoff_ts"]
+                tl = tm_snaps["snapshots"][-1]["cutoff_ts"]
+
+                st, tm_rep, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/time-machine/hist-ronin-2022/replay?cutoff_ts={tf}"
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(tm_rep["snapshot_sha256"])
+
+                st, tm_cmp, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/time-machine/hist-ronin-2022/compare?from_ts={tf}&to_ts={tl}"
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(tm_cmp["diff"]["schema_version"], "time-machine-diff/1")
+
+                # Phase 4: Blind Investigation Benchmark Arena over HTTP
+                st, ar_man, _ = _http_json(f"{base_url}/api/v2/observatory/arena/manifest")
+                self.assertEqual(st, 200)
+                self.assertTrue(ar_man["verification"]["ok"])
+
+                st, ar_sc, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/arena/scorecard?partition=dev&investigator=deterministic"
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(ar_sc["metrics"]["temporal_leakage_rate"]["value"], 0.0)
+
+                st, _sealed_blocked, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/arena/scorecard?partition=sealed"
+                )
+                self.assertEqual(st, 400)
+
+                # Phase 5: Evidence-Grounded Investigators & Ablation over HTTP
+                st, invs, _ = _http_json(f"{base_url}/api/v2/observatory/investigators")
+                self.assertEqual(st, 200)
+                self.assertEqual(invs["count"], 5)
+
+                st, inv_run, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/investigators/run",
+                    method="POST",
+                    body={"incident_id": "hist-ronin-2022", "investigator": "combined"},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(inv_run["investigator_name"], "combined")
+                self.assertTrue(inv_run["result_sha256"])
+
+                st, inv_abl, _ = _http_json(f"{base_url}/api/v2/observatory/investigators/ablation")
+                self.assertEqual(st, 200)
+                self.assertTrue(inv_abl["report_sha256"])
+                self.assertIn("negative_or_neutral_findings", inv_abl)
             finally:
                 if proc.poll() is None:
                     proc.terminate()
