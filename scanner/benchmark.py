@@ -1,4 +1,9 @@
-"""Labeled defensive calibration benchmark for `scanner.detectors`.
+"""In-distribution regression calibration benchmark for `scanner.detectors`.
+
+NOTE: This suite contains self-authored regression fixtures verifying backward
+compatibility across SOL-001..017 and SCR-001..003. For honest out-of-sample,
+obfuscated, and adversarial generalization metrics, see
+`scanner.holdout_benchmark`.
 
 Pure Python 3.12 stdlib. Runs `scan_source` against a curated corpus of clean
 (audited-style) and vulnerable Solidity contracts and Web3 JS/TS/Python scripts,

@@ -1,26 +1,79 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --obs-bg: #06090f;
+  --obs-surface: #0b1019;
+  --obs-panel: #0f1623;
+  --obs-panel-elevated: #141d2e;
+  --obs-border: #1e293b;
+  --obs-border-bright: #2c3e58;
+  --obs-text: #e6edf7;
+  --obs-text-muted: #93a4bd;
+  --obs-accent: #38bdf8;
+  --obs-emerald: #10b981;
+  --obs-amber: #f59e0b;
+  --obs-rose: #f43f5e;
+  --obs-indigo: #818cf8;
+  --background: var(--obs-bg);
+  --foreground: var(--obs-text);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: system-ui, sans-serif;
-  --font-mono: ui-monospace, monospace;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
+html,
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--obs-bg);
+  color: var(--obs-text);
+  font-family: var(--font-sans);
+}
+
+.obs-shell {
+  min-height: 100vh;
+  background-color: var(--obs-bg);
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -15%, rgba(56, 189, 248, 0.08), transparent 60%),
+    radial-gradient(ellipse 60% 40% at 90% 10%, rgba(129, 140, 248, 0.06), transparent 55%),
+    linear-gradient(rgba(148, 163, 184, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.03) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+}
+
+.obs-panel {
+  background-color: rgba(15, 22, 35, 0.9);
+  border: 1px solid var(--obs-border);
+  border-radius: 0.75rem;
+}
+
+.obs-panel-elevated {
+  background-color: rgba(20, 29, 46, 0.92);
+  border: 1px solid var(--obs-border-bright);
+  border-radius: 0.75rem;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp custom scrollbars for code/inspector panes */
+.obs-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.obs-scroll::-webkit-scrollbar-track {
+  background: #0b1019;
+}
+
+.obs-scroll::-webkit-scrollbar-thumb {
+  background: #243249;
+  border-radius: 9999px;
+}
+
+.obs-scroll::-webkit-scrollbar-thumb:hover {
+  background: #334766;
 }

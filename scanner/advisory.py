@@ -26,6 +26,10 @@ _LEGACY = {
     "SOL-005": ("Delegate target policy unclear", "SWC-112"),
     "SOL-006": ("Destruction operation without a recognized guard", "SWC-106"),
     "SOL-007": ("Compiler range permits build variation", "SWC-103"),
+    "SOL-018": ("Flash-loan callback lacks caller or initiator authorization", "CWE-862"),
+    "SOL-019": ("Governance voting uses live balance instead of snapshot", "CWE-362"),
+    "SOL-020": ("Strict balance equality invariant fragility", "SWC-132"),
+    "SOL-021": ("Proxy implementation upgrade lacks verified authorization", "CWE-862"),
     "SCR-001": ("Possible embedded secret", "CWE-798"),
     "SCR-002": ("TLS verification disabled", "CWE-295"),
     "SCR-003": ("Unbounded approval", "CWE-250"),
@@ -80,12 +84,20 @@ def markdown(report: ScanReport) -> str:
     for item in report.findings:
         rule = RULES.get(item.rule_id)
         test = rule.regression if rule else "Test the intended behavior and failure cases with local fixtures."
+        vec_suffix = f" · vector `{item.attack_vector}`" if item.attack_vector else ""
         lines.extend([
             f"## {item.rule_id} · {_title(item)}", "",
-            f"**{route(item)}** · {item.severity} severity · {item.confidence} confidence · {item.standard}",
+            f"**{route(item)}** · {item.severity} severity · {item.confidence} confidence · {item.standard}{vec_suffix}",
             "", f"Source `{location(item.file)}` lines {item.line}–{item.end_line or item.line}",
             "", f"Evidence SHA-256 `{item.evidence_sha256}`", "",
             f"**Suggested remediation**  {item.remediation}", "",
+        ])
+        if item.defensible_actions:
+            lines.append("**Operational defenses**")
+            for action in item.defensible_actions:
+                lines.append(f"- {action}")
+            lines.append("")
+        lines.extend([
             "- [ ] Verify the suspected cause in the indicated lines and inherited code.",
             "- [ ] " + test,
             "- [ ] Re-run the local checks and reassess disclosure scope before sharing any detail.", "",
@@ -103,6 +115,15 @@ def sarif(report: ScanReport) -> str:
             "shortDescription": {"text": _title(item)},
             "properties": {"tags": ["security", item.category, item.standard]},
         }
+        props: dict = {
+            "confidence": item.confidence,
+            "severity": item.severity,
+            "disclosure": route(item),
+        }
+        if item.attack_vector:
+            props["attackVector"] = item.attack_vector
+        if item.defensible_actions:
+            props["defensibleActions"] = list(item.defensible_actions)
         results.append({
             "ruleId": item.rule_id,
             "level": {"medium": "warning", "low": "note"}.get(item.severity, "error"),
@@ -112,8 +133,7 @@ def sarif(report: ScanReport) -> str:
                 "region": {"startLine": item.line, "endLine": item.end_line or item.line},
             }}],
             "partialFingerprints": {"evidenceSha256/v1": item.evidence_sha256},
-            "properties": {"confidence": item.confidence, "severity": item.severity,
-                           "disclosure": route(item)},
+            "properties": props,
         })
     data = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",

@@ -1,4 +1,4 @@
-"""Pure-stdlib EVM JSON-RPC client and chain deployment adapter."""
+"""Pure-stdlib EVM JSON-RPC client and chain deployment adapter with explicit coverage tracking."""
 
 from __future__ import annotations
 
@@ -12,7 +12,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .models import DeploymentEvent
+from .models import (
+    CoverageGap,
+    CoverageReport,
+    DeploymentEvent,
+    build_coverage_report,
+    make_coverage_gap,
+)
 
 CHAIN_CONFIGS: dict[str, dict[str, Any]] = {
     "ethereum": {
@@ -66,7 +72,7 @@ CHAIN_CONFIGS: dict[str, dict[str, Any]] = {
 }
 
 _API_KEY_PATH_RE = re.compile(r"(/v2/)[^/?#]+")
-_USER_AGENT = "blockdawg-watchdog/1"
+_USER_AGENT = "blockdawg-watchdog/2"
 
 
 class EvmRpcError(RuntimeError):
@@ -253,7 +259,7 @@ class EvmRpcClient:
 
 
 class EvmChainAdapter:
-    """Ingests contract deployment events from any configured EVM chain."""
+    """Ingests contract deployment events from any configured EVM chain with explicit CoverageGaps."""
 
     def __init__(
         self,
@@ -271,14 +277,35 @@ class EvmChainAdapter:
         self.chain_id = int(CHAIN_CONFIGS[chain]["chain_id"])
         self.include_reverted = include_reverted
         self.last_errors: list[dict[str, Any]] = []
+        self.last_gaps: list[CoverageGap] = []
+        self.last_block_observed: bool = True
         if client is not None:
             self.client = client
         else:
             urls = resolve_rpc_urls(chain, rpc_urls=rpc_urls, rpc_source=rpc_source)
             self.client = EvmRpcClient(urls, timeout=timeout)
 
-    def _record_error(self, stage: str, context: str, error: str) -> None:
+    def _record_error(
+        self,
+        stage: str,
+        context: str,
+        error: str,
+        *,
+        block_number: int | None = None,
+        error_type: str = "EvmRpcError",
+        tx_hash: str | None = None,
+    ) -> None:
         self.last_errors.append({"stage": stage, "context": context, "error": error})
+        self.last_gaps.append(
+            make_coverage_gap(
+                self.chain,
+                block_number,
+                stage,
+                error_type,
+                error,
+                tx_hash=tx_hash,
+            )
+        )
 
     def get_latest_block(self) -> int:
         res = self.client.call("eth_blockNumber", [])
@@ -304,8 +331,14 @@ class EvmChainAdapter:
 
         try:
             responses = self.client.batch_call_safe(batch_reqs)
-        except EvmRpcError as exc:
-            self._record_error("enrich_batch", block_hex, str(exc))
+        except Exception as exc:
+            self._record_error(
+                "enrich_batch",
+                block_hex,
+                str(exc),
+                block_number=block_number,
+                error_type=type(exc).__name__,
+            )
             responses = [(None, str(exc)) for _ in batch_reqs]
 
         events: list[DeploymentEvent] = []
@@ -318,13 +351,27 @@ class EvmChainAdapter:
             bal_res, bal_err = responses[i * 3 + 2]
 
             if code_err is not None:
-                self._record_error("eth_getCode", tx_hash, code_err)
+                self._record_error(
+                    "eth_getCode",
+                    tx_hash,
+                    code_err,
+                    block_number=block_number,
+                    error_type="RpcFieldError",
+                    tx_hash=tx_hash,
+                )
                 deployed_bytecode = "0x"
             else:
                 deployed_bytecode = _normalize_hex(code_res)
 
             if nonce_err is not None:
-                self._record_error("eth_getTransactionCount", tx_hash, nonce_err)
+                self._record_error(
+                    "eth_getTransactionCount",
+                    tx_hash,
+                    nonce_err,
+                    block_number=block_number,
+                    error_type="RpcFieldError",
+                    tx_hash=tx_hash,
+                )
                 deployer_nonce: int | None = None
             elif nonce_res is None:
                 deployer_nonce = None
@@ -332,15 +379,34 @@ class EvmChainAdapter:
                 deployer_nonce = _parse_hex_int(nonce_res)
 
             if bal_err is not None:
-                self._record_error("eth_getBalance", tx_hash, bal_err)
+                self._record_error(
+                    "eth_getBalance",
+                    tx_hash,
+                    bal_err,
+                    block_number=block_number,
+                    error_type="RpcFieldError",
+                    tx_hash=tx_hash,
+                )
                 deployer_balance_wei: str | None = None
             elif bal_res is None:
                 deployer_balance_wei = None
             else:
                 deployer_balance_wei = str(_parse_hex_int(bal_res))
 
-            logs_raw = receipt.get("logs") or []
-            logs = tuple(log for log in logs_raw if isinstance(log, dict))
+            logs_raw = receipt.get("logs")
+            if logs_raw is None:
+                self._record_error(
+                    "eth_getLogs",
+                    tx_hash,
+                    "missing logs field in transaction receipt",
+                    block_number=block_number,
+                    error_type="MissingFieldError",
+                    tx_hash=tx_hash,
+                )
+                logs: tuple[dict[str, Any], ...] = ()
+            else:
+                logs = tuple(log for log in logs_raw if isinstance(log, dict))
+
             events.append(
                 DeploymentEvent(
                     chain=self.chain,
@@ -365,13 +431,39 @@ class EvmChainAdapter:
         return events
 
     def get_block_deployments(self, block_number: int) -> list[DeploymentEvent]:
+        """Fetch deployment events for a block, tracking explicit CoverageGaps.
+
+        Sets ``self.last_block_observed = False`` when the block itself could not
+        be retrieved or receipts could not be fetched as a batch. Never silently
+        treats an unretrieved block as an observed empty block.
+        """
         self.last_errors = []
+        self.last_gaps = []
+        self.last_block_observed = False
         block_hex = hex(block_number)
-        block = self.client.call("eth_getBlockByNumber", [block_hex, True])
+        try:
+            block = self.client.call("eth_getBlockByNumber", [block_hex, True])
+        except Exception as exc:
+            self._record_error(
+                "eth_getBlockByNumber",
+                block_hex,
+                str(exc),
+                block_number=block_number,
+                error_type=type(exc).__name__,
+            )
+            raise
+
         if not isinstance(block, dict):
-            self._record_error("eth_getBlockByNumber", block_hex, "block not found")
+            self._record_error(
+                "eth_getBlockByNumber",
+                block_hex,
+                "block not found",
+                block_number=block_number,
+                error_type="BlockNotFoundError",
+            )
             return []
 
+        self.last_block_observed = True
         block_timestamp = _parse_hex_int(block.get("timestamp"))
         txs = [tx for tx in (block.get("transactions") or []) if isinstance(tx, dict)]
         creation_txs = [tx for tx in txs if _is_creation_tx(tx) and tx.get("hash")]
@@ -381,33 +473,97 @@ class EvmChainAdapter:
         receipt_reqs = [("eth_getTransactionReceipt", [tx["hash"]]) for tx in creation_txs]
         try:
             receipt_pairs = self.client.batch_call_safe(receipt_reqs)
-        except EvmRpcError as exc:
-            self._record_error("eth_getTransactionReceipt_batch", block_hex, str(exc))
+        except Exception as exc:
+            self.last_block_observed = False
+            self._record_error(
+                "eth_getTransactionReceipt_batch",
+                block_hex,
+                str(exc),
+                block_number=block_number,
+                error_type=type(exc).__name__,
+            )
             return []
 
         candidates: list[tuple[dict[str, Any], dict[str, Any]]] = []
         for tx, (receipt, err) in zip(creation_txs, receipt_pairs):
             tx_hash = _normalize_hex(tx.get("hash"))
             if err is not None:
-                self._record_error("eth_getTransactionReceipt", tx_hash, err)
+                self._record_error(
+                    "eth_getTransactionReceipt",
+                    tx_hash,
+                    err,
+                    block_number=block_number,
+                    error_type="RpcFieldError",
+                    tx_hash=tx_hash,
+                )
                 continue
             if not isinstance(receipt, dict):
-                self._record_error("eth_getTransactionReceipt", tx_hash, "missing receipt")
+                self._record_error(
+                    "eth_getTransactionReceipt",
+                    tx_hash,
+                    "missing receipt",
+                    block_number=block_number,
+                    error_type="MissingReceiptError",
+                    tx_hash=tx_hash,
+                )
                 continue
             status = _parse_hex_int(receipt.get("status"), default=1)
             if status != 1 and not self.include_reverted:
                 continue
             contract_addr = receipt.get("contractAddress")
             if not contract_addr:
-                self._record_error("eth_getTransactionReceipt", tx_hash, "missing contractAddress")
+                self._record_error(
+                    "eth_getTransactionReceipt",
+                    tx_hash,
+                    "missing contractAddress",
+                    block_number=block_number,
+                    error_type="MissingFieldError",
+                    tx_hash=tx_hash,
+                )
                 continue
             candidates.append((tx, receipt))
 
         return self._enrich_deployments(block_number, block_timestamp, candidates)
 
+    def get_block_deployments_with_coverage(
+        self,
+        block_number: int,
+    ) -> tuple[list[DeploymentEvent], list[CoverageGap]]:
+        """Non-raising coverage-aware block fetch returning (events, gaps)."""
+        try:
+            events = self.get_block_deployments(block_number)
+            return events, list(self.last_gaps)
+        except Exception:
+            # last_gaps and last_block_observed=False were already recorded.
+            return [], list(self.last_gaps)
+
+    def scan_block_range(
+        self,
+        from_block: int,
+        to_block: int,
+    ) -> tuple[list[DeploymentEvent], CoverageReport]:
+        """Scan an inclusive block range and return (deployments, CoverageReport)."""
+        if to_block < from_block:
+            raise ValueError("to_block must be >= from_block")
+        all_events: list[DeploymentEvent] = []
+        all_gaps: list[CoverageGap] = []
+        blocks_attempted = 0
+        blocks_failed = 0
+        for blk in range(from_block, to_block + 1):
+            blocks_attempted += 1
+            events, gaps = self.get_block_deployments_with_coverage(blk)
+            if not self.last_block_observed:
+                blocks_failed += 1
+            all_events.extend(events)
+            all_gaps.extend(gaps)
+        report = build_coverage_report(self.chain, blocks_attempted, blocks_failed, all_gaps)
+        return all_events, report
+
     def get_tx_deployment(self, tx_hash: str) -> DeploymentEvent | None:
         """Fetch a single contract deployment event by transaction hash."""
         self.last_errors = []
+        self.last_gaps = []
+        self.last_block_observed = False
         norm_hash = _normalize_hex(tx_hash)
         try:
             pairs = self.client.batch_call_safe(
@@ -416,25 +572,50 @@ class EvmChainAdapter:
                     ("eth_getTransactionReceipt", [norm_hash]),
                 ]
             )
-        except EvmRpcError as exc:
-            self._record_error("get_tx_deployment", norm_hash, str(exc))
+        except Exception as exc:
+            self._record_error(
+                "get_tx_deployment",
+                norm_hash,
+                str(exc),
+                error_type=type(exc).__name__,
+                tx_hash=norm_hash,
+            )
             return None
 
         tx, tx_err = pairs[0]
         receipt, receipt_err = pairs[1]
         if tx_err is not None or not isinstance(tx, dict):
-            self._record_error("eth_getTransactionByHash", norm_hash, tx_err or "tx not found")
+            self._record_error(
+                "eth_getTransactionByHash",
+                norm_hash,
+                tx_err or "tx not found",
+                error_type="RpcFieldError" if tx_err else "TxNotFoundError",
+                tx_hash=norm_hash,
+            )
             return None
         if receipt_err is not None or not isinstance(receipt, dict):
-            self._record_error("eth_getTransactionReceipt", norm_hash, receipt_err or "receipt not found")
+            self._record_error(
+                "eth_getTransactionReceipt",
+                norm_hash,
+                receipt_err or "receipt not found",
+                error_type="RpcFieldError" if receipt_err else "MissingReceiptError",
+                tx_hash=norm_hash,
+            )
             return None
+        self.last_block_observed = True
         if not _is_creation_tx(tx):
             return None
         status = _parse_hex_int(receipt.get("status"), default=1)
         if status != 1 and not self.include_reverted:
             return None
         if not receipt.get("contractAddress"):
-            self._record_error("eth_getTransactionReceipt", norm_hash, "missing contractAddress")
+            self._record_error(
+                "eth_getTransactionReceipt",
+                norm_hash,
+                "missing contractAddress",
+                error_type="MissingFieldError",
+                tx_hash=norm_hash,
+            )
             return None
 
         block_number = _parse_hex_int(receipt.get("blockNumber") or tx.get("blockNumber"))
@@ -443,8 +624,24 @@ class EvmChainAdapter:
             block = self.client.call("eth_getBlockByNumber", [hex(block_number), False])
             if isinstance(block, dict):
                 block_timestamp = _parse_hex_int(block.get("timestamp"))
-        except EvmRpcError as exc:
-            self._record_error("eth_getBlockByNumber", hex(block_number), str(exc))
+            else:
+                self._record_error(
+                    "eth_getBlockByNumber",
+                    hex(block_number),
+                    "block header not found for timestamp",
+                    block_number=block_number,
+                    error_type="BlockNotFoundError",
+                    tx_hash=norm_hash,
+                )
+        except Exception as exc:
+            self._record_error(
+                "eth_getBlockByNumber",
+                hex(block_number),
+                str(exc),
+                block_number=block_number,
+                error_type=type(exc).__name__,
+                tx_hash=norm_hash,
+            )
 
         events = self._enrich_deployments(block_number, block_timestamp, [(tx, receipt)])
         return events[0] if events else None

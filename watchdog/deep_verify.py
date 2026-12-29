@@ -1,11 +1,14 @@
-"""Layer 3 Deep Verifier for BlockDawg Watchdog.
+"""Layer 3 Contextual Verifier for BlockDawg Watchdog.
 
 Runs on elevated-risk deployments (SUSPICIOUS / CRITICAL, or --deep-all) to:
 1. Trace deployer funding 1-2 hops backward via Routescan Etherscan-compatible API.
-2. Resolve target protocols from triage hits and deployment receipt logs.
+2. Resolve target protocols from triage hits and deployment receipt logs (strictly
+   filtered by ``as_of`` timestamp to avoid historical leakage).
 3. Inspect constructor ERC-20 Transfer flows and archive ETH balance deltas,
-   with optional local anvil fork probe if installed and explicitly enabled.
-4. Combine all weighted signals into a final verdict and plain-English summary.
+   with optional local anvil fork state probe (balance, code, EIP-1967 impl slot)
+   if installed and explicitly enabled.
+4. Honestly declare ``verification_mode`` and ``limitations``: balance/funder checks
+   are contextual observations and do NOT prove exploitability or vulnerability.
 
 Pure Python 3.12 standard library only. All wei and token amounts are exact
 integer strings, never binary floats.
@@ -25,7 +28,7 @@ from typing import Any, Callable
 
 from watchdog.models import (
     BytecodeFeatures,
-    DeepVerification,
+    ContextualVerification,
     DeploymentEvent,
     RiskSignal,
     TriageVerdict,
@@ -44,13 +47,20 @@ _ROUTESCAN_NETWORKS: dict[int, str] = {
 
 TRANSFER_TOPIC0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
-_USER_AGENT = "blockdawg-watchdog/1.0"
+EIP1967_IMPL_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+_USER_AGENT = "blockdawg-watchdog/2.0"
 
 _MIXER_CATEGORIES = frozenset({"mixer", "privacy_pool", "privacy"})
 _BRIDGE_CATEGORIES = frozenset({"bridge", "bridge_aggregator", "cross_chain"})
 
 # Type alias: (action, address, from_block, to_block) -> (rows, status, note)
 IndexFetchFn = Callable[[str, str, int, int], tuple[list[dict[str, Any]], str, str]]
+
+BASE_CONTEXTUAL_LIMITATIONS: tuple[str, ...] = (
+    "Balance deltas and deployer funding attribution are contextual observations and do NOT prove exploitability or vulnerability.",
+    "Static bytecode heuristics cannot prove runtime control-flow reachability or economic profitability.",
+    "Keyless public explorer/indexer APIs may rate-limit or omit internal/cross-chain transfers.",
+)
 
 
 def _score_to_label(score: int) -> str:
@@ -228,7 +238,11 @@ def _extract_inflows(rows: list[dict[str, Any]], target_addr: str, max_block: in
     return inflows
 
 
-def _parse_erc20_transfers(deploy_logs: tuple[dict[str, Any], ...]) -> list[dict[str, Any]]:
+def _parse_erc20_transfers(
+    deploy_logs: tuple[dict[str, Any], ...],
+    *,
+    as_of: int | str | None = None,
+) -> list[dict[str, Any]]:
     """Parse ERC-20 Transfer(address,address,uint256) logs from deployment receipt logs."""
     transfers: list[dict[str, Any]] = []
     for log in deploy_logs:
@@ -255,7 +269,7 @@ def _parse_erc20_transfers(deploy_logs: tuple[dict[str, Any], ...]) -> list[dict
         token_addr = _norm_addr(log.get("address"))
         from_addr = _topic_to_address(str(topics[1]))
         to_addr = _topic_to_address(str(topics[2]))
-        proto = lookup_protocol(token_addr)
+        proto = lookup_protocol(token_addr, as_of=as_of)
         transfers.append(
             {
                 "token": token_addr,
@@ -275,13 +289,26 @@ def _free_local_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _run_anvil_probe(rpc_url: str, fork_block: int, target_contract: str) -> dict[str, Any]:
-    """Optionally spin up an ephemeral local anvil fork at fork_block and inspect code size."""
+def _run_anvil_probe(
+    rpc_url: str,
+    fork_block: int,
+    target_contract: str,
+    *,
+    probe_calldata: str | None = None,
+) -> dict[str, Any]:
+    """Optionally spin up an ephemeral local anvil fork at fork_block and inspect state.
+
+    Reads balance, code size, and EIP-1967 implementation slot on the fork.
+    Only sets ``verification_mode="fork_call_simulated"`` when ``probe_calldata``
+    is explicitly executed via ``cast call`` and succeeds; otherwise returns
+    ``verification_mode="anvil_state_probe"`` honestly.
+    """
     anvil_bin = shutil.which("anvil")
     cast_bin = shutil.which("cast")
     if not anvil_bin or not cast_bin:
         return {
             "mode": "archive_state_diff",
+            "verification_mode": "contextual_only",
             "anvil_available": False,
             "reason": "anvil/cast not installed on PATH",
         }
@@ -315,27 +342,65 @@ def _run_anvil_probe(rpc_url: str, fork_block: int, target_contract: str) -> dic
         if not ready:
             return {
                 "mode": "archive_state_diff",
+                "verification_mode": "contextual_only",
                 "anvil_available": True,
                 "fork_block": fork_block,
                 "fork_error": "anvil failed to become ready in time",
             }
-        out = subprocess.run(
+        bal_out = subprocess.run(
             [cast_bin, "balance", target_contract, "--rpc-url", local_url],
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
         )
-        return {
+        code_out = subprocess.run(
+            [cast_bin, "code", target_contract, "--rpc-url", local_url],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        slot_out = subprocess.run(
+            [cast_bin, "storage", target_contract, EIP1967_IMPL_SLOT, "--rpc-url", local_url],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+        code_hex = code_out.stdout.strip() if code_out.returncode == 0 else ""
+        code_bytes_len = max(0, (len(code_hex.removeprefix("0x")) // 2)) if code_hex else None
+        slot_val = slot_out.stdout.strip() if slot_out.returncode == 0 else None
+
+        result: dict[str, Any] = {
             "mode": "anvil_fork_probe",
+            "verification_mode": "anvil_state_probe",
             "anvil_available": True,
             "fork_block": fork_block,
-            "pre_deploy_contract_balance_wei": out.stdout.strip() if out.returncode == 0 else None,
-            "probe_ok": out.returncode == 0,
+            "pre_deploy_contract_balance_wei": bal_out.stdout.strip() if bal_out.returncode == 0 else None,
+            "pre_deploy_contract_code_bytes": code_bytes_len,
+            "eip1967_impl_slot_value": slot_val,
+            "probe_ok": bal_out.returncode == 0 and code_out.returncode == 0,
         }
+
+        if probe_calldata:
+            call_out = subprocess.run(
+                [cast_bin, "call", target_contract, probe_calldata, "--rpc-url", local_url],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            result["simulated_call_ok"] = call_out.returncode == 0
+            result["simulated_call_output"] = call_out.stdout.strip()[:200] if call_out.returncode == 0 else None
+            if call_out.returncode == 0:
+                result["verification_mode"] = "fork_call_simulated"
+        return result
     except (subprocess.TimeoutExpired, OSError) as exc:
         return {
             "mode": "archive_state_diff",
+            "verification_mode": "contextual_only",
             "anvil_available": True,
             "fork_block": fork_block,
             "fork_error": f"{type(exc).__name__}: {str(exc)[:120]}",
@@ -348,8 +413,13 @@ def _run_anvil_probe(rpc_url: str, fork_block: int, target_contract: str) -> dic
             proc.kill()
 
 
-class DeepVerifier:
-    """Layer 3 enrichment and verification engine."""
+class ContextualVerifier:
+    """Layer 3 contextual enrichment and optional read-only state probe engine.
+
+    Honest framing: funding history and archive balance checks enrich analyst
+    context and adjust heuristic risk priority — they are NOT formal proofs or
+    full exploit simulations.
+    """
 
     def __init__(
         self,
@@ -400,6 +470,8 @@ class DeepVerifier:
     def _trace_deployer_funding(
         self,
         event: DeploymentEvent,
+        *,
+        as_of: int | str | None = None,
     ) -> tuple[list[dict[str, Any]], list[RiskSignal]]:
         fetcher = self.index_fetch
         if fetcher is None:
@@ -413,7 +485,7 @@ class DeepVerifier:
                 signal_map[code] = RiskSignal(code=code, weight=weight, detail=detail)
 
         def _classify_funder(addr: str, hop: int, block_num: int, val_wei: str, tx_hash: str) -> dict[str, Any] | None:
-            match = lookup_funder(addr)
+            match = lookup_funder(addr, as_of=as_of)
             entry: dict[str, Any] = {
                 "address": addr,
                 "hop": hop,
@@ -500,6 +572,8 @@ class DeepVerifier:
         self,
         event: DeploymentEvent,
         triage: TriageVerdict,
+        *,
+        as_of: int | str | None = None,
     ) -> list[dict[str, str]]:
         seen: set[str] = set()
         resolved: list[dict[str, str]] = []
@@ -514,7 +588,7 @@ class DeepVerifier:
             addr = _norm_addr(log.get("address"))
             if not addr or addr in seen:
                 continue
-            match = lookup_protocol(addr)
+            match = lookup_protocol(addr, as_of=as_of)
             if match:
                 seen.add(addr)
                 resolved.append(match)
@@ -524,7 +598,7 @@ class DeepVerifier:
         self,
         event: DeploymentEvent,
         transfers: list[dict[str, Any]],
-    ) -> tuple[dict[str, Any], list[RiskSignal]]:
+    ) -> tuple[dict[str, Any], list[RiskSignal], str]:
         pre_block = max(0, event.block_number - 1) if event.block_number > 0 else 0
         deployer_pre = self._get_balance_wei(event.deployer, pre_block) if event.block_number > 0 else None
         deployer_post = self._get_balance_wei(event.deployer, event.block_number)
@@ -566,10 +640,12 @@ class DeepVerifier:
         else:
             fork_info = {
                 "mode": "archive_state_diff",
+                "verification_mode": "contextual_only",
                 "anvil_available": anvil_available,
                 "reason": "run_fork=False" if not self.run_fork else "anvil/cast not installed on PATH",
             }
 
+        verification_mode = str(fork_info.get("verification_mode") or "contextual_only")
         fork_info.update(
             {
                 "pre_block": pre_block,
@@ -582,7 +658,7 @@ class DeepVerifier:
                 "actor_inflow_transfer_count": len(value_inflows_to_actor),
             }
         )
-        return fork_info, exec_signals
+        return fork_info, exec_signals, verification_mode
 
     def _build_summary(
         self,
@@ -593,6 +669,7 @@ class DeepVerifier:
         funding_signals: list[RiskSignal],
         exec_signals: list[RiskSignal],
         target_protocols: list[dict[str, str]],
+        verification_mode: str,
     ) -> str:
         parts: list[str] = []
         if any(s.code == "MIXER_FUNDED_DEPLOYER" for s in funding_signals):
@@ -612,30 +689,38 @@ class DeepVerifier:
             if features.matched_flashloan_selectors
             else ""
         )
-        extras: list[str] = []
+        extras: list[str] = [f"mode={verification_mode}"]
         if any(s.code == "SAME_BLOCK_FUND_AND_DEPLOY" for s in funding_signals):
             extras.append("same-block fund & deploy")
         if any(s.code == "CONSTRUCTOR_VALUE_EXTRACTION" for s in exec_signals):
             extras.append("constructor value extraction detected")
         if any(s.code == "FUNDER_HISTORY_UNAVAILABLE" for s in funding_signals):
             extras.append("funder history unavailable")
-        extra_desc = f" [{'; '.join(extras)}]" if extras else ""
-        return f"{final_label} ({final_score}/100): Contract {event.contract_address[:10]}... deployed by {actor_desc}{proto_desc}{cb_desc}.{extra_desc}"
+        extra_desc = f" [{'; '.join(extras)}]"
+        return (
+            f"{final_label} ({final_score}/100): Contract {event.contract_address[:10]}... "
+            f"deployed by {actor_desc}{proto_desc}{cb_desc}.{extra_desc}"
+        )
 
     def verify(
         self,
         event: DeploymentEvent,
         features: BytecodeFeatures,
         triage: TriageVerdict,
-    ) -> DeepVerification:
-        """Run Stage-3 deep verification on a triaged DeploymentEvent."""
-        funders, funding_signals = self._trace_deployer_funding(event)
-        target_protocols = self._resolve_target_protocols(event, triage)
-        transfers = _parse_erc20_transfers(event.deploy_logs)
-        fork_info, exec_signals = self._check_execution_impact(event, transfers)
+        *,
+        as_of: int | str | None = None,
+    ) -> ContextualVerification:
+        """Run Stage-3 contextual verification on a triaged DeploymentEvent."""
+        effective_as_of: int | str | None = (
+            as_of if as_of is not None else (event.block_timestamp if event.block_timestamp > 0 else None)
+        )
+        funders, funding_signals = self._trace_deployer_funding(event, as_of=effective_as_of)
+        target_protocols = self._resolve_target_protocols(event, triage, as_of=effective_as_of)
+        transfers = _parse_erc20_transfers(event.deploy_logs, as_of=effective_as_of)
+        fork_info, exec_signals, verification_mode = self._check_execution_impact(event, transfers)
 
-        all_deep_signals = funding_signals + exec_signals
-        raw_total = triage.score + sum(s.weight for s in all_deep_signals)
+        all_ctx_signals = funding_signals + exec_signals
+        raw_total = triage.score + sum(s.weight for s in all_ctx_signals)
         final_score = max(0, min(100, raw_total))
         final_label = _score_to_label(final_score)
         summary = self._build_summary(
@@ -646,15 +731,48 @@ class DeepVerifier:
             funding_signals,
             exec_signals,
             target_protocols,
+            verification_mode,
         )
 
-        return DeepVerification(
+        limitations = list(BASE_CONTEXTUAL_LIMITATIONS)
+        uncertainty = list(triage.uncertainty_reasons)
+        if verification_mode == "contextual_only":
+            limitations.append(
+                "No fork call simulation was performed (verification_mode='contextual_only')."
+            )
+        elif verification_mode == "anvil_state_probe":
+            limitations.append(
+                "Anvil fork read-only state probe inspected balance/code/storage only; no exploit transaction was simulated."
+            )
+        if any(s.code == "FUNDER_HISTORY_UNAVAILABLE" for s in funding_signals):
+            limitations.append("Deployer funding history was unavailable from the configured indexer.")
+            if "funder_history_unavailable" not in uncertainty:
+                uncertainty.append("funder_history_unavailable")
+
+        # Update confidence gently based on contextual evidence (never jumping to 1.0).
+        conf = triage.confidence if triage.confidence > 0 else min(0.95, max(0.05, final_score / 100.0))
+        if any(s.code == "MIXER_FUNDED_DEPLOYER" for s in funding_signals):
+            conf = min(0.97, conf + 0.08)
+        if any(s.code == "CONSTRUCTOR_VALUE_EXTRACTION" for s in exec_signals):
+            conf = min(0.97, conf + 0.05)
+
+        return ContextualVerification(
             deployer_funders=tuple(funders),
-            funding_risk_signals=tuple(all_deep_signals),
+            funding_risk_signals=tuple(all_ctx_signals),
             target_protocols=tuple(target_protocols),
             deploy_tx_token_flows=tuple(transfers),
             fork_simulation=fork_info,
             final_label=final_label,
             final_score=final_score,
             summary=summary,
+            verification_mode=verification_mode,
+            limitations=tuple(limitations),
+            confidence=round(conf, 4),
+            uncertainty_reasons=tuple(uncertainty),
+            attack_vectors=triage.attack_vectors,
+            defensible_actions=triage.defensible_actions,
         )
+
+
+# Backward-compatible alias for legacy imports.
+DeepVerifier = ContextualVerifier
