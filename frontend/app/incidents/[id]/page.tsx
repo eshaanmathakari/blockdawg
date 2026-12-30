@@ -8,9 +8,11 @@ import {
   ArrowLeft,
   CheckCircle2,
   Coins,
+  Download,
   FilePlus2,
   GitCommitHorizontal,
   HelpCircle,
+  History,
   MessageSquareWarning,
   RefreshCw,
   Scale,
@@ -34,6 +36,7 @@ import TemporalGraphPanel from "../../components/TemporalGraphPanel";
 import DefensePlaybookPanel from "../../components/DefensePlaybookPanel";
 import {
   fetchIncidentDetail,
+  fetchIncidentEvidenceBundle,
   fetchIncidentGraph,
   fetchIncidentInvestigation,
   formatExactUsd,
@@ -262,14 +265,50 @@ export default function IncidentDeepDivePage() {
             <ArrowLeft size={14} />
             Back to Observatory Feed
           </Link>
-          <button
-            type="button"
-            onClick={() => void loadAll()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
-          >
-            <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
-            Reload Latest Record
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={`/time-machine?incident=${encodeURIComponent(incidentId)}`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25"
+            >
+              <History size={12} />
+              Open in Time Machine
+            </Link>
+            <button
+              type="button"
+              onClick={() => {
+                void (async () => {
+                  try {
+                    const bundle = await fetchIncidentEvidenceBundle(incidentId);
+                    const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+                      type: "application/json",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `blockdawg-evidence-bundle-${incidentId}.json`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : String(err));
+                  }
+                })();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25"
+            >
+              <Download size={12} />
+              Download Evidence Bundle
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+            >
+              <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
+              Reload Latest Record
+            </button>
+          </div>
         </div>
 
         {activeAsOfTs !== null && (

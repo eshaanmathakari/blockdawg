@@ -710,6 +710,277 @@ export interface CorpusIncidentsResponse {
   incidents: CorpusIncidentSummary[];
 }
 
+// ---------------------------------------------------------------------------
+// Phase 6: Observation, Envelopes, Evidence Bundles, Arena, Investigators, Admin
+// ---------------------------------------------------------------------------
+
+export interface ObservationStatusResponse {
+  schema_version: string;
+  chain_filter?: string | null;
+  checkpoints: Record<string, unknown> | Array<Record<string, unknown>>;
+  run_count: number;
+  recoveries: number;
+  blocks_attempted: number;
+  blocks_observed: number;
+  blocks_unavailable: number;
+  blocks_skipped: number;
+  deployments_observed: number;
+  alerts_emitted: number;
+  duplicates_skipped: number;
+  reorgs_detected: number;
+  reorg_superseded_envelopes: number;
+  provider_errors: number;
+  availability: number | null;
+  blocks_per_sec: number | null;
+  p50_latency_ms: number | null;
+  p95_latency_ms: number | null;
+  storage_bytes: number;
+  stored_observations: number;
+  stored_alerts: number;
+  stored_evidence_envelopes: number;
+  observation_coverage: Record<string, unknown>;
+  incident_coverage: Record<string, unknown>;
+  provenance_counts: Record<string, unknown>;
+}
+
+export interface CorpusManifestResponse {
+  manifest: Record<string, unknown>;
+  validation: Record<string, unknown>;
+  synthetic_incidents: number;
+  separation_notice?: string;
+}
+
+export interface EvidenceEnvelopeRecord {
+  schema_version?: string;
+  evidence_id?: string;
+  envelope_id?: string;
+  source_type: string;
+  source_id?: string;
+  source_reference?: string;
+  chain?: string;
+  chain_id?: number;
+  incident_id?: string | null;
+  verification_status: string;
+  event_time?: number | string | null;
+  observation_time?: number | string | null;
+  publication_time?: number | string | null;
+  content_sha256: string;
+  parent_revision?: string | null;
+  supersedes?: string | null;
+  integrity_valid?: boolean;
+  payload?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface EnvelopesListResponse {
+  count: number;
+  total_envelopes?: number;
+  envelopes: EvidenceEnvelopeRecord[];
+}
+
+export interface EvidenceBundleResponse {
+  schema_version?: string;
+  incident?: IncidentRecord;
+  revisions?: RevisionEntry[];
+  evidence?: EvidenceItem[];
+  observations?: Array<Record<string, unknown>>;
+  envelopes?: EvidenceEnvelopeRecord[];
+  review_state?: Record<string, unknown>;
+  bundle_sha256: string;
+  [key: string]: unknown;
+}
+
+export interface VerifyEvidenceResponse {
+  valid: boolean;
+  kind?: string;
+  checked_pins?: Record<string, unknown> | Array<unknown>;
+  errors?: string[];
+  [key: string]: unknown;
+}
+
+export interface ArenaManifestResponse {
+  manifest: {
+    schema_version?: string;
+    manifest_sha256?: string;
+    sealed_partition_lock_sha256?: string;
+    contamination_limitations?: string[];
+    partitions?: Record<string, Record<string, unknown>>;
+    [key: string]: unknown;
+  };
+  verification: {
+    ok?: boolean;
+    disjoint_ok?: boolean;
+    reproducibility_ok?: boolean;
+    errors?: string[];
+    [key: string]: unknown;
+  };
+}
+
+export interface ArenaMetricValue {
+  value: number | null;
+  numerator?: number;
+  denominator?: number;
+  ci_95?: [number, number] | null;
+  excluded_count?: number;
+  note?: string;
+  [key: string]: unknown;
+}
+
+export interface ArenaScorecardResponse {
+  schema_version: string;
+  partition: string;
+  investigator_name: string;
+  investigator_version: string;
+  manifest_sha256: string;
+  partition_sha256: string;
+  scorecard_sha256: string;
+  cases_evaluated: number;
+  cases_excluded: number;
+  contamination_note?: string;
+  metrics: Record<string, unknown>;
+  case_summaries?: Array<Record<string, unknown>>;
+}
+
+export interface InvestigatorDescriptor {
+  name: string;
+  version: string;
+  description: string;
+  uses_llm: boolean;
+  uses_graph: boolean;
+  uses_accounting_guard: boolean;
+  available: boolean;
+}
+
+export interface InvestigatorsListResponse {
+  count: number;
+  investigators: InvestigatorDescriptor[];
+  adapters: Record<string, unknown>;
+  paid_api_required: boolean;
+}
+
+export interface InvestigatorRunRequest {
+  incident_id: string;
+  investigator?: string;
+  cutoff_ts?: number;
+}
+
+export interface InvestigatorRunResponse {
+  schema_version: string;
+  incident_id: string;
+  investigator_name: string;
+  investigator_version: string;
+  cutoff_ts: number;
+  verified_facts: Array<Record<string, unknown>>;
+  inferences: Array<Record<string, unknown>>;
+  disputed_claims: Array<Record<string, unknown>>;
+  unknowns: Array<Record<string, unknown>>;
+  contradictions: Array<Record<string, unknown>>;
+  attributions: Array<Record<string, unknown>>;
+  rejected_claims: Array<Record<string, unknown>>;
+  citation_validation_report: Record<string, unknown>;
+  financial_summary: Record<string, unknown>;
+  backend_info: Record<string, unknown>;
+  runtime_ms: number;
+  estimated_tokens: number;
+  usd_cost_exact: string;
+  result_sha256: string;
+}
+
+export interface AblationSummaryRow {
+  investigator: string;
+  version: string;
+  backend_mode: string;
+  local_model_available: boolean;
+  paid_api_used: boolean;
+  metrics: Record<string, number>;
+  deltas_vs_baseline: Record<string, number>;
+}
+
+export interface InvestigatorAblationResponse {
+  schema_version: string;
+  baseline: string;
+  case_count: number;
+  group_counts: Record<string, number>;
+  summaries: AblationSummaryRow[];
+  negative_or_neutral_findings: string[];
+  report_sha256: string;
+}
+
+export type ReviewDecision =
+  | "approve_public"
+  | "keep_private"
+  | "mark_false_positive"
+  | "dispute";
+
+export interface AdminStatusResponse {
+  admin_configured: boolean;
+  authenticated: boolean;
+  public_access_mode: string;
+}
+
+export interface ReviewQueueItem {
+  incident_id: string;
+  title?: string;
+  protocol?: string;
+  chain?: string;
+  provenance?: string;
+  status?: string;
+  first_observed_at?: string;
+  evidence_count?: number;
+  record_sha256?: string;
+  visibility?: string;
+  review_status?: string;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  rationale?: string | null;
+  updated_at?: string;
+  review_state?: {
+    visibility: string;
+    review_status: string;
+    reviewed_by?: string | null;
+    reviewed_at?: string | null;
+    rationale?: string | null;
+    updated_at?: string;
+  };
+  [key: string]: unknown;
+}
+
+export interface ReviewAuditEntry {
+  audit_id: string;
+  incident_id: string;
+  decision: string;
+  prior_visibility: string;
+  new_visibility: string;
+  reviewer: string;
+  rationale: string;
+  created_at: string;
+  audit_sha256: string;
+}
+
+export interface AdminReviewQueueResponse {
+  count: number;
+  items: ReviewQueueItem[];
+  audit_log?: ReviewAuditEntry[];
+}
+
+export interface AdminReviewDecisionRequest {
+  decision: ReviewDecision;
+  reviewer: string;
+  rationale: string;
+}
+
+export interface AdminReviewDecisionResponse {
+  review_state: ReviewQueueItem;
+  audit_entry: ReviewAuditEntry;
+}
+
+export interface AdminAuditLogResponse {
+  count: number;
+  entries?: ReviewAuditEntry[];
+  audit_log?: ReviewAuditEntry[];
+  items?: ReviewAuditEntry[];
+}
+
 export class ObservatoryApiError extends Error {
   status: number | null;
   detail: string;
@@ -1035,6 +1306,212 @@ export function formatIntervalOffset(deltaSeconds: number): string {
   if (s >= 3600) return `T+${Math.round(s / 3600)}h`;
   if (s >= 60) return `T+${Math.round(s / 60)}m`;
   return `T+${s}s`;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 API Methods
+// ---------------------------------------------------------------------------
+
+export function fetchObservationStatus(
+  chain?: string,
+  opts?: ObservatoryClientOptions,
+): Promise<ObservationStatusResponse> {
+  const qs = chain ? `?chain=${encodeURIComponent(chain)}` : "";
+  return requestJson<ObservationStatusResponse>(
+    `${API_PREFIX}/observation/status${qs}`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function fetchObservationCoverage(
+  opts?: ObservatoryClientOptions,
+): Promise<Record<string, unknown>> {
+  return requestJson<Record<string, unknown>>(
+    `${API_PREFIX}/observation/coverage`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function fetchCorpusManifest(
+  refresh = false,
+  opts?: ObservatoryClientOptions,
+): Promise<CorpusManifestResponse> {
+  const qs = refresh ? "?refresh=true" : "";
+  return requestJson<CorpusManifestResponse>(
+    `${API_PREFIX}/corpus/manifest${qs}`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function fetchEnvelopes(
+  filters?: { incident_id?: string; source_type?: string; chain?: string; limit?: number },
+  opts?: ObservatoryClientOptions,
+): Promise<EnvelopesListResponse> {
+  const params = new URLSearchParams();
+  if (filters?.incident_id) params.set("incident_id", filters.incident_id);
+  if (filters?.source_type) params.set("source_type", filters.source_type);
+  if (filters?.chain) params.set("chain", filters.chain);
+  if (typeof filters?.limit === "number" && Number.isFinite(filters.limit)) {
+    params.set("limit", String(Math.floor(filters.limit)));
+  }
+  const qs = params.toString();
+  return requestJson<EnvelopesListResponse>(
+    `${API_PREFIX}/envelopes${qs ? `?${qs}` : ""}`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function fetchEnvelopeDetail(
+  envelopeId: string,
+  opts?: ObservatoryClientOptions,
+): Promise<EvidenceEnvelopeRecord> {
+  return requestJson<EvidenceEnvelopeRecord>(
+    `${API_PREFIX}/envelopes/${encodeURIComponent(envelopeId)}`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function fetchIncidentEvidenceBundle(
+  incidentId: string,
+  opts?: ObservatoryClientOptions,
+): Promise<EvidenceBundleResponse> {
+  return requestJson<EvidenceBundleResponse>(
+    `${API_PREFIX}/incidents/${encodeURIComponent(incidentId)}/evidence-bundle`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function verifyEvidencePayload(
+  payload: Record<string, unknown>,
+  opts?: ObservatoryClientOptions,
+): Promise<VerifyEvidenceResponse> {
+  return requestJson<VerifyEvidenceResponse>(
+    `${API_PREFIX}/evidence/verify`,
+    { method: "POST", body: JSON.stringify(payload) },
+    opts,
+  );
+}
+
+export function fetchArenaManifest(
+  refresh = false,
+  opts?: ObservatoryClientOptions,
+): Promise<ArenaManifestResponse> {
+  const qs = refresh ? "?refresh=true" : "";
+  return requestJson<ArenaManifestResponse>(
+    `${API_PREFIX}/arena/manifest${qs}`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function fetchArenaScorecard(
+  params: { partition?: string; investigator?: string; refresh?: boolean; acknowledgeSealedEval?: boolean },
+  opts?: ObservatoryClientOptions,
+): Promise<ArenaScorecardResponse> {
+  const sp = new URLSearchParams();
+  sp.set("partition", params.partition || "dev");
+  sp.set("investigator", params.investigator || "deterministic");
+  if (params.refresh) sp.set("refresh", "true");
+  if (params.acknowledgeSealedEval) sp.set("acknowledge_sealed_eval", "true");
+  return requestJson<ArenaScorecardResponse>(
+    `${API_PREFIX}/arena/scorecard?${sp.toString()}`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function fetchInvestigators(
+  opts?: ObservatoryClientOptions,
+): Promise<InvestigatorsListResponse> {
+  return requestJson<InvestigatorsListResponse>(
+    `${API_PREFIX}/investigators`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+export function runInvestigator(
+  payload: InvestigatorRunRequest,
+  opts?: ObservatoryClientOptions,
+): Promise<InvestigatorRunResponse> {
+  return requestJson<InvestigatorRunResponse>(
+    `${API_PREFIX}/investigators/run`,
+    { method: "POST", body: JSON.stringify(payload) },
+    opts,
+  );
+}
+
+export function fetchInvestigatorAblation(
+  refresh = false,
+  opts?: ObservatoryClientOptions,
+): Promise<InvestigatorAblationResponse> {
+  const qs = refresh ? "?refresh=true" : "";
+  return requestJson<InvestigatorAblationResponse>(
+    `${API_PREFIX}/investigators/ablation${qs}`,
+    { method: "GET" },
+    opts,
+  );
+}
+
+function adminHeaders(token?: string): Record<string, string> {
+  const trimmed = (token || "").trim();
+  return trimmed ? { "X-BlockDawg-Admin-Token": trimmed } : {};
+}
+
+export function fetchAdminStatus(
+  adminToken?: string,
+  opts?: ObservatoryClientOptions,
+): Promise<AdminStatusResponse> {
+  return requestJson<AdminStatusResponse>(
+    `${API_PREFIX}/admin/status`,
+    { method: "GET", headers: adminHeaders(adminToken) },
+    opts,
+  );
+}
+
+export function fetchAdminReviewQueue(
+  adminToken: string,
+  opts?: ObservatoryClientOptions,
+): Promise<AdminReviewQueueResponse> {
+  return requestJson<AdminReviewQueueResponse>(
+    `${API_PREFIX}/admin/review-queue`,
+    { method: "GET", headers: adminHeaders(adminToken) },
+    opts,
+  );
+}
+
+export function submitAdminReviewDecision(
+  incidentId: string,
+  payload: AdminReviewDecisionRequest,
+  adminToken: string,
+  opts?: ObservatoryClientOptions,
+): Promise<AdminReviewDecisionResponse> {
+  return requestJson<AdminReviewDecisionResponse>(
+    `${API_PREFIX}/admin/incidents/${encodeURIComponent(incidentId)}/review`,
+    {
+      method: "POST",
+      headers: adminHeaders(adminToken),
+      body: JSON.stringify(payload),
+    },
+    opts,
+  );
+}
+
+export function fetchAdminAuditLog(
+  adminToken: string,
+  opts?: ObservatoryClientOptions,
+): Promise<AdminAuditLogResponse> {
+  return requestJson<AdminAuditLogResponse>(
+    `${API_PREFIX}/admin/audit-log`,
+    { method: "GET", headers: adminHeaders(adminToken) },
+    opts,
+  );
 }
 
 // ---------------------------------------------------------------------------

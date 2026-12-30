@@ -32,6 +32,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "tracer") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tracer"))
 
+from backend.auth import AdminAuthError  # noqa: E402
 from backend.observatory_api import (  # noqa: E402
     OBSERVATORY_API_VERSION,
     ObservatoryService,
@@ -123,7 +124,7 @@ class ObservatoryServiceUnitTest(unittest.TestCase):
         self.assertEqual(health["operational_incidents"], 0)
         self.assertEqual(health["demonstration_incidents"], 10)
         self.assertEqual(health["synthetic_incidents"], 4)
-        self.assertEqual(health["schema_version"], 3)
+        self.assertEqual(health["schema_version"], 4)
         self.assertEqual(health["modules"], {
             "observatory": "ok",
             "watchdog": "ok",
@@ -467,7 +468,7 @@ class ObservatoryServiceUnitTest(unittest.TestCase):
         self.assertTrue(clm["pin_valid"])
 
         obs_status = self.svc.get_observation_status(chain="ethereum")
-        self.assertEqual(obs_status["schema_version"], 3)
+        self.assertEqual(obs_status["schema_version"], 4)
         self.assertEqual(obs_status["observation_coverage"]["observed_blocks"], 10)
         self.assertEqual(obs_status["observation_coverage"]["unavailable_blocks"], 2)
         # Observation coverage strictly separated from incident coverage!
@@ -578,6 +579,100 @@ class ObservatoryServiceUnitTest(unittest.TestCase):
         self.assertIn("negative_or_neutral_findings", abl)
         self.assertGreaterEqual(len(abl["negative_or_neutral_findings"]), 1)
 
+    def test_phase6_visibility_admin_rbac_and_evidence_bundles(self) -> None:
+        # 1. Fail-closed 503 when admin token is unconfigured
+        unconfigured = ObservatoryService(store=self.store, admin_token="")
+        st_unconf = unconfigured.get_admin_status()
+        self.assertFalse(st_unconf["admin_configured"])
+        self.assertFalse(st_unconf["authenticated"])
+        self.assertEqual(st_unconf["public_access_mode"], "read_only_default")
+        with self.assertRaises(AdminAuthError) as ctx503:
+            unconfigured.get_admin_review_queue()
+        self.assertEqual(ctx503.exception.status_code, 503)
+
+        # 2. Configure admin token & promote a private user-submitted vulnerability scan
+        admin_tok = "phase6-unit-admin-token"
+        svc = ObservatoryService(store=self.store, admin_token=admin_tok)
+        scan_res = svc.analyze_source(
+            {
+                "source": (
+                    "pragma solidity 0.8.24;\n"
+                    "contract PrivateVault {\n"
+                    "    mapping(address => uint256) b;\n"
+                    "    function withdraw() external {\n"
+                    "        (bool ok,) = msg.sender.call{value: b[msg.sender]}(\"\");\n"
+                    "        require(ok);\n"
+                    "        b[msg.sender] = 0;\n"
+                    "    }\n"
+                    "}\n"
+                ),
+                "filename": "PrivateVault.sol",
+                "promote_to_incident": True,
+            }
+        )
+        priv_id = scan_res["incident_id"]
+        self.assertEqual(scan_res["provenance"], "user_submitted_unverified")
+
+        # Public queries MUST NOT expose private unreviewed incident
+        pub_ids = {i["incident_id"] for i in svc.list_incidents(include_private=False)["incidents"]}
+        self.assertNotIn(priv_id, pub_ids)
+        for fn in (
+            lambda: svc.get_incident(priv_id, is_admin=False),
+            lambda: svc.get_incident_graph(priv_id, is_admin=False),
+            lambda: svc.get_investigation(priv_id, is_admin=False),
+            lambda: svc.get_evidence_bundle(priv_id, is_admin=False),
+            lambda: svc.get_time_machine_snapshots(priv_id, is_admin=False),
+        ):
+            with self.assertRaises(IncidentNotFoundError):
+                fn()
+
+        # Missing or wrong admin token -> 401
+        with self.assertRaises(AdminAuthError) as ctx401_missing:
+            svc.get_admin_review_queue()
+        self.assertEqual(ctx401_missing.exception.status_code, 401)
+        with self.assertRaises(AdminAuthError) as ctx401_wrong:
+            svc.get_admin_review_queue(x_admin_token="wrong-token")
+        self.assertEqual(ctx401_wrong.exception.status_code, 401)
+
+        # Valid token sees queue & approves to public with immutable audit entry
+        q = svc.get_admin_review_queue(x_admin_token=admin_tok)
+        self.assertTrue(any(item["incident_id"] == priv_id for item in q["items"]))
+
+        rev = svc.submit_admin_review(
+            priv_id,
+            {
+                "decision": "approve_public",
+                "reviewer": "sec-lead",
+                "rationale": "Patch deployed and verified publicly.",
+            },
+            authorization=f"Bearer {admin_tok}",
+        )
+        self.assertEqual(rev["review_state"]["visibility"], "public_reviewed")
+        self.assertEqual(rev["audit_entry"]["new_visibility"], "public_reviewed")
+
+        audit = svc.get_admin_audit_log(incident_id=priv_id, x_admin_token=admin_tok)
+        self.assertEqual(audit["count"], 1)
+        self.assertNotIn(admin_tok, json.dumps(audit))
+
+        # Now visible publicly!
+        self.assertIn(priv_id, {i["incident_id"] for i in svc.list_incidents()["incidents"]})
+        bundle = svc.get_evidence_bundle(priv_id, is_admin=False)
+        self.assertEqual(bundle["schema_version"], "evidence-bundle/1")
+        v_ok = svc.verify_evidence_or_envelope(bundle)
+        self.assertTrue(v_ok["valid"])
+
+        tampered = json.loads(json.dumps(bundle))
+        tampered["incident"]["title"] = "TAMPERED"
+        v_bad = svc.verify_evidence_or_envelope(tampered)
+        self.assertFalse(v_bad["valid"])
+        self.assertTrue(v_bad["errors"])
+
+        # Envelope verification works too
+        env_rec = svc.get_envelope(scan_res["observation_id"])["envelope"]
+        self.assertTrue(svc.verify_evidence_or_envelope(env_rec)["valid"])
+        env_bad = dict(env_rec, source_reference="https://tampered.example")
+        self.assertFalse(svc.verify_evidence_or_envelope(env_bad)["valid"])
+
 
 class ObservatoryLiveHTTPIntegrationTest(unittest.TestCase):
     """Spawns a real ephemeral uvicorn server backed by a temp SQLite DB and verifies every endpoint over HTTP."""
@@ -591,6 +686,7 @@ class ObservatoryLiveHTTPIntegrationTest(unittest.TestCase):
                 **os.environ,
                 "BLOCKDAWG_OBSERVATORY_DB": db_path,
                 "BLOCKDAWG_SEED_DEMO": "0",
+                "BLOCKDAWG_ADMIN_TOKEN": "http-test-admin-secret",
                 "FRONTEND_URL": "http://127.0.0.1:3000",
                 "PYTHONPATH": f"{REPO_ROOT}:{REPO_ROOT / 'tracer'}",
             }
@@ -717,6 +813,80 @@ class ObservatoryLiveHTTPIntegrationTest(unittest.TestCase):
                 self.assertEqual(st, 201)
                 self.assertTrue(created["pin_valid"])
                 self.assertEqual(created["incident"]["provenance"], "user_submitted_unverified")
+                self.assertEqual(created["review_state"]["visibility"], "private_unreviewed")
+
+                # Unauthenticated caller gets 404 (no existence leak!) for private_unreviewed incident
+                st, _priv404, _ = _http_json(f"{base_url}/api/v2/observatory/incidents/http-smoke-01")
+                self.assertEqual(st, 404)
+                st, _bnd404, _ = _http_json(f"{base_url}/api/v2/observatory/incidents/http-smoke-01/evidence-bundle")
+                self.assertEqual(st, 404)
+
+                # Admin status never leaks secret; missing/bad token -> 401
+                st, adm_st, _ = _http_json(f"{base_url}/api/v2/observatory/admin/status")
+                self.assertEqual(st, 200)
+                self.assertTrue(adm_st["admin_configured"])
+                self.assertFalse(adm_st["authenticated"])
+                self.assertNotIn("http-test-admin-secret", json.dumps(adm_st))
+
+                st, _unauth, _ = _http_json(f"{base_url}/api/v2/observatory/admin/review-queue")
+                self.assertEqual(st, 401)
+                st, _badauth, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/admin/review-queue",
+                    headers={"X-BlockDawg-Admin-Token": "wrong"},
+                )
+                self.assertEqual(st, 401)
+
+                # Valid admin token approves http-smoke-01 to public + verifies immutable audit log
+                adm_headers = {"X-BlockDawg-Admin-Token": "http-test-admin-secret"}
+                st, rq, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/admin/review-queue",
+                    headers=adm_headers,
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(any(item["incident_id"] == "http-smoke-01" for item in rq["items"]))
+
+                st, rev_res, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/admin/incidents/http-smoke-01/review",
+                    method="POST",
+                    headers=adm_headers,
+                    body={
+                        "decision": "approve_public",
+                        "reviewer": "http-admin",
+                        "rationale": "Cleared for public observatory display.",
+                    },
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(rev_res["review_state"]["visibility"], "public_reviewed")
+
+                st, audit_res, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/admin/audit-log?incident_id=http-smoke-01",
+                    headers=adm_headers,
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(audit_res["count"], 1)
+
+                # Public caller can now read, export evidence bundle, and verify SHA-256 pins!
+                st, pub_bnd, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/incidents/http-smoke-01/evidence-bundle"
+                )
+                self.assertEqual(st, 200)
+                st, ver_ok, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/evidence/verify",
+                    method="POST",
+                    body=pub_bnd,
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(ver_ok["valid"])
+
+                tampered_bnd = json.loads(json.dumps(pub_bnd))
+                tampered_bnd["incident"]["title"] = "tampered-over-http"
+                st, ver_bad, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/evidence/verify",
+                    method="POST",
+                    body=tampered_bnd,
+                )
+                self.assertEqual(st, 200)
+                self.assertFalse(ver_bad["valid"])
 
                 head_rev = created["incident"]["revisions"][-1]["revision_id"]
                 head_sha = created["incident"]["record_sha256"]
@@ -813,7 +983,7 @@ class ObservatoryLiveHTTPIntegrationTest(unittest.TestCase):
                 # Phase 1: observation status, coverage, runs, canonical envelopes
                 st, obs_st, _ = _http_json(f"{base_url}/api/v2/observatory/observation/status")
                 self.assertEqual(st, 200)
-                self.assertEqual(obs_st["schema_version"], 3)
+                self.assertEqual(obs_st["schema_version"], 4)
                 self.assertIn("observation_coverage", obs_st)
                 self.assertIn("incident_coverage", obs_st)
 

@@ -109,10 +109,15 @@ from observatory.knowledge_graph import (
 )
 from observatory.store import (
     CURRENT_SCHEMA_VERSION,
+    EVIDENCE_BUNDLE_VERSION,
+    REVIEW_DECISIONS,
+    REVIEW_STATUSES,
+    VISIBILITY_LEVELS,
     ImmutableHistoryError,
     IncidentNotFoundError,
     ObservatoryStore,
     StaleRevisionError,
+    verify_evidence_bundle,
 )
 from observatory.taxonomy import (
     ATTACK_VECTORS,
