@@ -27,6 +27,11 @@ try:
 except ImportError:
     from backend.observatory_api import create_observatory_router as _create_observatory_router
 
+try:
+    from intelligence_api import create_intelligence_router as _create_intelligence_router
+except ImportError:
+    from backend.intelligence_api import create_intelligence_router as _create_intelligence_router
+
 API_VERSION = "0.3.0"
 
 app = FastAPI(title="BlockDawg Forensics & Observatory API", version=API_VERSION)
@@ -48,6 +53,10 @@ _observatory_router = _create_observatory_router()
 if _observatory_router is not None:
     app.include_router(_observatory_router)
 
+_intelligence_router = _create_intelligence_router()
+if _intelligence_router is not None:
+    app.include_router(_intelligence_router)
+
 
 @app.get("/")
 def read_root() -> dict[str, object]:
@@ -56,10 +65,12 @@ def read_root() -> dict[str, object]:
         "version": API_VERSION,
         "api": "/api/v2/incidents",
         "observatory": "/api/v2/observatory",
+        "intelligence": "/api/v2/intelligence",
         "endpoints": {
             "incidents_v2": "/api/v2/incidents",
             "observatory": "/api/v2/observatory",
             "observatory_health": "/api/v2/observatory/health",
+            "intelligence_status": "/api/v2/intelligence/status",
         },
     }
 

@@ -45,17 +45,34 @@ Tracks completed verified milestones through **v0.4** and honest next milestones
 - Schema v4 migration (`incident_review_state` + immutable `review_audit_log`), default private isolation for unreviewed submissions, downloadable SHA-256 `evidence-bundle/1` export & verification.
 - Fail-closed admin authentication (`BLOCKDAWG_ADMIN_TOKEN`), public read-only API isolation, `/evidence-explorer`, `/arena`, `/admin` UI views, and governance/research docs (`DECISIONS.md`, `ROADMAP.md`, `RESEARCH.md`).
 
-## Planned Next Milestones
+### v0.5.0 — Continual Intelligence & Blind Learning (`feat/v0.5-continual-intelligence`)
+- **Scope freeze honored:** zero edits to `frontend/` and no new chains added; 100% focus on intelligence, safety, and honest continual-learning evaluation (pure Python 3.12 stdlib core, `python3 -B -S` compatible).
+- **12 core engineering components delivered:**
+  1. **Shared contracts & blind feature sanitization** (`intelligence/contracts.py`, `intelligence/features.py`) — ADR-001 exact math, ADR-005 3-clock visibility, anti-leakage auditing.
+  2. **Statistical Intelligence** (`intelligence/statistical.py`) — Welford/EWMA dual-timescale baselines, shrunk Cholesky Mahalanobis `D²`, MAD z-scores, Dirichlet surprise, epistemic vs aleatoric uncertainty, cohort-wide benign regime-shift vs isolated anomaly separation, L2-anchored Platt calibration.
+  3. **Graph Intelligence** (`intelligence/graph_intel.py`) — strict `as_of`-filtered evolving neighborhood drift, approximate PPR, canonical motif surprise, overflow-safe Gamma-Poisson edge-rate burstiness, active-window `valid_to` proximity BFS.
+  4. **Temporal Intelligence** (`intelligence/temporal.py`) — variable-order Markov/PPM surprisal, one-sided/two-sided CUSUM, exact log-space Adams–MacKay BOCPD, generic 4-state learned HMM (`normal` vs `anomalous` LLR), burstiness.
+  5. **3-Tier LLM Router & Specialized Small Model** (`intelligence/llm_router.py`) — Frontier HTTP (disabled by default), Local open-weight (MLX / loopback Ollama with SSRF & redirect blocking), trainable BLAKE2b-hashed EWC-anchored `SpecializedSmallModel`, and honest non-neural `HonestOfflineReasoner`.
+  6. **Independent Reasoning Verification** (`intelligence/verifier.py`) — envelope SHA-256 & 3-clock checks, 3-color DFS cycle & primary-leaf grounding, attribution & USD-prose guards, exact `Decimal`/`Fraction` conservation cross-checks.
+  7. **Deterministic Intelligence & Disagreement Engine** (`intelligence/deterministic.py`, `intelligence/disagreement.py`) — exact accounting & contradiction detection, confidence-weighted conflict score, normalized JSD, hard-veto rules, epistemic asymmetry (conserved math cannot silence multi-modal behavioral anomalies), escalation routing.
+  8. **Temporally-Gated Research Ingestion** (`intelligence/research.py`) — `EvidenceEnvelope`-wrapped docs, mandatory `publication_time` (undated/retrospective docs blocked), SHA-256 dedup, revision lineage, grounded LLM interpreter callback.
+  9. **Long-Term Hybrid Semantic Memory** (`intelligence/memory.py`) — BM25 + word/char n-gram TF-IDF + pluggable dense embeddings via RRF (`k=60`), physical quarantine/validated separation, decay/reinforcement, episodic-to-conceptual consolidation.
+  10. **Immutable Model Registry, Degradation Detection & Atomic Rollback** (`intelligence/model_registry.py`) — SHA-256 content-pinned bundles, path-traversal guards, `StratifiedReplayBuffer`, anti-spoofing `OfflinePromotionGate`, rolling CUSUM `DegradationDetector`, hash-chained audit logs, exact rollback restoration.
+  11. **Safe Continuous Learning Loop & End-to-End Pipeline** (`intelligence/learning_loop.py`, `intelligence/pipeline.py`, `intelligence/cli.py`, `observatory/store.py` v5, `backend/intelligence_api.py`) — hard anti-self-reinforcing gate (independent verification + human adjudication required), rejected false positives → negative controls, fail-safe `DurableObserver.on_observation` hook, SQLite schema v5 triggers, fail-closed FastAPI `/api/v2/intelligence/*` router, CLI (`assess`, `ingest-research`, `verify-bundle`, `llm-status`, `mac-studio-guide`, `evaluate`).
+  12. **Genuine Blind & Continual Learning Evaluation Harness** (`intelligence/eval_dataset.py`, `intelligence/eval_metrics.py`, `intelligence/continual_benchmark.py`) — Leave-Attack-Family-Out novelty (6 families), strict chronological holdout (`W0+W1 → W3`), trivial baselines + paired bootstrap tests, dual-cutoff balanced abstention, exact-amount contradictions, 4-wave continual learning with ablations, anti-self-reinforcing audit, and 3 adversarial bad-update rollback audits.
+- **Verified empirically:** `370/370` CI tests green, `17/17` core & `18/18` security adversarial audit findings closed, reproducible `continual-eval-scorecard/1` documented in `RESEARCH.md` Section 8.
 
-1. **Live Archive On-Chain Verification for Corpus Tiers 1–4**
-   - Fetch and pin primary deployment/exploit tx hashes, block numbers, and receipt traces from archive RPC endpoints to upgrade verified records from `historical_reconstruction` to `historical_verified` and populate exact `independently_reconciled_amounts`.
-2. **Contemporaneous Primary Disclosure Timestamp Acquisition**
-   - Archive verifiable earliest disclosure timestamps (e.g., signed on-chain alerts, timestamped official status posts) so `earliest_verifiable_disclosure_time` can move from `null` to verified values where primary evidence exists.
-3. **Prospective Post-2026 Incident Partition**
-   - Populate the empty `prospective` benchmark partition (`cutoff_date="2026-01-01"`) exclusively with newly observed incidents occurring after model training cutoffs to enable contamination-free evaluation.
-4. **Real Local Neural Model Evaluations (Apple Silicon MLX / Local Ollama)**
-   - Run Phase 4/5 evaluations with real quantized local models (e.g., Llama / Qwen via `MLXLocalAdapter` or loopback `LocalHTTPAdapter`) alongside the `offline_extractive_fallback` baseline, keeping all outputs gated by the fail-closed validator.
-5. **Multi-Chain Continuous Read-Only Observers**
-   - Extend continuous `DurableObserver` deployments beyond Ethereum mainnet to Base, Arbitrum, Optimism, Polygon, and BNB Chain with provider-failover SLO tracking and Watchdog established-deployer calibration improvements.
-6. **Human Security Review & External Verification Workflow**
-   - Add signed reviewer attestations and reproducible third-party verification scripts for exported `evidence-bundle/1` archives.
+## Planned Next Milestones (v0.6+)
+
+1. **Validation-Wave Threshold & Probability Calibration**
+   - Calibrate fusion decision thresholds and Platt/temperature scaling strictly on validation waves (`W2`) to close the v0.5 fixed-`0.50` recall gap on unseen attack families while preserving `FPR` and Brier calibration.
+2. **Real Local & Frontier Neural LLM Evaluations (Apple Silicon Mac Studio)**
+   - Run Part A/B/C benchmarks with quantized local open-weight models (MLX / loopback Ollama) and optional gated Frontier APIs to measure whether neural research interpretation moves `no_research` ablations above the non-neural `HonestOfflineReasoner` baseline.
+3. **Live Archive On-Chain Verification & Raw Behavioral Traces**
+   - Fetch and pin primary deployment/exploit tx hashes, block numbers, and receipt/call traces from archive RPC endpoints to upgrade historical corpus records from `historical_reconstruction` to `historical_verified` and evaluate on live mainnet traffic (`live_mainnet_observed`).
+4. **Contemporaneous Primary Disclosure Timestamp Acquisition**
+   - Archive verifiable earliest disclosure timestamps so `earliest_verifiable_disclosure_time` can move from `null` to verified values where primary evidence exists.
+5. **Prospective Post-2026 Incident Partition**
+   - Populate the empty `prospective` benchmark partition (`cutoff_date="2026-01-01"`) exclusively with newly observed incidents occurring after model training cutoffs to enable contamination-free LLM evaluation.
+6. **Multi-Chain Continuous Read-Only Observers & Human Attestations**
+   - Resume multi-chain `DurableObserver` rollout (Base, Arbitrum, Optimism, Polygon, BNB Chain) and add signed human reviewer attestations for exported `evidence-bundle/1` archives and continual-learning adjudications.

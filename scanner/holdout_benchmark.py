@@ -1,7 +1,7 @@
 """Honest out-of-sample & adversarial generalization benchmark for `scanner`.
 
 Separates the in-distribution regression fixtures (`scanner.benchmark`) from an
-independent holdout suite of 32 realistic, obfuscated, multi-contract, and
+independent holdout suite of 40 realistic, obfuscated, multi-contract, and
 adversarial Solidity scenarios spanning DeFi attack vectors and hardened safe
 controls.
 
@@ -77,7 +77,7 @@ def holdout_corpus() -> tuple[HoldoutCase, ...]:
     """40 out-of-sample, obfuscated, multi-contract, and adversarial Solidity cases."""
     return (
         # ------------------------------------------------------------------
-        # VULNERABLE CASES (18)
+        # VULNERABLE CASES (24)
         # ------------------------------------------------------------------
         HoldoutCase(
             case_id="ho_vuln_reentrancy_cross_helper_obf",
@@ -570,7 +570,7 @@ contract ExactBalanceGame {
             notes="Strict address(this).balance == equality can be DoSed by forced ETH transfers.",
         ),
         # ------------------------------------------------------------------
-        # SAFE / HARDENED CONTROL CASES (14)
+        # SAFE / HARDENED CONTROL CASES (16)
         # ------------------------------------------------------------------
         HoldoutCase(
             case_id="ho_safe_inherited_custom_auth_modifier",

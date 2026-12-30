@@ -108,6 +108,7 @@ class DurableObserver:
         clock_fn: Callable[[], float] = time.time,
         log_fn: Callable[[dict[str, Any]], None] | None = None,
         score_alerts: bool = True,
+        on_observation: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         CHAIN_CONFIGS, EvmChainAdapter, EvmRpcClient, redact_url, _Dep, _extract, HeuristicDecisionModel = (
             _load_watchdog_components()
@@ -126,6 +127,8 @@ class DurableObserver:
         self._clock = clock_fn
         self._log_fn = log_fn
         self.score_alerts = score_alerts
+        self._on_observation = on_observation
+        self.observation_callback_errors = 0
 
         if client is not None:
             self.client = client
@@ -156,6 +159,26 @@ class DurableObserver:
         }
         if self._log_fn is not None:
             self._log_fn(record)
+
+    def _notify_observation(self, event_kind: str, payload: Mapping[str, Any]) -> None:
+        if self._on_observation is None:
+            return
+        try:
+            self._on_observation(
+                {
+                    "event_kind": event_kind,
+                    "chain": self.chain,
+                    "chain_id": self.chain_id,
+                    **dict(payload),
+                }
+            )
+        except Exception as exc:
+            self.observation_callback_errors += 1
+            self._emit_log(
+                "observation_callback_error",
+                event_kind=event_kind,
+                error=f"{type(exc).__name__}: {exc}",
+            )
 
     def _fetch_block_with_retry(self, block_number: int) -> tuple[dict[str, Any] | None, float, int, str | None]:
         """Return ``(block_dict, latency_ms, error_count, last_error_msg)``."""
@@ -392,6 +415,20 @@ class DurableObserver:
                     payload=env_payload,
                 )
                 self.store.save_evidence_envelope(env)
+                self._notify_observation(
+                    "deployment_observation",
+                    {
+                        "observation_id": obs_id,
+                        "envelope_id": env_id,
+                        "event_fingerprint": fp,
+                        "block_number": block_number,
+                        "block_hash": block_hash,
+                        "block_timestamp": block_ts,
+                        "observation_time": obs_ts,
+                        "payload": env_payload,
+                        "alert": alert_rec.to_dict() if alert_rec is not None else None,
+                    },
+                )
 
         return deployments_count, alerts_count, receipt_errors
 
@@ -564,6 +601,20 @@ class DurableObserver:
                     },
                 )
                 self.store.save_evidence_envelope(block_env)
+                self._notify_observation(
+                    "block_envelope",
+                    {
+                        "envelope_id": block_env_id,
+                        "block_number": bn,
+                        "block_hash": block_hash,
+                        "parent_hash": parent_hash,
+                        "version": version,
+                        "event_time": event_ts,
+                        "observation_time": obs_ts,
+                        "reorg_detected": is_reorg,
+                        "payload": dict(block_env.payload),
+                    },
+                )
 
             dep_cnt, alert_cnt, rcpt_errs = self._process_deployments(
                 bn,

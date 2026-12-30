@@ -50,7 +50,7 @@ from observatory.knowledge_graph import (
     build_corpus_graph,
 )
 
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 EVIDENCE_BUNDLE_VERSION = "evidence-bundle/1"
 
 VISIBILITY_LEVELS: tuple[str, ...] = (
@@ -162,6 +162,8 @@ class ObservatoryStore:
                     self._apply_v3()
                 if current < 4 <= target:
                     self._apply_v4()
+                if current < 5 <= target:
+                    self._apply_v5()
             return self.schema_version()
 
     def rollback_to(self, target_version: int) -> int:
@@ -171,6 +173,8 @@ class ObservatoryStore:
             raise ValueError(f"Unsupported rollback target {target}; expected 0..{CURRENT_SCHEMA_VERSION}")
         with self._lock:
             current = self.schema_version()
+            if current >= 5 > target:
+                self._rollback_v5()
             if current >= 4 > target:
                 self._rollback_v4()
             if current >= 3 > target:
@@ -638,6 +642,278 @@ class ObservatoryStore:
             self._conn.execute("DROP INDEX IF EXISTS idx_review_state_visibility;")
             self._conn.execute("DROP TABLE IF EXISTS incident_review_state;")
             self._conn.execute("DELETE FROM schema_migrations WHERE version = 4;")
+            self._conn.execute("COMMIT;")
+        except Exception:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK;")
+            raise
+
+    def _apply_v5(self) -> None:
+        self._conn.execute("BEGIN IMMEDIATE;")
+        try:
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS intelligence_baselines (
+                    baseline_id TEXT PRIMARY KEY,
+                    scope TEXT NOT NULL,
+                    model_version TEXT NOT NULL,
+                    feature_schema TEXT NOT NULL,
+                    stats_json TEXT NOT NULL,
+                    sample_count INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL,
+                    content_sha256 TEXT NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_intel_baselines_scope ON intelligence_baselines(scope);"
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS intelligence_verdicts (
+                    verdict_id TEXT PRIMARY KEY,
+                    subject_id TEXT NOT NULL,
+                    observation_id TEXT NOT NULL,
+                    as_of_ts INTEGER NOT NULL,
+                    model_bundle_id TEXT NOT NULL,
+                    subsystem_verdicts_json TEXT NOT NULL,
+                    disagreement_score REAL NOT NULL,
+                    disagreement_json TEXT NOT NULL,
+                    verification_status TEXT NOT NULL,
+                    overall_risk_score REAL NOT NULL,
+                    overall_label TEXT NOT NULL,
+                    verdict_sha256 TEXT NOT NULL,
+                    verdict_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_intel_verdicts_subject ON intelligence_verdicts(subject_id, as_of_ts);"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_intel_verdicts_bundle ON intelligence_verdicts(model_bundle_id);"
+            )
+            self._conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_intel_verdicts_no_update
+                BEFORE UPDATE ON intelligence_verdicts
+                BEGIN
+                    SELECT RAISE(ABORT, 'immutable history: intelligence_verdicts cannot be updated');
+                END;
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_intel_verdicts_no_delete
+                BEFORE DELETE ON intelligence_verdicts
+                BEGIN
+                    SELECT RAISE(ABORT, 'immutable history: intelligence_verdicts cannot be deleted');
+                END;
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS semantic_memory_entries (
+                    memory_id TEXT PRIMARY KEY,
+                    memory_kind TEXT NOT NULL,
+                    source_envelope_id TEXT,
+                    publication_time INTEGER,
+                    observation_time INTEGER NOT NULL,
+                    adjudication_id TEXT,
+                    adjudication_status TEXT NOT NULL,
+                    provenance TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    features_json TEXT NOT NULL,
+                    content_sha256 TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    superseded_by TEXT,
+                    entry_json TEXT NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sem_mem_kind_status ON semantic_memory_entries(memory_kind, adjudication_status);"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sem_mem_obs_pub ON semantic_memory_entries(observation_time, publication_time);"
+            )
+            self._conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_sem_mem_admission_insert
+                BEFORE INSERT ON semantic_memory_entries
+                WHEN (
+                    (NEW.provenance = 'ai_hypothesis' AND NEW.adjudication_status = 'validated')
+                    OR (
+                        NEW.memory_kind = 'conceptual'
+                        AND NEW.provenance IN ('ai_hypothesis', 'adjudicated_hypothesis')
+                        AND NEW.adjudication_status = 'validated'
+                    )
+                ) AND (NEW.adjudication_id IS NULL OR TRIM(NEW.adjudication_id) = '')
+                BEGIN
+                    SELECT RAISE(ABORT, 'admission gate: AI hypothesis or AI-derived conceptual memory cannot be validated without adjudication_id');
+                END;
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_sem_mem_admission_update
+                BEFORE UPDATE ON semantic_memory_entries
+                WHEN (
+                    (NEW.provenance = 'ai_hypothesis' AND NEW.adjudication_status = 'validated')
+                    OR (
+                        NEW.memory_kind = 'conceptual'
+                        AND NEW.provenance IN ('ai_hypothesis', 'adjudicated_hypothesis')
+                        AND NEW.adjudication_status = 'validated'
+                    )
+                ) AND (NEW.adjudication_id IS NULL OR TRIM(NEW.adjudication_id) = '')
+                BEGIN
+                    SELECT RAISE(ABORT, 'admission gate: AI hypothesis or AI-derived conceptual memory cannot be validated without adjudication_id');
+                END;
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS adjudication_records (
+                    adjudication_id TEXT PRIMARY KEY,
+                    verdict_id TEXT NOT NULL,
+                    incident_id TEXT,
+                    observation_id TEXT NOT NULL,
+                    decision TEXT NOT NULL,
+                    reviewer TEXT NOT NULL,
+                    rationale TEXT NOT NULL,
+                    evidence_refs_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    adjudication_sha256 TEXT NOT NULL,
+                    record_json TEXT NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_adjudications_verdict ON adjudication_records(verdict_id);"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_adjudications_obs ON adjudication_records(observation_id);"
+            )
+            self._conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_adjudications_no_update
+                BEFORE UPDATE ON adjudication_records
+                BEGIN
+                    SELECT RAISE(ABORT, 'immutable history: adjudication_records cannot be updated');
+                END;
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_adjudications_no_delete
+                BEFORE DELETE ON adjudication_records
+                BEGIN
+                    SELECT RAISE(ABORT, 'immutable history: adjudication_records cannot be deleted');
+                END;
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS model_bundles (
+                    bundle_id TEXT PRIMARY KEY,
+                    version TEXT NOT NULL,
+                    parent_bundle_id TEXT,
+                    status TEXT NOT NULL,
+                    training_cutoff_ts INTEGER NOT NULL,
+                    manifest_sha256 TEXT NOT NULL,
+                    metrics_json TEXT NOT NULL,
+                    artifact_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    promoted_at INTEGER,
+                    rolled_back_at INTEGER
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_model_bundles_status ON model_bundles(status);"
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS model_promotions_log (
+                    log_id TEXT PRIMARY KEY,
+                    bundle_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    metrics_snapshot_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    log_sha256 TEXT NOT NULL,
+                    FOREIGN KEY (bundle_id) REFERENCES model_bundles(bundle_id) ON DELETE CASCADE
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_model_promo_bundle ON model_promotions_log(bundle_id, created_at);"
+            )
+            self._conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_model_promo_no_update
+                BEFORE UPDATE ON model_promotions_log
+                BEGIN
+                    SELECT RAISE(ABORT, 'immutable history: model_promotions_log cannot be updated');
+                END;
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_model_promo_no_delete
+                BEFORE DELETE ON model_promotions_log
+                BEGIN
+                    SELECT RAISE(ABORT, 'immutable history: model_promotions_log cannot be deleted');
+                END;
+                """
+            )
+            self._conn.execute(
+                "INSERT OR REPLACE INTO schema_migrations (version, name) VALUES (5, 'v05_continual_intelligence_tables')"
+            )
+            self._conn.execute("COMMIT;")
+        except Exception:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK;")
+            raise
+
+    def _rollback_v5(self) -> None:
+        self._conn.execute("BEGIN IMMEDIATE;")
+        try:
+            for trig in (
+                "trg_model_promo_no_update",
+                "trg_model_promo_no_delete",
+                "trg_adjudications_no_update",
+                "trg_adjudications_no_delete",
+                "trg_sem_mem_admission_insert",
+                "trg_sem_mem_admission_update",
+                "trg_intel_verdicts_no_update",
+                "trg_intel_verdicts_no_delete",
+            ):
+                self._conn.execute(f"DROP TRIGGER IF EXISTS {trig};")
+            for idx in (
+                "idx_model_promo_bundle",
+                "idx_model_bundles_status",
+                "idx_adjudications_obs",
+                "idx_adjudications_verdict",
+                "idx_sem_mem_obs_pub",
+                "idx_sem_mem_kind_status",
+                "idx_intel_verdicts_bundle",
+                "idx_intel_verdicts_subject",
+                "idx_intel_baselines_scope",
+            ):
+                self._conn.execute(f"DROP INDEX IF EXISTS {idx};")
+            for tbl in (
+                "model_promotions_log",
+                "model_bundles",
+                "adjudication_records",
+                "semantic_memory_entries",
+                "intelligence_verdicts",
+                "intelligence_baselines",
+            ):
+                self._conn.execute(f"DROP TABLE IF EXISTS {tbl};")
+            self._conn.execute("DELETE FROM schema_migrations WHERE version = 5;")
             self._conn.execute("COMMIT;")
         except Exception:
             if self._conn.in_transaction:
@@ -2093,6 +2369,616 @@ class ObservatoryStore:
                     (lim,),
                 ).fetchall()
             return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Schema v5: Continual Intelligence Persistence (stdlib, zero import
+    # coupling to intelligence/ package)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _as_dict(obj: Any) -> dict[str, Any]:
+        if hasattr(obj, "to_dict") and callable(obj.to_dict):
+            return dict(obj.to_dict())
+        if isinstance(obj, dict):
+            return dict(obj)
+        raise TypeError(f"Expected dict or object with to_dict(), got {type(obj).__name__}")
+
+    def save_intelligence_baseline(self, baseline: Any) -> dict[str, Any]:
+        d = self._as_dict(baseline)
+        baseline_id = str(d["baseline_id"]).strip()
+        scope = str(d.get("scope", "global")).strip()
+        model_version = str(d.get("model_version", "0.5.0"))
+        feature_schema = str(d.get("feature_schema", "default"))
+        stats_obj = d.get("stats") if "stats" in d else json.loads(d["stats_json"]) if "stats_json" in d else {}
+        stats_json = canonical_json(stats_obj).decode("utf-8")
+        sample_count = int(d.get("sample_count", 0))
+        updated_at = int(d.get("updated_at", int(time.time())))
+        content_sha256 = str(d.get("content_sha256") or sha256_hex({
+            "baseline_id": baseline_id,
+            "scope": scope,
+            "model_version": model_version,
+            "feature_schema": feature_schema,
+            "stats": stats_obj,
+            "sample_count": sample_count,
+        }))
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO intelligence_baselines (
+                        baseline_id, scope, model_version, feature_schema,
+                        stats_json, sample_count, updated_at, content_sha256
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(baseline_id) DO UPDATE SET
+                        scope = excluded.scope,
+                        model_version = excluded.model_version,
+                        feature_schema = excluded.feature_schema,
+                        stats_json = excluded.stats_json,
+                        sample_count = excluded.sample_count,
+                        updated_at = excluded.updated_at,
+                        content_sha256 = excluded.content_sha256
+                    """,
+                    (
+                        baseline_id,
+                        scope,
+                        model_version,
+                        feature_schema,
+                        stats_json,
+                        sample_count,
+                        updated_at,
+                        content_sha256,
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+        return {
+            "baseline_id": baseline_id,
+            "scope": scope,
+            "model_version": model_version,
+            "feature_schema": feature_schema,
+            "stats": stats_obj,
+            "sample_count": sample_count,
+            "updated_at": updated_at,
+            "content_sha256": content_sha256,
+        }
+
+    def get_intelligence_baseline(self, baseline_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM intelligence_baselines WHERE baseline_id = ?",
+                (baseline_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "baseline_id": str(row["baseline_id"]),
+                "scope": str(row["scope"]),
+                "model_version": str(row["model_version"]),
+                "feature_schema": str(row["feature_schema"]),
+                "stats": json.loads(row["stats_json"]),
+                "sample_count": int(row["sample_count"]),
+                "updated_at": int(row["updated_at"]),
+                "content_sha256": str(row["content_sha256"]),
+            }
+
+    def record_intelligence_verdict(self, verdict: Any) -> dict[str, Any]:
+        d = self._as_dict(verdict)
+        verdict_id = str(d["verdict_id"]).strip()
+        subject_id = str(d["subject_id"]).strip()
+        observation_id = str(d["observation_id"]).strip()
+        as_of_ts = int(d["as_of_ts"])
+        model_bundle_id = str(d["model_bundle_id"]).strip()
+        subsystem_verdicts = d.get("subsystem_verdicts") or {}
+        disagreement = d.get("disagreement") or {}
+        disagreement_score = float(disagreement.get("conflict_score", d.get("disagreement_score", 0.0)))
+        ver_obj = d.get("verification") or {}
+        if "verification_status" in d:
+            ver_status = str(d["verification_status"])
+        else:
+            ver_status = "passed" if bool(ver_obj.get("passed", False)) else "failed"
+        overall_risk = float(d.get("overall_risk_score", 0.0))
+        overall_label = str(d.get("overall_label", "abstain"))
+        verdict_sha = str(d.get("verdict_sha256") or sha256_hex(d))
+        created_at = int(d.get("created_at", as_of_ts))
+        stored_json = canonical_json(d).decode("utf-8")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO intelligence_verdicts (
+                        verdict_id, subject_id, observation_id, as_of_ts,
+                        model_bundle_id, subsystem_verdicts_json, disagreement_score,
+                        disagreement_json, verification_status, overall_risk_score,
+                        overall_label, verdict_sha256, verdict_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        verdict_id,
+                        subject_id,
+                        observation_id,
+                        as_of_ts,
+                        model_bundle_id,
+                        canonical_json(subsystem_verdicts).decode("utf-8"),
+                        disagreement_score,
+                        canonical_json(disagreement).decode("utf-8"),
+                        ver_status,
+                        overall_risk,
+                        overall_label,
+                        verdict_sha,
+                        stored_json,
+                        created_at,
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+            except sqlite3.Error as exc:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise _translate_sqlite_error(exc) from exc
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+        return dict(d)
+
+    def list_intelligence_verdicts(
+        self,
+        *,
+        subject_id: str | None = None,
+        model_bundle_id: str | None = None,
+        as_of_ts: int | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if subject_id is not None:
+            clauses.append("subject_id = ?")
+            params.append(subject_id)
+        if model_bundle_id is not None:
+            clauses.append("model_bundle_id = ?")
+            params.append(model_bundle_id)
+        if as_of_ts is not None:
+            clauses.append("as_of_ts <= ?")
+            params.append(int(as_of_ts))
+        sql = "SELECT verdict_json FROM intelligence_verdicts"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY as_of_ts DESC, verdict_id ASC LIMIT ?"
+        params.append(max(1, min(int(limit), 1000)))
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [json.loads(r["verdict_json"]) for r in rows]
+
+    def save_semantic_memory_entry(self, entry: Any) -> dict[str, Any]:
+        d = self._as_dict(entry)
+        memory_id = str(d["memory_id"]).strip()
+        memory_kind = str(d["memory_kind"]).strip()
+        env_ids = d.get("source_envelope_ids") or ()
+        source_envelope_id = d.get("source_envelope_id")
+        if source_envelope_id is None and env_ids:
+            source_envelope_id = str(env_ids[0])
+        pub_t = int(d["publication_time"]) if d.get("publication_time") is not None else None
+        obs_t = int(d.get("observation_time", 0))
+        adj_id_raw = d.get("adjudication_id")
+        adj_id = str(adj_id_raw).strip() if adj_id_raw is not None and str(adj_id_raw).strip() else None
+        provenance = str(d.get("provenance", "verified_observation")).strip()
+        adj_status = str(d.get("adjudication_status") or (
+            "validated" if (adj_id is not None or provenance in {"confirmed_incident", "published_research", "verified_observation"})
+            else "quarantined"
+        )).strip()
+        if adj_status == "validated" and adj_id is None and (
+            provenance == "ai_hypothesis"
+            or (memory_kind == "conceptual" and provenance in {"ai_hypothesis", "adjudicated_hypothesis"})
+        ):
+            raise ValueError(
+                "admission gate: AI hypothesis or AI-derived conceptual memory cannot be validated without adjudication_id"
+            )
+        text = str(d["text"])
+        features = d.get("observable_features") or d.get("features") or {}
+        content_sha = str(d.get("content_sha256") or sha256_hex({
+            "memory_id": memory_id,
+            "memory_kind": memory_kind,
+            "text": text,
+            "provenance": provenance,
+            "observation_time": obs_t,
+            "publication_time": pub_t,
+        }))
+        created_at = int(d.get("created_ts", d.get("created_at", obs_t)))
+        superseded_by = str(d["superseded_by"]) if d.get("superseded_by") is not None else None
+        stored = dict(d)
+        stored["adjudication_status"] = adj_status
+        stored["adjudication_id"] = adj_id
+        stored["content_sha256"] = content_sha
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO semantic_memory_entries (
+                        memory_id, memory_kind, source_envelope_id, publication_time,
+                        observation_time, adjudication_id, adjudication_status, provenance,
+                        text, features_json, content_sha256, created_at, superseded_by, entry_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(memory_id) DO UPDATE SET
+                        adjudication_id = excluded.adjudication_id,
+                        adjudication_status = excluded.adjudication_status,
+                        provenance = excluded.provenance,
+                        superseded_by = excluded.superseded_by,
+                        entry_json = excluded.entry_json
+                    """,
+                    (
+                        memory_id,
+                        memory_kind,
+                        source_envelope_id,
+                        pub_t,
+                        obs_t,
+                        adj_id,
+                        adj_status,
+                        provenance,
+                        text,
+                        canonical_json(features).decode("utf-8"),
+                        content_sha,
+                        created_at,
+                        superseded_by,
+                        canonical_json(stored).decode("utf-8"),
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+            except sqlite3.Error as exc:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise _translate_sqlite_error(exc) from exc
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+        return stored
+
+    def list_semantic_memory_entries(
+        self,
+        *,
+        memory_kind: str | None = None,
+        as_of_ts: int | None = None,
+        include_unvalidated: bool = False,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if memory_kind is not None:
+            clauses.append("memory_kind = ?")
+            params.append(memory_kind)
+        if not include_unvalidated:
+            clauses.append("adjudication_status = 'validated'")
+        if as_of_ts is not None:
+            cutoff = int(as_of_ts)
+            clauses.append("observation_time <= ?")
+            params.append(cutoff)
+            clauses.append(
+                "((memory_kind = 'research' AND publication_time IS NOT NULL AND publication_time <= ?) "
+                "OR (memory_kind != 'research' AND (publication_time IS NULL OR publication_time <= ?)))"
+            )
+            params.extend([cutoff, cutoff])
+        sql = "SELECT entry_json FROM semantic_memory_entries"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY observation_time DESC, memory_id ASC LIMIT ?"
+        params.append(max(1, min(int(limit), 1000)))
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [json.loads(r["entry_json"]) for r in rows]
+
+    def record_adjudication(self, record: Any) -> dict[str, Any]:
+        d = self._as_dict(record)
+        adjudication_id = str(d["adjudication_id"]).strip()
+        verdict_id = str(d["verdict_id"]).strip()
+        incident_id = str(d["incident_id"]).strip() if d.get("incident_id") is not None else None
+        observation_id = str(d["observation_id"]).strip()
+        decision = str(d["decision"]).strip()
+        reviewer = str(d.get("reviewer_id") or d.get("reviewer") or "").strip()
+        rationale = str(d["rationale"]).strip()
+        ev_refs = list(d.get("verified_evidence_refs") or d.get("evidence_refs") or ())
+        created_at = int(d.get("created_ts", d.get("created_at", int(time.time()))))
+        adj_sha = str(d.get("adjudication_sha256") or sha256_hex({
+            "adjudication_id": adjudication_id,
+            "verdict_id": verdict_id,
+            "observation_id": observation_id,
+            "decision": decision,
+            "reviewer": reviewer,
+            "rationale": rationale,
+            "evidence_refs": ev_refs,
+            "created_at": created_at,
+        }))
+        stored = dict(d)
+        stored["adjudication_sha256"] = adj_sha
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO adjudication_records (
+                        adjudication_id, verdict_id, incident_id, observation_id,
+                        decision, reviewer, rationale, evidence_refs_json,
+                        created_at, adjudication_sha256, record_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        adjudication_id,
+                        verdict_id,
+                        incident_id,
+                        observation_id,
+                        decision,
+                        reviewer,
+                        rationale,
+                        canonical_json(ev_refs).decode("utf-8"),
+                        created_at,
+                        adj_sha,
+                        canonical_json(stored).decode("utf-8"),
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+            except sqlite3.Error as exc:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise _translate_sqlite_error(exc) from exc
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+        return stored
+
+    def list_adjudications(
+        self,
+        *,
+        verdict_id: str | None = None,
+        observation_id: str | None = None,
+        decision: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if verdict_id is not None:
+            clauses.append("verdict_id = ?")
+            params.append(verdict_id)
+        if observation_id is not None:
+            clauses.append("observation_id = ?")
+            params.append(observation_id)
+        if decision is not None:
+            clauses.append("decision = ?")
+            params.append(decision)
+        sql = "SELECT record_json FROM adjudication_records"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at DESC, adjudication_id ASC LIMIT ?"
+        params.append(max(1, min(int(limit), 1000)))
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [json.loads(r["record_json"]) for r in rows]
+
+    def save_model_bundle(self, bundle: Any, *, artifact: dict[str, Any] | None = None) -> dict[str, Any]:
+        d = self._as_dict(bundle)
+        bundle_id = str(d["bundle_id"]).strip()
+        version = str(d["version"]).strip()
+        parent_id = str(d["parent_bundle_id"]).strip() if d.get("parent_bundle_id") is not None else None
+        status = str(d.get("status", "candidate")).strip()
+        cutoff_ts = int(d.get("training_cutoff_ts", 0))
+        metrics = d.get("offline_eval_metrics") or d.get("metrics") or {}
+        art = artifact if artifact is not None else (d.get("artifact") or d)
+        manifest_sha = str(d.get("bundle_sha256") or d.get("manifest_sha256") or sha256_hex({
+            "bundle_id": bundle_id,
+            "version": version,
+            "parent_bundle_id": parent_id,
+            "training_cutoff_ts": cutoff_ts,
+            "metrics": metrics,
+        }))
+        created_at = int(d.get("created_ts", d.get("created_at", int(time.time()))))
+        promoted_raw = d.get("promoted_ts", d.get("promoted_at"))
+        promoted_at = int(promoted_raw) if promoted_raw is not None else None
+        rb_raw = d.get("rolled_back_ts", d.get("rolled_back_at"))
+        rolled_back_at = int(rb_raw) if rb_raw is not None else None
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO model_bundles (
+                        bundle_id, version, parent_bundle_id, status, training_cutoff_ts,
+                        manifest_sha256, metrics_json, artifact_json,
+                        created_at, promoted_at, rolled_back_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(bundle_id) DO UPDATE SET
+                        status = excluded.status,
+                        metrics_json = excluded.metrics_json,
+                        artifact_json = excluded.artifact_json,
+                        promoted_at = excluded.promoted_at,
+                        rolled_back_at = excluded.rolled_back_at
+                    """,
+                    (
+                        bundle_id,
+                        version,
+                        parent_id,
+                        status,
+                        cutoff_ts,
+                        manifest_sha,
+                        canonical_json(metrics).decode("utf-8"),
+                        canonical_json(art).decode("utf-8"),
+                        created_at,
+                        promoted_at,
+                        rolled_back_at,
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+        return {
+            "bundle_id": bundle_id,
+            "version": version,
+            "parent_bundle_id": parent_id,
+            "status": status,
+            "training_cutoff_ts": cutoff_ts,
+            "manifest_sha256": manifest_sha,
+            "metrics": metrics,
+            "artifact": art,
+            "created_at": created_at,
+            "promoted_at": promoted_at,
+            "rolled_back_at": rolled_back_at,
+        }
+
+    def _row_to_bundle_dict(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "bundle_id": str(row["bundle_id"]),
+            "version": str(row["version"]),
+            "parent_bundle_id": str(row["parent_bundle_id"]) if row["parent_bundle_id"] is not None else None,
+            "status": str(row["status"]),
+            "training_cutoff_ts": int(row["training_cutoff_ts"]),
+            "manifest_sha256": str(row["manifest_sha256"]),
+            "metrics": json.loads(row["metrics_json"]),
+            "artifact": json.loads(row["artifact_json"]),
+            "created_at": int(row["created_at"]),
+            "promoted_at": int(row["promoted_at"]) if row["promoted_at"] is not None else None,
+            "rolled_back_at": int(row["rolled_back_at"]) if row["rolled_back_at"] is not None else None,
+        }
+
+    def get_model_bundle(self, bundle_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM model_bundles WHERE bundle_id = ?",
+                (bundle_id,),
+            ).fetchone()
+            return self._row_to_bundle_dict(row) if row is not None else None
+
+    def list_model_bundles(
+        self,
+        *,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        sql = "SELECT * FROM model_bundles"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at DESC, bundle_id ASC LIMIT ?"
+        params.append(max(1, min(int(limit), 1000)))
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [self._row_to_bundle_dict(r) for r in rows]
+
+    def get_active_model_bundle(self) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM model_bundles
+                WHERE status = 'active'
+                ORDER BY COALESCE(promoted_at, created_at) DESC, bundle_id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            return self._row_to_bundle_dict(row) if row is not None else None
+
+    def record_model_promotion_log(self, entry: Any) -> dict[str, Any]:
+        d = self._as_dict(entry)
+        log_id = str(d.get("log_id") or f"promo-{uuid.uuid4().hex[:12]}").strip()
+        bundle_id = str(d["bundle_id"]).strip()
+        action = str(d["action"]).strip()
+        actor = str(d["actor"]).strip()
+        reason = str(d["reason"]).strip()
+        metrics_snap = d.get("metrics_snapshot") or d.get("metrics") or {}
+        created_at = int(d.get("created_at", d.get("timestamp", int(time.time()))))
+        log_sha = str(d.get("log_sha256") or sha256_hex({
+            "log_id": log_id,
+            "bundle_id": bundle_id,
+            "action": action,
+            "actor": actor,
+            "reason": reason,
+            "metrics_snapshot": metrics_snap,
+            "created_at": created_at,
+        }))
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO model_promotions_log (
+                        log_id, bundle_id, action, actor, reason,
+                        metrics_snapshot_json, created_at, log_sha256
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        log_id,
+                        bundle_id,
+                        action,
+                        actor,
+                        reason,
+                        canonical_json(metrics_snap).decode("utf-8"),
+                        created_at,
+                        log_sha,
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+            except sqlite3.Error as exc:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise _translate_sqlite_error(exc) from exc
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+        return {
+            "log_id": log_id,
+            "bundle_id": bundle_id,
+            "action": action,
+            "actor": actor,
+            "reason": reason,
+            "metrics_snapshot": metrics_snap,
+            "created_at": created_at,
+            "log_sha256": log_sha,
+        }
+
+    def list_model_promotion_logs(
+        self,
+        *,
+        bundle_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if bundle_id is not None:
+            sql = """
+                SELECT * FROM model_promotions_log
+                WHERE bundle_id = ?
+                ORDER BY created_at DESC, log_id ASC
+                LIMIT ?
+            """
+            params: tuple[Any, ...] = (bundle_id, max(1, min(int(limit), 1000)))
+        else:
+            sql = """
+                SELECT * FROM model_promotions_log
+                ORDER BY created_at DESC, log_id ASC
+                LIMIT ?
+            """
+            params = (max(1, min(int(limit), 1000)),)
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [
+                {
+                    "log_id": str(r["log_id"]),
+                    "bundle_id": str(r["bundle_id"]),
+                    "action": str(r["action"]),
+                    "actor": str(r["actor"]),
+                    "reason": str(r["reason"]),
+                    "metrics_snapshot": json.loads(r["metrics_snapshot_json"]),
+                    "created_at": int(r["created_at"]),
+                    "log_sha256": str(r["log_sha256"]),
+                }
+                for r in rows
+            ]
 
     def export_evidence_bundle(self, incident_id: str) -> dict[str, Any]:
         """Export a canonical SHA-256 content-pinned downloadable verification bundle."""

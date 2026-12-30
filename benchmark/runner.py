@@ -227,8 +227,12 @@ def build_benchmark_case(
     blind_fin["uncertainty_notes"] = list(blind_fin.get("uncertainty_notes") or ())
     if not rec_complete:
         blind_fin["confirmed_loss_usd_exact"] = "0.00"
-    if withheld_rev_ids:
-        # While future revisions remain withheld, later recovery updates have not been observed yet
+    recovery_info = corpus_record.get("recovery_info") or {}
+    recovery_ts = _iso_to_ts(recovery_info.get("recovery_time"))
+    recovery_visible = (recovery_ts is not None and recovery_ts <= t_cut) and not withheld_rev_ids
+    if not recovery_visible:
+        # While future revisions remain withheld or recovery_time is unverified/future,
+        # post-hoc recovery amounts must NOT leak into the blind cutoff snapshot.
         blind_fin["recovered_usd_exact"] = "0.00"
         blind_fin["net_loss_usd_exact"] = blind_fin["confirmed_loss_usd_exact"]
 

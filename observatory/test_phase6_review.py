@@ -20,7 +20,7 @@ class Phase6ReviewGovernanceTests(unittest.TestCase):
         store = ObservatoryStore(":memory:")
         try:
             self.assertEqual(store.schema_version(), CURRENT_SCHEMA_VERSION)
-            self.assertEqual(CURRENT_SCHEMA_VERSION, 4)
+            self.assertGreaterEqual(CURRENT_SCHEMA_VERSION, 4)
 
             # Create an incident under v4, roll back to v3, re-migrate to v4 -> backfill preserves state
             inc = build_incident_record(
