@@ -422,7 +422,7 @@ class TestSinks(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("[CRITICAL]", out)
         self.assertIn("score=91", out)
-        self.assertIn("(deep)", out)
+        self.assertIn("(contextual:contextual_only)", out)
         self.assertIn("aave-v3", out)
 
         jbuf = io.StringIO()

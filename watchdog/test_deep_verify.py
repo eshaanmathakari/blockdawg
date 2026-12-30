@@ -247,11 +247,20 @@ class TestDeepVerifier(unittest.TestCase):
 class TestReplayAndCli(unittest.TestCase):
     def test_offline_replay_benchmark(self) -> None:
         summary = run_replay_benchmark(live=False)
-        self.assertEqual(summary["mode"], "offline_synthetic")
-        self.assertEqual(summary["metrics"]["attack_count"], 1)
-        self.assertEqual(summary["metrics"]["catch_rate"], 1.0)
-        self.assertEqual(summary["metrics"]["normal_deployment_count"], 1)
-        self.assertEqual(summary["metrics"]["false_alarm_rate"], 0.0)
+        self.assertEqual(summary["mode"], "offline_benchmark")
+        self.assertTrue(summary["threshold_parity_verified"])
+        self.assertTrue(summary["as_of_cutoff_enforced"])
+        m = summary["metrics"]
+        self.assertEqual(m["attack_count"], 11)
+        self.assertEqual(m["historical_attack_count"], 3)
+        self.assertEqual(m["historical_pre_exploit_eligible_count"], 2)
+        self.assertEqual(m["historical_post_exploit_count"], 1)
+        self.assertEqual(m["generalization_attack_count"], 8)
+        self.assertEqual(m["historical_pre_exploit_recall"], 1.0)
+        self.assertEqual(m["generalization_recall"], 1.0)
+        self.assertGreaterEqual(m["normal_deployment_count"], 25)
+        self.assertLessEqual(m["false_positive_rate"], 0.15)
+        self.assertIsNotNone(m["brier_score"])
 
     def test_write_summary_and_git_guard(self) -> None:
         summary = run_replay_benchmark(live=False)
@@ -260,7 +269,7 @@ class TestReplayAndCli(unittest.TestCase):
             write_summary(summary, out_path)
             with open(out_path, encoding="utf-8") as fh:
                 loaded = json.load(fh)
-            self.assertEqual(loaded["mode"], "offline_synthetic")
+            self.assertEqual(loaded["mode"], "offline_benchmark")
             with self.assertRaises(ValueError):
                 write_summary(summary, os.path.join(tmpdir, ".git", "bad.json"))
 
@@ -278,8 +287,8 @@ class TestReplayAndCli(unittest.TestCase):
             rc = main(["replay-eval"])
         self.assertEqual(rc, 0)
         payload = json.loads(buf.getvalue())
-        self.assertEqual(payload["mode"], "offline_synthetic")
-        self.assertEqual(payload["metrics"]["catch_rate"], 1.0)
+        self.assertEqual(payload["mode"], "offline_benchmark")
+        self.assertEqual(payload["metrics"]["overall_attack_recall"], 1.0)
 
 
 if __name__ == "__main__":

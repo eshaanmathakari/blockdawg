@@ -1,12 +1,18 @@
 """BlockDawg real-time blue-team contract deployment watchdog."""
 
+from .deep_verify import ContextualVerifier, DeepVerifier
 from .evm_adapter import CHAIN_CONFIGS, EvmChainAdapter, EvmRpcClient, EvmRpcError, redact_url, resolve_rpc_urls
 from .models import (
+    COVERAGE_STATUSES,
     SCHEMA_VERSION,
     VERDICT_LEVELS,
+    VERIFICATION_MODES,
     AlertSink,
     BytecodeFeatures,
     ChainAdapter,
+    ContextualVerification,
+    CoverageGap,
+    CoverageReport,
     DeepVerification,
     DeploymentEvent,
     RiskSignal,
@@ -14,20 +20,30 @@ from .models import (
     TriageVerdict,
     WatchdogAlert,
     build_alert,
+    build_coverage_report,
     canonical_json,
+    make_coverage_gap,
     sha256_hex,
+    summarize_coverage,
     verdict_rank,
 )
 from .sinks import JsonlSink, StdoutSink, WebhookSink
 
 __all__ = [
     "CHAIN_CONFIGS",
+    "COVERAGE_STATUSES",
     "SCHEMA_VERSION",
     "VERDICT_LEVELS",
+    "VERIFICATION_MODES",
     "AlertSink",
     "BytecodeFeatures",
     "ChainAdapter",
+    "ContextualVerification",
+    "ContextualVerifier",
+    "CoverageGap",
+    "CoverageReport",
     "DeepVerification",
+    "DeepVerifier",
     "DeploymentEvent",
     "EvmChainAdapter",
     "EvmRpcClient",
@@ -40,9 +56,12 @@ __all__ = [
     "WatchdogAlert",
     "WebhookSink",
     "build_alert",
+    "build_coverage_report",
     "canonical_json",
+    "make_coverage_gap",
     "redact_url",
     "resolve_rpc_urls",
     "sha256_hex",
+    "summarize_coverage",
     "verdict_rank",
 ]

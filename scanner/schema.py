@@ -17,6 +17,28 @@ DEFENSIVE_NOTICE = (
 SEVERITIES: tuple[str, ...] = ("low", "medium", "high", "critical")
 CONFIDENCES: tuple[str, ...] = ("low", "medium", "high")
 SEVERITY_RANK: dict[str, int] = {name: idx + 1 for idx, name in enumerate(SEVERITIES)}
+ATTACK_VECTORS: tuple[str, ...] = (
+    "reentrancy_callback",
+    "access_control_hijack",
+    "oracle_manipulation",
+    "flash_loan_manipulation",
+    "governance_bypass",
+    "approval_delegate_drain",
+    "accounting_share_inflation",
+    "bridge_validator_compromise",
+    "unknown_anomalous_behavior",
+)
+
+
+def _validate_attack_vector(value: str) -> str:
+    if not value:
+        return ""
+    normalized = value.strip().lower()
+    if normalized not in ATTACK_VECTORS:
+        raise ValueError(
+            f"Unsupported attack_vector {value!r}; expected one of {ATTACK_VECTORS}"
+        )
+    return normalized
 
 
 def canonical_json(obj: Any) -> bytes:
@@ -84,10 +106,15 @@ class Finding:
     remediation: str
     end_line: int | None = None
     standard: str = ""
+    attack_vector: str = ""
+    confidence_rationale: str = ""
+    defensible_actions: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "severity", _validate_severity(self.severity))
         object.__setattr__(self, "confidence", _validate_confidence(self.confidence))
+        object.__setattr__(self, "attack_vector", _validate_attack_vector(self.attack_vector))
+        object.__setattr__(self, "defensible_actions", tuple(str(a) for a in self.defensible_actions))
         if self.end_line is not None and self.end_line < self.line:
             raise ValueError("Invalid finding line range")
         if self.line < 1:
@@ -99,6 +126,14 @@ class Finding:
             del data["end_line"]
         if not self.standard:
             del data["standard"]
+        if not self.attack_vector:
+            del data["attack_vector"]
+        if not self.confidence_rationale:
+            del data["confidence_rationale"]
+        if not self.defensible_actions:
+            del data["defensible_actions"]
+        else:
+            data["defensible_actions"] = list(self.defensible_actions)
         return data
 
 
@@ -221,14 +256,19 @@ def build_scan_report(
     filtered = _sort_findings([f for f in findings if SEVERITY_RANK[f.severity] >= min_rank])
 
     counts = {sev: 0 for sev in SEVERITIES}
+    vector_counts: dict[str, int] = {}
     for f in filtered:
         counts[f.severity] += 1
+        if f.attack_vector:
+            vector_counts[f.attack_vector] = vector_counts.get(f.attack_vector, 0) + 1
 
     summary: dict[str, Any] = {
         "files_scanned": len(normalized_files),
         "total_findings": len(filtered),
         "by_severity": counts,
     }
+    if vector_counts:
+        summary["by_attack_vector"] = dict(sorted(vector_counts.items()))
     body = {
         "version": SCAN_REPORT_VERSION,
         "notice": DEFENSIVE_NOTICE,

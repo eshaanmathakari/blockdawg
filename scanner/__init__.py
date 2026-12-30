@@ -3,8 +3,9 @@
 Defensive detection and remediation guidance only — zero exploit generation.
 """
 
-from .detectors import scan_file, scan_path, scan_source
+from .detectors import scan_file, scan_path, scan_source, scan_source_string
 from .schema import (
+    ATTACK_VECTORS,
     DEFENSIVE_NOTICE,
     SCAN_REPORT_VERSION,
     SEVERITIES,
@@ -23,6 +24,7 @@ from .schema import (
 )
 
 __all__ = [
+    "ATTACK_VECTORS",
     "DEFENSIVE_NOTICE",
     "SCAN_REPORT_VERSION",
     "SEVERITIES",
@@ -38,6 +40,7 @@ __all__ = [
     "scan_file",
     "scan_path",
     "scan_source",
+    "scan_source_string",
     "sha256_hex",
     "verify_report_pin",
     "verify_watchlist_pin",

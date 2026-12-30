@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# override root Python lib/ ignore for Next.js app/lib/
+!app/lib/
+!app/lib/**

@@ -1,311 +1,750 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
-  ArrowUpRight,
-  Braces,
-  Check,
+  BarChart3,
+  CheckCircle2,
+  Database,
   FileCheck2,
-  Fingerprint,
-  GitFork,
-  LockKeyhole,
-  Play,
+  Filter,
+  GitBranch,
+  RefreshCw,
+  ScanSearch,
+  Search,
   ShieldCheck,
-  Terminal,
+  X,
 } from "lucide-react";
-import "./showcase.css";
+import ObservatoryNav, {
+  OfflineBanner,
+  useObservatoryHealth,
+} from "./components/ObservatoryNav";
+import {
+  CoverageBadge,
+  PinBadge,
+  ProvenanceBadge,
+  StatusBadge,
+  VectorTag,
+} from "./components/ObservatoryBadges";
+import {
+  fetchBenchmarks,
+  fetchCoverageSummary,
+  fetchIncidents,
+  fetchTaxonomy,
+  formatExactUsd,
+  formatUtcTimestamp,
+  formatVectorLabel,
+  seedDemoCorpus,
+  type BenchmarksResponse,
+  type CoverageAuditResponse,
+  type IncidentRecord,
+  type VectorDefinition,
+} from "./lib/ObservatoryClient";
 
-function Flow() {
-  const routes = [
-    "M82 154 C160 154 128 55 229 55",
-    "M82 154 H229",
-    "M82 154 C160 154 128 253 229 253",
-    "M229 55 C308 55 304 100 385 100",
-    "M229 154 C305 154 302 100 385 100",
-    "M229 154 C305 154 302 209 385 209",
-    "M229 253 C310 253 304 209 385 209",
-    "M385 100 C457 100 459 49 531 49",
-    "M385 100 C457 100 459 154 531 154",
-    "M385 209 C457 209 459 154 531 154",
-    "M385 209 C457 209 459 259 531 259",
-  ];
+function pickNumber(obj: Record<string, unknown> | null | undefined, keys: string[]): number | null {
+  if (!obj) return null;
+  for (const k of keys) {
+    const val = obj[k];
+    if (typeof val === "number" && Number.isFinite(val)) return val;
+  }
+  return null;
+}
+
+function formatPct(val: number | null): string {
+  if (val === null) return "—";
+  const normalized = val > 1 ? val : val * 100;
+  return `${normalized.toFixed(1)}%`;
+}
+
+export default function ObservatoryHomePage() {
+  const healthState = useObservatoryHealth();
+
+  const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
+  const [taxonomy, setTaxonomy] = useState<VectorDefinition[]>([]);
+  const [coverage, setCoverage] = useState<CoverageAuditResponse | null>(null);
+  const [benchmarks, setBenchmarks] = useState<BenchmarksResponse | null>(null);
+
+  const [loadingFeed, setLoadingFeed] = useState(true);
+  const [feedError, setFeedError] = useState<string | null>(null);
+  const [seeding, setSeeding] = useState(false);
+  const [seedMessage, setSeedMessage] = useState<string | null>(null);
+
+  // Filters
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [chainFilter, setChainFilter] = useState("");
+  const [vectorFilter, setVectorFilter] = useState("");
+  const [provenanceFilter, setProvenanceFilter] = useState("");
+
+  const loadMetadata = useCallback(async () => {
+    try {
+      const [taxRes, covRes, benchRes] = await Promise.allSettled([
+        fetchTaxonomy(),
+        fetchCoverageSummary(),
+        fetchBenchmarks(false),
+      ]);
+      if (taxRes.status === "fulfilled") setTaxonomy(taxRes.value.vectors || []);
+      if (covRes.status === "fulfilled") setCoverage(covRes.value);
+      if (benchRes.status === "fulfilled") setBenchmarks(benchRes.value);
+    } catch {
+      // Handled per-request above
+    }
+  }, []);
+
+  const loadIncidents = useCallback(async () => {
+    setLoadingFeed(true);
+    setFeedError(null);
+    try {
+      const res = await fetchIncidents({
+        status: statusFilter || undefined,
+        chain: chainFilter || undefined,
+        vector: vectorFilter || undefined,
+        provenance: provenanceFilter || undefined,
+        q: query.trim() || undefined,
+      });
+      setIncidents(res.incidents || []);
+    } catch (err) {
+      setIncidents([]);
+      setFeedError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingFeed(false);
+    }
+  }, [statusFilter, chainFilter, vectorFilter, provenanceFilter, query]);
+
+  useEffect(() => {
+    void loadMetadata();
+  }, [loadMetadata]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void loadIncidents();
+    }, 150);
+    return () => clearTimeout(t);
+  }, [loadIncidents]);
+
+  const refreshAll = () => {
+    healthState.refresh();
+    void loadMetadata();
+    void loadIncidents();
+  };
+
+  const resetFilters = () => {
+    setQuery("");
+    setStatusFilter("");
+    setChainFilter("");
+    setVectorFilter("");
+    setProvenanceFilter("");
+  };
+
+  const hasFilters = Boolean(
+    query.trim() || statusFilter || chainFilter || vectorFilter || provenanceFilter,
+  );
+
+  // Extract live honest benchmark headline numbers without fabricating missing fields
+  const benchSnapshot = useMemo(() => {
+    if (!benchmarks) return null;
+    const wd = benchmarks.watchdog as Record<string, unknown> | undefined;
+    const wdMetrics = (wd?.metrics || wd?.generalization || wd?.replay || wd) as
+      | Record<string, unknown>
+      | undefined;
+    const sc = benchmarks.scanner as Record<string, unknown> | undefined;
+    const inv = benchmarks.investigator as Record<string, unknown> | undefined;
+
+    const scHold = (sc?.out_of_sample_holdout || sc?.holdout || sc) as
+      | Record<string, unknown>
+      | undefined;
+
+    const wdRecall = pickNumber(wdMetrics, [
+      "generalization_recall",
+      "overall_attack_recall",
+      "unseen_recall",
+      "recall",
+      "detection_rate",
+    ]);
+    const wdFpr = pickNumber(wdMetrics, ["false_positive_rate", "fpr", "fp_rate"]);
+    const scHoldF1 = pickNumber(scHold, ["f1", "f1_score"]);
+    const invConflicts = pickNumber(inv, [
+      "conflicts_caught_total",
+      "conflicts_caught",
+      "conflict_catch_rate",
+    ]);
+    const preExploit = pickNumber(wdMetrics, [
+      "historical_pre_exploit_detected_count",
+      "pre_exploit_early_warnings",
+      "early_warning_count",
+    ]);
+
+    return {
+      wdRecall,
+      wdFpr,
+      scHoldF1,
+      invConflicts,
+      preExploit,
+      wdThresholdParity:
+        typeof wd?.threshold_parity_verified === "boolean"
+          ? wd.threshold_parity_verified
+          : null,
+    };
+  }, [benchmarks]);
+
+  const chains = useMemo(() => {
+    const base = ["ethereum", "arbitrum", "optimism", "base", "polygon", "bsc", "solana"];
+    const found = new Set(base);
+    incidents.forEach((i) => {
+      if (i.chain) found.add(i.chain.toLowerCase());
+    });
+    return Array.from(found).sort();
+  }, [incidents]);
+
+  const isOffline = healthState.status === "offline";
+
+  const handleSeedDemo = async () => {
+    setSeeding(true);
+    setSeedMessage(null);
+    try {
+      const res = await seedDemoCorpus();
+      setSeedMessage(
+        `Loaded ${res.seeded} demonstration record(s) (historical reconstructions & synthetic fixtures — excluded from live operational metrics).`,
+      );
+      refreshAll();
+    } catch (err) {
+      setSeedMessage(`Failed to load demonstration corpus: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const opCount = coverage?.operational_incidents ?? null;
+  const demoCount = coverage?.demonstration_incidents ?? null;
+  const synthCount = coverage?.synthetic_incidents ?? null;
+  const opCov = coverage?.operational_coverage ?? null;
+  const demoCov = coverage?.demonstration_coverage ?? null;
+
   return (
-    <svg
-      viewBox="0 0 610 330"
-      className="flow"
-      role="img"
-      aria-label="Schematic example of a seed transfer splitting and regrouping across wallets, with three possible outcomes"
-    >
-      <defs>
-        <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse">
-          <circle cx="2" cy="2" r="1.15" fill="#ced8f2" />
-        </pattern>
-        <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="82" x2="531">
-          <stop stopColor="#3154ed" />
-          <stop offset="1" stopColor="#6287ff" />
-        </linearGradient>
-      </defs>
-      <rect width="610" height="330" fill="url(#dots)" />
-      {[0, 1].map((layer) => (
-        <g key={layer} fill="none" strokeLinecap="round">
-          {routes.map((d, i) => (
-            <path
-              key={d}
-              d={d}
-              stroke={i === 10 ? "#8594b7" : i === 7 ? "#059a82" : "url(#ink)"}
-              strokeWidth={layer ? 2 : 10}
-              strokeOpacity={layer ? 1 : 0.1}
-              strokeDasharray={i === 10 ? "5 6" : undefined}
-            />
-          ))}
-        </g>
-      ))}
-      {[
-        [154, 154],
-        [307, 128],
-        [458, 74],
-        [309, 231],
-        [459, 181],
-        [153, 104],
-      ].map(([x, y]) => (
-        <circle
-          key={x}
-          cx={x}
-          cy={y}
-          r="4.5"
-          fill={y === 74 ? "#059a82" : "#335df6"}
-          stroke="white"
-          strokeWidth="1.5"
-        />
-      ))}
-      {[
-        [229, 55],
-        [229, 154],
-        [229, 253],
-        [385, 100],
-        [385, 209],
-      ].map(([x, y], i) => (
-        <g key={i} transform={`translate(${x} ${y})`}>
-          <circle r="23" fill="white" stroke="#b8c7ff" strokeWidth="1.5" />
-          <circle
-            r="15"
-            fill={i === 1 || i === 3 ? "#355dec" : "#e6ecff"}
-            stroke="#3154ed"
-            strokeWidth="1.5"
+    <div className="obs-shell flex flex-col">
+      <ObservatoryNav healthState={healthState} onRefresh={refreshAll} />
+
+      <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-6 px-4 py-6 sm:px-6">
+        {isOffline && (
+          <OfflineBanner
+            baseUrl={healthState.baseUrl}
+            error={healthState.error}
+            onRetry={refreshAll}
           />
-          <circle r="5" fill={i === 1 || i === 3 ? "white" : "#3154ed"} />
-        </g>
-      ))}
-      <g transform="translate(82 154)">
-        <circle r="58" fill="#3154ed" opacity=".06" />
-        <circle r="48" fill="white" stroke="#c4ceff" />
-        <circle r="39" fill="#264bd9" />
-        <path d="M0 -26 -15 0 0 8 15 0Z M0 12 -15 4 0 25 15 4Z" fill="#fff" />
-        <path d="M0 -26V8L15 0Z M0 12V25L15 4Z" fill="#aabfff" />
-      </g>
-      {[49, 154, 259].map((y, i) => (
-        <g transform={`translate(531 ${y})`} key={y}>
-          <rect
-            x="-26"
-            y="-26"
-            width="52"
-            height="52"
-            rx="15"
-            fill={["#027968", "#244be0", "#ffffff"][i]}
-            stroke={["#027968", "#244be0", "#8d9cbc"][i]}
-          />
-          {i === 0 ? (
-            <Check x="-14" y="-14" width="28" height="28" color="#fff" />
-          ) : i === 1 ? (
-            <GitFork x="-13" y="-13" width="26" height="26" color="#fff" />
-          ) : (
-            <text y="8" textAnchor="middle" fontSize="24" fill="#7181a0">
-              ?
-            </text>
+        )}
+
+        {seedMessage && (
+          <div className="rounded-xl border border-cyan-500/35 bg-cyan-950/25 px-4 py-2.5 text-xs text-cyan-200">
+            {seedMessage}
+          </div>
+        )}
+
+        {/* Hero Intelligence Banner */}
+        <section className="obs-panel relative overflow-hidden p-5 sm:p-7">
+          <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-sky-500/10 blur-3xl" />
+          <div className="relative grid gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] lg:items-center">
+            <div className="space-y-4">
+              <div className="inline-flex items-center gap-2 rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                <Database size={12} />
+                Live SQLite Incident Corpus · SHA-256 Content-Pinned
+              </div>
+              <h1 className="text-3xl font-bold tracking-tight text-slate-50 sm:text-4xl">
+                BlockDawg Security Observatory
+              </h1>
+              <p className="max-w-2xl text-sm leading-relaxed text-slate-300">
+                Inspect <strong className="text-slate-100">operational evidence</strong> separately
+                from <strong className="text-slate-100">historical reconstructions</strong> and{" "}
+                <strong className="text-slate-100">synthetic fixtures</strong>. Every record tracks
+                explicit coverage gaps and enforces strict <code className="font-mono text-sky-300">as_of</code>{" "}
+                temporal anti-leakage.
+              </p>
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <Link
+                  href="/analyze"
+                  className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-400"
+                >
+                  <ScanSearch size={16} />
+                  Test Unknown Contract / Tx Bundle
+                </Link>
+                <Link
+                  href="/benchmark"
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900/80 px-4 py-2 text-sm font-medium text-slate-200 transition hover:border-slate-500 hover:bg-slate-800"
+                >
+                  <BarChart3 size={16} />
+                  Honest Benchmarks
+                </Link>
+                <Link
+                  href="/evidence"
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-2 text-sm font-medium text-slate-300 transition hover:border-slate-600 hover:text-slate-100"
+                >
+                  <FileCheck2 size={16} />
+                  Offline SHA-256 Verifier
+                </Link>
+              </div>
+            </div>
+
+            {/* Live Provenance-Separated Coverage & Operational KPIs */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3.5">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-emerald-300/90">
+                  Operational Incidents
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-2xl font-bold text-emerald-300 tabular-nums">
+                    {opCount !== null ? opCount : "—"}
+                  </span>
+                  <span className="font-mono text-[10px] text-slate-400">
+                    live / confirmed
+                  </span>
+                </div>
+                <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                  {opCov
+                    ? `complete ${opCov.complete_count} · partial ${opCov.partial_count} · unavail ${opCov.unavailable_count}`
+                    : "Excluded from synthetic"}
+                </div>
+              </div>
+              <div className="rounded-xl border border-purple-500/25 bg-purple-950/15 p-3.5">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-purple-300/90">
+                  Demo / Non-Operational
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-2xl font-bold text-purple-200 tabular-nums">
+                    {demoCount !== null ? demoCount : coverage ? coverage.total_incidents : "—"}
+                  </span>
+                  {synthCount !== null && (
+                    <span className="font-mono text-[10px] text-purple-300/80">
+                      ({synthCount} synth)
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                  {demoCov
+                    ? `complete ${demoCov.complete_count} · partial ${demoCov.partial_count} · unavail ${demoCov.unavailable_count}`
+                    : "Never mixed into live KPIs"}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                  Fault Injection
+                </div>
+                <div className="mt-1 flex items-center gap-1.5 text-sm font-semibold">
+                  {coverage ? (
+                    coverage.fault_injection_verified ? (
+                      <>
+                        <CheckCircle2 size={15} className="text-emerald-400" />
+                        <span className="text-emerald-300">Verified</span>
+                      </>
+                    ) : (
+                      <span className="text-amber-300">Unverified</span>
+                    )
+                  ) : (
+                    <span className="text-slate-500">—</span>
+                  )}
+                </div>
+                <div className="mt-0.5 font-mono text-[10px] text-slate-500">
+                  {coverage ? `${coverage.open_gaps?.length ?? 0} total gap(s)` : "Waiting for backend"}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                  Scanner Holdout F1
+                </div>
+                <div className="mt-1 text-2xl font-bold text-sky-300 tabular-nums">
+                  {benchSnapshot?.scHoldF1 !== null && benchSnapshot?.scHoldF1 !== undefined
+                    ? formatPct(benchSnapshot.scHoldF1)
+                    : "—"}
+                </div>
+                <div className="mt-0.5 font-mono text-[10px] text-slate-500">
+                  {benchmarks ? "Synthetic holdout suite" : "Requires backend"}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {benchmarks && (
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3.5 text-[11px] text-slate-400">
+              <div className="flex flex-wrap items-center gap-4 font-mono">
+                <span>
+                  Watchdog recall:{" "}
+                  <strong className="text-slate-200">{formatPct(benchSnapshot?.wdRecall ?? null)}</strong>
+                </span>
+                <span>
+                  FP rate:{" "}
+                  <strong className="text-slate-200">{formatPct(benchSnapshot?.wdFpr ?? null)}</strong>
+                </span>
+                {benchSnapshot?.wdThresholdParity !== null &&
+                  benchSnapshot?.wdThresholdParity !== undefined && (
+                    <span className={benchSnapshot.wdThresholdParity ? "text-emerald-300" : "text-rose-300"}>
+                      threshold_parity={String(benchSnapshot.wdThresholdParity)}
+                    </span>
+                  )}
+                <span className="text-slate-500">
+                  Eval: {formatUtcTimestamp(benchmarks.generated_at)}
+                </span>
+              </div>
+              <Link
+                href="/benchmark"
+                className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300"
+              >
+                Full honest audit <ArrowRight size={12} />
+              </Link>
+            </div>
           )}
-        </g>
-      ))}
-      <g fill="#415477" fontFamily="monospace" fontSize="13" textAnchor="middle">
-        <text x="82" y="233">
-          SEED
-        </text>
-        <text x="531" y="96">
-          LABELLED
-        </text>
-        <text x="531" y="201">
-          ONWARD
-        </text>
-        <text x="531" y="306">
-          UNRESOLVED
-        </text>
-      </g>
-    </svg>
-  );
-}
-
-const cases = [
-  ["Ronin", "2022", "Full", "95.98", "96.12", "8 / 8", "OFAC cluster"],
-  ["Euler", "2023", "Recovery", "99.79", "99.79", "6 / 7", "Reference cluster"],
-  ["Bybit", "2025", "10 days", "5.45", "4.08", "—", "4,174 address-budget stops"],
-  ["Binance", "Oct 2026", "48 hours", "0.00", "0.00", "—", "EVM only · out_of_coverage_chain"],
-];
-function Coverage({ value }: { value: string }) {
-  return (
-    <div className="cell">
-      <b>{value}%</b>
-      <div>
-        <span style={{ width: value + "%" }} />
-      </div>
-    </div>
-  );
-}
-export default function Home() {
-  return (
-    <main className="show">
-      <header>
-        <div className="wrap">
-          <span className="word">
-            <Fingerprint size={30} strokeWidth={2.2} />
-            BlockDawg
-          </span>
-          <nav>
-            <a href="#arena">Replay Arena</a>
-            <a href="#local">Run locally</a>
-            <a href="/evidence" className="entry">
-              Evidence viewer <ArrowUpRight size={17} />
-            </a>
-          </nav>
-        </div>
-      </header>
-      <div className="wrap">
-        <section className="hero">
-          <div>
-            <div className="eyebrow">
-              <span /> Open-source blockchain forensics
-            </div>
-            <h1>
-              Trace the flow.
-              <br />
-              <em>Check the math.</em>
-            </h1>
-            <p>
-              Follow funds after a crypto theft. Compare two ways to account for each transfer and see
-              exactly where the evidence runs out.
-            </p>
-            <div className="actions">
-              <a className="primary" href="/evidence?demo=1">
-                <Play size={16} fill="currentColor" />
-                Explore demo
-              </a>
-              <a href="/evidence">
-                Open evidence <ArrowRight size={17} />
-              </a>
-            </div>
-            <small>
-              <LockKeyhole size={14} /> Local files only · No wallet or API keys
-            </small>
-          </div>
-          <figure>
-            <Flow />
-            <figcaption>SYNTHETIC DEMO · ILLUSTRATIVE FLOW</figcaption>
-          </figure>
         </section>
-        <section id="arena">
-          <div className="sectionTitle">
-            <h2>Replay Arena</h2>
-            <span>
-              <ShieldCheck size={15} /> Keyless historical snapshot
-            </span>
-          </div>
-          <p>
-            Share of selected principal allocated to labelled destinations under each accounting method.
-          </p>
-          <div className="board">
-            <div className="record legends">
-              <div>Incident</div>
-              <div>Window</div>
-              <div>
-                <i />
-                FIFO
-              </div>
-              <div>
-                <i />
-                Haircut
-              </div>
-              <div>Cluster recall</div>
-              <div>Scope</div>
+
+        {/* Filter Toolbar */}
+        <section className="obs-panel p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
+              <Filter size={13} className="text-sky-400" />
+              Public Security Incident Feed
+              <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-200 tabular-nums">
+                {loadingFeed ? "…" : incidents.length}
+              </span>
             </div>
-            {cases.map(([name, year, window, fifo, hair, recall, scope], i) => (
-              <article key={name} className={"record row" + i}>
-                <div>
-                  <span className="monogram">{name[0]}</span>
-                  <strong>{name}</strong> <small>{year}</small>
+            <div className="flex items-center gap-2">
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                >
+                  <X size={12} />
+                  Clear Filters
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void loadIncidents()}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+              >
+                <RefreshCw size={12} className={loadingFeed ? "animate-spin" : ""} />
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
+            <div className="relative lg:col-span-2">
+              <Search
+                size={14}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500"
+              />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search protocol, title, ID, hash, vector…"
+                aria-label="Search incidents"
+                className="w-full rounded-lg border border-slate-700/90 bg-slate-950/80 py-2 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+
+            <select
+              value={provenanceFilter}
+              onChange={(e) => setProvenanceFilter(e.target.value)}
+              aria-label="Filter by provenance"
+              className="rounded-lg border border-slate-700/90 bg-slate-950/80 px-2.5 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+            >
+              <option value="">All Provenance</option>
+              <optgroup label="Operational">
+                <option value="live_observed">Live Observed</option>
+                <option value="independently_confirmed">Independently Confirmed</option>
+              </optgroup>
+              <optgroup label="Demonstration / Unverified">
+                <option value="historical_verified">Historical Verified</option>
+                <option value="historical_reconstruction">Historical Reconstruction</option>
+                <option value="synthetic_fixture">Synthetic Fixture</option>
+                <option value="user_submitted_unverified">User-Submitted (Unverified)</option>
+              </optgroup>
+            </select>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by status"
+              className="rounded-lg border border-slate-700/90 bg-slate-950/80 px-2.5 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+            >
+              <option value="">All Statuses</option>
+              <option value="confirmed">Confirmed</option>
+              <option value="investigating">Investigating</option>
+              <option value="disputed">Disputed</option>
+              <option value="monitoring">Monitoring</option>
+              <option value="mitigated">Mitigated</option>
+              <option value="resolved">Resolved</option>
+              <option value="false_positive">False Positive</option>
+            </select>
+
+            <select
+              value={chainFilter}
+              onChange={(e) => setChainFilter(e.target.value)}
+              aria-label="Filter by chain"
+              className="rounded-lg border border-slate-700/90 bg-slate-950/80 px-2.5 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+            >
+              <option value="">All Chains</option>
+              {chains.map((c) => (
+                <option key={c} value={c}>
+                  {c.charAt(0).toUpperCase() + c.slice(1)}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={vectorFilter}
+              onChange={(e) => setVectorFilter(e.target.value)}
+              aria-label="Filter by attack vector"
+              className="rounded-lg border border-slate-700/90 bg-slate-950/80 px-2.5 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+            >
+              <option value="">All Attack Vectors</option>
+              {taxonomy.map((v) => (
+                <option key={v.vector_id} value={v.vector_id}>
+                  {formatVectorLabel(v)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </section>
+
+        {/* Incident Feed Grid */}
+        {loadingFeed ? (
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <div
+                key={i}
+                className="obs-panel h-56 animate-pulse p-5"
+              >
+                <div className="h-4 w-2/3 rounded bg-slate-800" />
+                <div className="mt-3 h-3 w-1/3 rounded bg-slate-800/80" />
+                <div className="mt-6 grid grid-cols-3 gap-2">
+                  <div className="h-10 rounded bg-slate-800/70" />
+                  <div className="h-10 rounded bg-slate-800/70" />
+                  <div className="h-10 rounded bg-slate-800/70" />
                 </div>
-                <div>{window}</div>
-                <div>
-                  <label>FIFO</label>
-                  <Coverage value={fifo} />
-                </div>
-                <div>
-                  <label>Haircut</label>
-                  <Coverage value={hair} />
-                </div>
-                <div>
-                  <label>Cluster recall</label>
-                  {recall}
-                </div>
-                <div>{scope}</div>
-              </article>
+              </div>
             ))}
           </div>
-          <p className="caption">
-            Project-reported results from earlier keyless runs. This page does not reverify them. A dash
-            means recall was not supplied. Zero EVM coverage leaves other chains unresolved.
-          </p>
-        </section>
-        <section className="principles">
-          <article>
-            <GitFork />
-            <h3>Two allocation rules</h3>
-            <p>
-              FIFO spends earlier credits first. Haircut allocates each payment proportionally. Neither
-              proves legal ownership or identifies particular coins.
+        ) : feedError ? (
+          <div className="obs-panel border-rose-500/35 p-8 text-center">
+            <p className="text-sm font-semibold text-rose-300">
+              Unable to load incident feed from backend
             </p>
-          </article>
-          <article>
-            <Braces />
-            <h3>Reproducible amounts</h3>
-            <p>
-              Integer units and exact fractions keep every allocation auditable. The viewer checks that
-              labelled amounts and gaps add up to the selected principal.
-            </p>
-          </article>
-          <article>
-            <FileCheck2 />
-            <h3>Evidence you can inspect</h3>
-            <p>
-              Our goal is to make every rule explicit and every terminal label traceable to a dated
-              source. Source quality still needs human review.
-            </p>
-          </article>
+            <p className="mt-1 font-mono text-xs text-slate-400">{feedError}</p>
+            <button
+              type="button"
+              onClick={refreshAll}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-100 hover:bg-slate-700"
+            >
+              <RefreshCw size={13} />
+              Retry
+            </button>
+          </div>
+        ) : incidents.length === 0 ? (
+          <div className="obs-panel p-10 text-center space-y-4">
+            {hasFilters ? (
+              <>
+                <p className="text-sm font-medium text-slate-300">
+                  No incidents match your current filters.
+                </p>
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25"
+                >
+                  Reset filters
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="space-y-1">
+                  <p className="text-base font-semibold text-slate-100">
+                    Database is Empty (Production Default)
+                  </p>
+                  <p className="mx-auto max-w-xl text-xs leading-relaxed text-slate-400">
+                    BlockDawg Observatory starts empty so demonstration fixtures are never mistaken
+                    for live operational incidents. You can run your own analysis or explicitly load
+                    the labeled demonstration corpus (<code className="font-mono text-slate-300">historical_reconstruction</code>{" "}
+                    &amp; <code className="font-mono text-slate-300">synthetic_fixture</code>).
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    disabled={seeding}
+                    onClick={() => void handleSeedDemo()}
+                    className="inline-flex items-center gap-2 rounded-lg border border-purple-500/40 bg-purple-500/15 px-4 py-2 text-xs font-semibold text-purple-200 transition hover:bg-purple-500/25 disabled:opacity-50"
+                  >
+                    <Database size={14} />
+                    {seeding ? "Loading Demonstration Corpus…" : "Load Demonstration Corpus"}
+                  </button>
+                  <Link
+                    href="/analyze"
+                    className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
+                  >
+                    <ScanSearch size={14} />
+                    Analyze Unknown Contract / Tx
+                  </Link>
+                </div>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {incidents.map((inc) => (
+              <Link
+                key={inc.incident_id}
+                href={`/incidents/${encodeURIComponent(inc.incident_id)}`}
+                className="obs-panel group flex flex-col justify-between gap-4 p-5 transition hover:border-sky-500/45 hover:bg-[#121a29]"
+              >
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge status={inc.status} />
+                      <ProvenanceBadge provenance={inc.provenance} />
+                    </div>
+                    <CoverageBadge
+                      status={inc.coverage?.status}
+                      blocksObserved={inc.coverage?.blocks_observed}
+                      blocksAttempted={inc.coverage?.blocks_attempted}
+                      compact
+                    />
+                  </div>
+
+                  <div>
+                    <h2 className="text-base font-semibold leading-snug text-slate-100 group-hover:text-sky-200 transition">
+                      {inc.title}
+                    </h2>
+                    <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400">
+                      <span className="font-medium text-slate-200">{inc.protocol}</span>
+                      <span className="text-slate-600">·</span>
+                      <span className="uppercase font-mono text-[11px]">{inc.chain}</span>
+                      <span className="text-slate-600">·</span>
+                      <span className="whitespace-nowrap font-mono text-[11px]">
+                        {formatUtcTimestamp(inc.first_observed_at)}
+                      </span>
+                    </p>
+                  </div>
+
+                  {/* Exact Financial Impact Row */}
+                  <div className="grid grid-cols-3 gap-2 rounded-lg border border-slate-800/90 bg-slate-950/65 p-2.5">
+                    <div>
+                      <div className="font-mono text-[9px] uppercase tracking-wider text-slate-500">
+                        Confirmed Loss
+                      </div>
+                      <div className="mt-0.5 font-mono text-xs font-semibold text-rose-300 tabular-nums truncate">
+                        {formatExactUsd(inc.financial_impact?.confirmed_loss_usd_exact, {
+                          hideZeroCents: true,
+                        })}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="font-mono text-[9px] uppercase tracking-wider text-slate-500">
+                        Uncertain
+                      </div>
+                      <div className="mt-0.5 font-mono text-xs font-semibold text-amber-300 tabular-nums truncate">
+                        {formatExactUsd(inc.financial_impact?.uncertain_exposure_usd_exact, {
+                          hideZeroCents: true,
+                        })}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="font-mono text-[9px] uppercase tracking-wider text-slate-500">
+                        Recovered
+                      </div>
+                      <div className="mt-0.5 font-mono text-xs font-semibold text-emerald-300 tabular-nums truncate">
+                        {formatExactUsd(inc.financial_impact?.recovered_usd_exact, {
+                          hideZeroCents: true,
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Attack Vectors */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {(inc.attack_vectors || []).slice(0, 3).map((v) => (
+                      <VectorTag
+                        key={v.vector_id}
+                        vectorId={v.vector_id}
+                        label={v.label}
+                        confidence={v.confidence}
+                        primary={v.primary}
+                        fullLabel
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {/* Card Footer */}
+                <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-3">
+                  <div className="flex items-center gap-2">
+                    <PinBadge sha256={inc.record_sha256} />
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-400 tabular-nums">
+                      <GitBranch size={11} />
+                      {inc.revisions?.length || 1} rev
+                    </span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-sky-400 group-hover:translate-x-0.5 transition">
+                    Inspect <ArrowRight size={13} />
+                  </span>
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+
+        {/* Quick CTA Cards */}
+        <section className="grid gap-4 md:grid-cols-2">
+          <Link
+            href="/analyze"
+            className="obs-panel group flex items-center justify-between gap-4 p-5 transition hover:border-sky-500/45"
+          >
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-sky-400">
+                <ScanSearch size={13} />
+                Drop-In Defense Console
+              </div>
+              <h3 className="text-base font-semibold text-slate-100">
+                Test Unknown Contract, Bytecode, or Tx Bundle
+              </h3>
+              <p className="text-xs text-slate-400">
+                Run live Watchdog triage, semantic Solidity scanning, or exact FIFO vs Haircut
+                dual-accounting — and promote findings straight into the SQLite Observatory.
+              </p>
+            </div>
+            <ArrowRight
+              size={20}
+              className="shrink-0 text-slate-500 transition group-hover:translate-x-1 group-hover:text-sky-400"
+            />
+          </Link>
+
+          <Link
+            href="/evidence"
+            className="obs-panel group flex items-center justify-between gap-4 p-5 transition hover:border-emerald-500/45"
+          >
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-emerald-400">
+                <ShieldCheck size={13} />
+                Client-Side Verification
+              </div>
+              <h3 className="text-base font-semibold text-slate-100">
+                Offline SHA-256 Dual-Accounting Verifier
+              </h3>
+              <p className="text-xs text-slate-400">
+                Independently verify historical dual-trace artifacts, revision diffs, and
+                exact conservation math entirely in your browser with zero backend calls.
+              </p>
+            </div>
+            <ArrowRight
+              size={20}
+              className="shrink-0 text-slate-500 transition group-hover:translate-x-1 group-hover:text-emerald-400"
+            />
+          </Link>
         </section>
-        <section id="local">
-          <h2>Run locally</h2>
-          <p>
-            From the repository root, use Python 3.12 and a pinned historical ETH slice at the path
-            below.
-          </p>
-          <pre>
-            <code>{`python3 -B -S -m tracer.protocol_labels --out /tmp/arena-labels.json
-python3 -B -S -m tracer.dual_accounting \\
-  --slice /tmp/slice.json.gz --labels /tmp/arena-labels.json \\
-  --asset ETH --haircut-mode scaled --out /tmp/dual.json`}</code>
-          </pre>
-          <a href="/evidence">
-            <Terminal size={17} />
-            Open the report or a scorecard <ArrowRight size={17} />
-          </a>
-        </section>
-        <footer>BlockDawg · Historical fund-flow analysis</footer>
-      </div>
-    </main>
+      </main>
+
+      <footer className="border-t border-slate-800/80 py-4 text-center text-xs text-slate-500">
+        BlockDawg Observatory · Exact-decimal accounting, time-bounded graphs, and explicit abstentions.
+      </footer>
+    </div>
   );
 }

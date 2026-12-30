@@ -209,4 +209,11 @@ __marimo__/
 node_modules
 *.txt
 !tracer/requirements-test.txt
+!backend/requirements.txt
 /data/neo4j/data
+
+# Observatory runtime SQLite database
+data/observatory.db*
+*.db-wal
+*.db-shm
+

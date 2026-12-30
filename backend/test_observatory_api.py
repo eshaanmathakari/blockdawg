@@ -1,0 +1,652 @@
+"""Comprehensive unit and live HTTP integration tests for BlockDawg Observatory API (v0.3.0).
+
+Covers Phase 0.1-0.6 hardening:
+- 0.1: Live ephemeral uvicorn HTTP integration test with fail-fast exit-code + stderr capture
+- 0.2: Empty production DB by default, explicit demo seeding, strict provenance enforcement
+       (presets forced to synthetic_fixture, caller-claimed live_observed rejected, operational
+       vs demonstration metrics separated)
+- 0.3: Deterministic event-fingerprint deduplication + ObservationRecord/AlertRecord separation
+- 0.4: Complete temporal anti-leakage across all 6 historical reconstruction incidents
+       (appending future revisions never changes past incident/graph/investigation digests)
+- 0.5: Optimistic Concurrency Control (stale parent revision/digest -> HTTP 409 Conflict)
+- 0.6: Honest benchmark provenance, representation warnings, and failure/unavailable surfacing
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT / "tracer") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "tracer"))
+
+from backend.observatory_api import (  # noqa: E402
+    OBSERVATORY_API_VERSION,
+    ObservatoryService,
+    ObservatoryValidationError,
+)
+from observatory.store import (  # noqa: E402
+    IncidentNotFoundError,
+    ObservatoryStore,
+    StaleRevisionError,
+)
+
+HISTORICAL_IDS = (
+    "hist-ronin-2022",
+    "hist-beanstalk-2022",
+    "hist-nomad-2022",
+    "hist-mango-2022",
+    "hist-euler-2023",
+    "hist-curve-vyper-2023",
+)
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    body: dict | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 15.0,
+) -> tuple[int, dict, dict[str, str]]:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req_headers = {"Accept": "application/json"}
+    if data is not None:
+        req_headers["Content-Type"] = "application/json"
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw), dict(resp.headers.items())
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8")
+        parsed = json.loads(raw) if raw else {}
+        return err.code, parsed, dict(err.headers.items())
+
+
+class ObservatoryServiceUnitTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.store = ObservatoryStore(":memory:", auto_seed=False)
+        self.svc = ObservatoryService(store=self.store, seed_demo=True)
+
+    def tearDown(self) -> None:
+        self.store.close()
+
+    def test_empty_default_store_and_explicit_demo_seed(self) -> None:
+        empty_store = ObservatoryStore(":memory:")
+        try:
+            empty_svc = ObservatoryService(store=empty_store, seed_demo=False)
+            h = empty_svc.get_health()
+            self.assertEqual(h["incident_count"], 0)
+            self.assertEqual(h["operational_incidents"], 0)
+            self.assertEqual(h["demonstration_incidents"], 0)
+            self.assertEqual(h["synthetic_incidents"], 0)
+            self.assertEqual(empty_svc.list_incidents()["count"], 0)
+
+            seeded = empty_svc.seed_demo_corpus()
+            self.assertEqual(seeded["seeded"], 10)
+            h2 = empty_svc.get_health()
+            self.assertEqual(h2["incident_count"], 10)
+            self.assertEqual(h2["operational_incidents"], 0)
+            self.assertEqual(h2["demonstration_incidents"], 10)
+            self.assertEqual(h2["synthetic_incidents"], 4)
+            # Re-seeding is idempotent
+            self.assertEqual(empty_svc.seed_demo_corpus()["seeded"], 0)
+        finally:
+            empty_store.close()
+
+    def test_health_taxonomy_coverage_and_presets(self) -> None:
+        health = self.svc.get_health()
+        self.assertEqual(health["status"], "ok")
+        self.assertEqual(health["version"], OBSERVATORY_API_VERSION)
+        self.assertEqual(health["incident_count"], 10)
+        self.assertEqual(health["operational_incidents"], 0)
+        self.assertEqual(health["demonstration_incidents"], 10)
+        self.assertEqual(health["synthetic_incidents"], 4)
+        self.assertEqual(health["schema_version"], 2)
+        self.assertEqual(health["modules"], {
+            "observatory": "ok",
+            "watchdog": "ok",
+            "scanner": "ok",
+            "tracer": "ok",
+        })
+        self.assertTrue(health["coverage_summary"]["fault_injection_verified"])
+
+        tax = self.svc.get_taxonomy()
+        self.assertEqual(tax["version"], "attack-taxonomy/1")
+        vector_ids = {v["vector_id"] for v in tax["vectors"]}
+        self.assertIn("flash_loan_manipulation", vector_ids)
+        self.assertIn("oracle_manipulation", vector_ids)
+        self.assertIn("unknown_anomalous_behavior", vector_ids)
+
+        cov = self.svc.get_coverage()
+        self.assertEqual(cov["total_incidents"], 10)
+        self.assertEqual(cov["operational_coverage"]["total"], 0)
+        self.assertEqual(cov["demonstration_coverage"]["total"], 10)
+        self.assertEqual(
+            cov["complete_count"] + cov["partial_count"] + cov["unavailable_count"],
+            cov["total_incidents"],
+        )
+        self.assertGreaterEqual(cov["partial_count"], 1)
+        self.assertTrue(cov["fault_injection_verified"])
+
+        presets = self.svc.get_presets()
+        self.assertEqual(len(presets["deployments"]), 4)
+        self.assertEqual(len(presets["sources"]), 3)
+        self.assertEqual(len(presets["tx_bundles"]), 2)
+
+    def test_incidents_filter_create_provenance_guards_and_pin(self) -> None:
+        all_res = self.svc.list_incidents()
+        self.assertEqual(all_res["count"], 10)
+        ts_list = [i["first_observed_ts"] for i in all_res["incidents"]]
+        self.assertEqual(ts_list, sorted(ts_list, reverse=True))
+
+        hist = self.svc.list_incidents(provenance="historical_reconstruction")
+        synth = self.svc.list_incidents(provenance="synthetic_fixture")
+        self.assertEqual(hist["count"], 6)
+        self.assertEqual(synth["count"], 4)
+
+        sol = self.svc.list_incidents(chain="solana")
+        self.assertTrue(any(i["incident_id"] == "hist-mango-2022" for i in sol["incidents"]))
+
+        q_res = self.svc.list_incidents(q="euler")
+        self.assertEqual(q_res["count"], 1)
+        self.assertEqual(q_res["incidents"][0]["incident_id"], "hist-euler-2023")
+
+        limited = self.svc.list_incidents(limit=3)
+        self.assertEqual(limited["count"], 3)
+
+        # Default provenance is user_submitted_unverified
+        created = self.svc.create_incident(
+            {
+                "incident_id": "unit-custom-001",
+                "title": "Custom Test Incident",
+                "protocol": "TestVault",
+                "chain": "base",
+                "status": "investigating",
+                "financial_impact": {
+                    "confirmed_loss_usd_exact": "12345.67",
+                    "uncertain_exposure_usd_exact": "500.00",
+                    "recovered_usd_exact": "0.00",
+                },
+            }
+        )
+        self.assertTrue(created["pin_valid"])
+        self.assertEqual(created["incident"]["provenance"], "user_submitted_unverified")
+        self.assertEqual(created["incident"]["financial_impact"]["net_loss_usd_exact"], "12345.67")
+
+        # Reject forged operational provenance loudly
+        for bad_prov in ("live_observed", "independently_confirmed"):
+            with self.assertRaises(ObservatoryValidationError):
+                self.svc.create_incident(
+                    {
+                        "title": "Forged Operational",
+                        "protocol": "Spoof",
+                        "provenance": bad_prov,
+                    }
+                )
+
+        # Reject float money and traversal IDs
+        with self.assertRaises(ObservatoryValidationError):
+            self.svc.create_incident(
+                {
+                    "title": "Float Money Rejected",
+                    "protocol": "Bad",
+                    "financial_impact": {"confirmed_loss_usd_exact": 100.5},
+                }
+            )
+        with self.assertRaises(ObservatoryValidationError):
+            self.svc.get_incident("../etc/passwd")
+        with self.assertRaises(IncidentNotFoundError):
+            self.svc.get_incident("nonexistent-id-xyz")
+
+    def test_temporal_anti_leakage_invariance_all_six_historical(self) -> None:
+        for inc_id in HISTORICAL_IDS:
+            full = self.svc.get_incident(inc_id)["incident"]
+            t0 = full["first_observed_ts"]
+
+            inc_t0_before = self.svc.get_incident(inc_id, as_of=t0)["incident"]
+            graph_t0_before = self.svc.get_incident_graph(inc_id, as_of=t0)
+            inv_t0_before = self.svc.get_investigation(inc_id, as_of=t0)
+
+            # Verify zero future timestamps or milestones leak at t0
+            self.assertTrue(all(ts <= t0 for ts in graph_t0_before["timeline_timestamps"]))
+            self.assertTrue(all(ms["timestamp"] <= t0 for ms in graph_t0_before["revision_milestones"]))
+            self.assertTrue(all(m["first_observed_ts"] <= t0 for m in graph_t0_before["similar_incidents"]))
+
+            # Append a future revision + evidence at t_future >> t0
+            t_future = "2027-01-15T00:00:00Z"
+            self.svc.submit_claim(
+                inc_id,
+                {
+                    "summary": "FUTURE_LEAK_SENTINEL claim from 2027",
+                    "source": "https://example.org/future-2027",
+                    "claimed_loss_usd_exact": "999999999.00",
+                    "claimed_status": "disputed",
+                    "observed_at": t_future,
+                    "actor": "future-writer",
+                },
+            )
+
+            # Past views & SHA-256 digests MUST remain byte-for-byte identical
+            inc_t0_after = self.svc.get_incident(inc_id, as_of=t0)["incident"]
+            graph_t0_after = self.svc.get_incident_graph(inc_id, as_of=t0)
+            inv_t0_after = self.svc.get_investigation(inc_id, as_of=t0)
+
+            self.assertEqual(inc_t0_after["record_sha256"], inc_t0_before["record_sha256"])
+            self.assertEqual(graph_t0_after["record_sha256"], graph_t0_before["record_sha256"])
+            self.assertEqual(graph_t0_after["revision_milestones"], graph_t0_before["revision_milestones"])
+            self.assertEqual(graph_t0_after["timeline_timestamps"], graph_t0_before["timeline_timestamps"])
+            self.assertEqual(graph_t0_after["snapshot"]["snapshot_sha256"], graph_t0_before["snapshot"]["snapshot_sha256"])
+            self.assertEqual(inv_t0_after["brief_sha256"], inv_t0_before["brief_sha256"])
+            self.assertNotIn("FUTURE_LEAK_SENTINEL", json.dumps(graph_t0_after))
+            self.assertNotIn("FUTURE_LEAK_SENTINEL", json.dumps(inv_t0_after))
+
+            # Scrub back strictly BEFORE t0 -> empty snapshot
+            before = self.svc.get_incident_graph(inc_id, as_of=t0 - 10)
+            self.assertEqual(before["snapshot"]["node_count"], 0)
+            self.assertEqual(before["snapshot"]["edge_count"], 0)
+
+    def test_claim_reconciliation_evidence_append_and_occ(self) -> None:
+        before = self.svc.get_incident("hist-euler-2023")["incident"]
+        before_revs = len(before["revisions"])
+        stale_parent = before["revisions"][-1]["revision_id"]
+        stale_sha = before["record_sha256"]
+
+        res = self.svc.submit_claim(
+            "hist-euler-2023",
+            {
+                "summary": "Unverified social post claims $900M stolen.",
+                "source": "social://rumor-thread-99",
+                "fact_type": "external_claim",
+                "claimed_loss_usd_exact": "900000000.00",
+                "claimed_status": "confirmed",
+                "actor": "test-analyst",
+                "expected_parent_revision_id": stale_parent,
+                "expected_record_sha256": stale_sha,
+            },
+        )
+        self.assertTrue(res["pin_valid"])
+        self.assertEqual(len(res["incident"]["revisions"]), before_revs + 1)
+        self.assertGreaterEqual(len(res["brief"]["conflicting_claims"]), 1)
+        self.assertGreaterEqual(len(res["brief"]["unsupported_claims"]), 1)
+
+        # Reusing stale parent/digest MUST raise StaleRevisionError
+        with self.assertRaises(StaleRevisionError):
+            self.svc.submit_claim(
+                "hist-euler-2023",
+                {
+                    "summary": "Stale concurrent claim",
+                    "source": "social://stale",
+                    "expected_parent_revision_id": stale_parent,
+                    "expected_record_sha256": stale_sha,
+                },
+            )
+
+        # Evidence append with current head succeeds
+        ev_res = self.svc.submit_evidence(
+            "hist-euler-2023",
+            {
+                "kind": "on_chain_note",
+                "fact_type": "on_chain_fact",
+                "source": "https://etherscan.io/tx/" + "ab" * 32,
+                "summary": "Verified treasury attestation confirmed.",
+                "actor": "auditor",
+                "new_status": "resolved",
+            },
+        )
+        self.assertTrue(ev_res["pin_valid"])
+        self.assertEqual(ev_res["incident"]["status"], "resolved")
+        self.assertEqual(len(ev_res["incident"]["revisions"]), before_revs + 2)
+
+    def test_analyze_provenance_dedup_and_conflicting_evidence(self) -> None:
+        presets = self.svc.get_presets()
+
+        # 1. Deployment preset forced to synthetic_fixture & deduplicates on repeat promotion
+        oracle_payload = dict(presets["deployments"][0]["payload"])
+        oracle_payload["promote_to_incident"] = True
+        dep1 = self.svc.analyze_deployment(oracle_payload)
+        self.assertEqual(dep1["provenance"], "synthetic_fixture")
+        self.assertTrue(dep1["created_new"])
+        self.assertFalse(dep1["deduplicated"])
+        self.assertEqual(dep1["observation_count"], 1)
+
+        dep2 = self.svc.analyze_deployment(oracle_payload)
+        self.assertEqual(dep2["incident_id"], dep1["incident_id"])
+        self.assertFalse(dep2["created_new"])
+        self.assertTrue(dep2["deduplicated"])
+        self.assertEqual(dep2["observation_count"], 2)
+
+        obs_list = self.svc.list_incident_observations(dep1["incident_id"])
+        self.assertEqual(obs_list["observation_count"], 2)
+        self.assertEqual(obs_list["alert_count"], 2)
+
+        # Caller trying to forge live_observed on analyzer is rejected
+        with self.assertRaises(ObservatoryValidationError):
+            self.svc.analyze_deployment({**oracle_payload, "provenance": "live_observed"})
+
+        # Benign control
+        benign_res = self.svc.analyze_deployment(presets["deployments"][3]["payload"])
+        self.assertEqual(benign_res["triage"]["label"], "BENIGN")
+        self.assertEqual(benign_res["similar_incidents"], [])
+        self.assertIsNone(benign_res["incident_id"])
+
+        # 2. Source preset deduplication & traversal rejection
+        reent_payload = dict(presets["sources"][0]["payload"])
+        reent_payload["promote_to_incident"] = True
+        src1 = self.svc.analyze_source(reent_payload)
+        src2 = self.svc.analyze_source(reent_payload)
+        self.assertEqual(src1["provenance"], "synthetic_fixture")
+        self.assertEqual(src1["incident_id"], src2["incident_id"])
+        self.assertTrue(src2["deduplicated"])
+        self.assertEqual(src2["observation_count"], 2)
+
+        with self.assertRaises(ObservatoryValidationError):
+            self.svc.analyze_source({"source": "pragma solidity 0.8.24; contract A {}", "filename": "../../etc/passwd.sol"})
+
+        # 3. Tx bundle preset dedup + conflicting transfer evidence on same incident
+        tx_full = dict(presets["tx_bundles"][0]["payload"])
+        tx_full["promote_to_incident"] = True
+        tx1 = self.svc.analyze_tx_bundle(tx_full)
+        self.assertEqual(tx1["provenance"], "synthetic_fixture")
+        self.assertTrue(tx1["accounting"]["conserved"])
+        self.assertEqual(tx1["accounting"]["methods"]["fifo"]["labeledTerminalShareDecimal"], "1.000000")
+        self.assertEqual(tx1["accounting"]["methods"]["haircut"]["labeledTerminalShareDecimal"], "0.500000")
+
+        # Second submission of same seed with different transfer amount -> SAME incident, 2 observations
+        tx_conflict = json.loads(json.dumps(tx_full))
+        tx_conflict["transfers"][1]["amount_raw"] = "50000000000000000000"
+        tx2 = self.svc.analyze_tx_bundle(tx_conflict)
+        self.assertEqual(tx2["incident_id"], tx1["incident_id"])
+        self.assertTrue(tx2["deduplicated"])
+        self.assertEqual(tx2["observation_count"], 2)
+        self.assertEqual(len(self.svc.get_incident(tx1["incident_id"])["incident"]["revisions"]), 2)
+
+        # Float rejected loudly
+        with self.assertRaises(ObservatoryValidationError):
+            self.svc.analyze_tx_bundle({**tx_full, "seed_amount_raw": 100.5})
+
+    def test_benchmarks_honest_provenance_and_cache_refresh(self) -> None:
+        b1 = self.svc.get_benchmarks(refresh=False)
+        b2 = self.svc.get_benchmarks(refresh=False)
+        self.assertIs(b1, b2)
+        self.assertEqual(b1["status"], "ok")
+        self.assertEqual(b1["evidence_classification"], "reconstructed_and_synthetic_fixtures_only")
+        self.assertFalse(b1["demonstrates_real_world_accuracy"])
+        self.assertTrue(b1["representation_warning"])
+        self.assertTrue(b1["watchdog"]["threshold_parity_verified"])
+        self.assertTrue(b1["watchdog"]["as_of_cutoff_enforced"])
+        self.assertIn("by_provenance_class", b1["watchdog"])
+        self.assertIn("failed_cases", b1["watchdog"])
+        self.assertIn("unavailable_checks", b1["watchdog"])
+        self.assertEqual(b1["investigator"]["operational_incidents"], 0)
+        self.assertEqual(b1["investigator"]["demonstration_incidents"], 10)
+        self.assertTrue(b1["coverage_fault_injection"]["verified"])
+
+        b3 = self.svc.get_benchmarks(refresh=True)
+        self.assertIsNot(b1, b3)
+
+
+class ObservatoryLiveHTTPIntegrationTest(unittest.TestCase):
+    """Spawns a real ephemeral uvicorn server backed by a temp SQLite DB and verifies every endpoint over HTTP."""
+
+    def test_live_http_endpoints_and_backward_compatibility(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "test_obs.db")
+            port = _free_port()
+            base_url = f"http://127.0.0.1:{port}"
+            env = {
+                **os.environ,
+                "BLOCKDAWG_OBSERVATORY_DB": db_path,
+                "BLOCKDAWG_SEED_DEMO": "0",
+                "FRONTEND_URL": "http://127.0.0.1:3000",
+                "PYTHONPATH": f"{REPO_ROOT}:{REPO_ROOT / 'tracer'}",
+            }
+            log_path = Path(tmp) / "uvicorn.log"
+            log_file = log_path.open("w+", encoding="utf-8")
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "uvicorn",
+                    "backend.main:app",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--log-level",
+                    "error",
+                ],
+                cwd=str(REPO_ROOT),
+                env=env,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+            )
+            try:
+                # Fail immediately if subprocess exits early
+                deadline = time.time() + 15.0
+                ready = False
+                while time.time() < deadline:
+                    exit_code = proc.poll()
+                    if exit_code is not None:
+                        log_file.flush()
+                        output = log_path.read_text(encoding="utf-8", errors="replace")
+                        self.fail(
+                            f"Ephemeral uvicorn server exited early with code {exit_code}.\n"
+                            f"Captured stdout/stderr:\n{output}"
+                        )
+                    try:
+                        status, data, _ = _http_json(f"{base_url}/health", timeout=1.0)
+                        if status == 200 and data.get("status") == "ok":
+                            ready = True
+                            break
+                    except Exception:
+                        time.sleep(0.1)
+                if not ready:
+                    log_file.flush()
+                    output = log_path.read_text(encoding="utf-8", errors="replace")
+                    self.fail(
+                        "Ephemeral uvicorn server failed to start in time.\n"
+                        f"Captured stdout/stderr:\n{output}"
+                    )
+
+                # Production DB starts EMPTY by default!
+                st, h0, _ = _http_json(f"{base_url}/api/v2/observatory/health")
+                self.assertEqual(st, 200)
+                self.assertEqual(h0["incident_count"], 0)
+                self.assertEqual(h0["operational_incidents"], 0)
+
+                # Root & backward-compatible v2 router + CORS
+                st, root, headers = _http_json(
+                    f"{base_url}/",
+                    headers={"Origin": "http://127.0.0.1:3000"},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(root["version"], OBSERVATORY_API_VERSION)
+                self.assertEqual(
+                    headers.get("access-control-allow-origin", headers.get("Access-Control-Allow-Origin")),
+                    "http://127.0.0.1:3000",
+                )
+                st, v2_list, _ = _http_json(f"{base_url}/api/v2/incidents")
+                self.assertEqual(st, 200)
+                self.assertIn("incidents", v2_list)
+
+                # Explicit opt-in demo seed
+                st, seeded, _ = _http_json(f"{base_url}/api/v2/observatory/demo/seed", method="POST")
+                self.assertEqual(st, 200)
+                self.assertEqual(seeded["seeded"], 10)
+
+                st, h, _ = _http_json(f"{base_url}/api/v2/observatory/health")
+                self.assertEqual(st, 200)
+                self.assertEqual(h["incident_count"], 10)
+                self.assertEqual(h["operational_incidents"], 0)
+                self.assertEqual(h["demonstration_incidents"], 10)
+
+                st, tax, _ = _http_json(f"{base_url}/api/v2/observatory/taxonomy")
+                self.assertEqual(st, 200)
+                self.assertGreaterEqual(len(tax["vectors"]), 5)
+
+                st, cov, _ = _http_json(f"{base_url}/api/v2/observatory/coverage")
+                self.assertEqual(st, 200)
+                self.assertEqual(cov["operational_coverage"]["total"], 0)
+                self.assertTrue(cov["fault_injection_verified"])
+
+                st, presets, _ = _http_json(f"{base_url}/api/v2/observatory/presets")
+                self.assertEqual(st, 200)
+                self.assertEqual(len(presets["deployments"]), 4)
+
+                # Forged live_observed rejected loudly (400)
+                st, _bad_prov, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/incidents",
+                    method="POST",
+                    body={
+                        "title": "Forged",
+                        "protocol": "Spoof",
+                        "provenance": "live_observed",
+                    },
+                )
+                self.assertEqual(st, 400)
+
+                # 404 & 201 create
+                st, _missing, _ = _http_json(f"{base_url}/api/v2/observatory/incidents/does-not-exist-404")
+                self.assertEqual(st, 404)
+
+                st, created, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/incidents",
+                    method="POST",
+                    body={
+                        "incident_id": "http-smoke-01",
+                        "title": "HTTP Created Incident",
+                        "protocol": "SmokeProto",
+                        "chain": "arbitrum",
+                        "financial_impact": {"confirmed_loss_usd_exact": "42000.00"},
+                    },
+                )
+                self.assertEqual(st, 201)
+                self.assertTrue(created["pin_valid"])
+                self.assertEqual(created["incident"]["provenance"], "user_submitted_unverified")
+
+                head_rev = created["incident"]["revisions"][-1]["revision_id"]
+                head_sha = created["incident"]["record_sha256"]
+
+                # Claim & Evidence POST + HTTP 409 Conflict on stale OCC
+                st, clm, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/incidents/http-smoke-01/claims",
+                    method="POST",
+                    body={
+                        "summary": "Rumor says $5M lost.",
+                        "source": "twitter://rumor",
+                        "claimed_loss_usd_exact": "5000000.00",
+                        "expected_parent_revision_id": head_rev,
+                        "expected_record_sha256": head_sha,
+                    },
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(clm["pin_valid"])
+
+                st, _conflict, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/incidents/http-smoke-01/claims",
+                    method="POST",
+                    body={
+                        "summary": "Stale rumor write",
+                        "source": "twitter://stale",
+                        "expected_parent_revision_id": head_rev,
+                        "expected_record_sha256": head_sha,
+                    },
+                )
+                self.assertEqual(st, 409)
+
+                # Temporal anti-leakage on graph & investigation ?as_of=
+                st, euler_full, _ = _http_json(f"{base_url}/api/v2/observatory/incidents/hist-euler-2023")
+                self.assertEqual(st, 200)
+                t0 = euler_full["incident"]["first_observed_ts"]
+                st, g0, _ = _http_json(f"{base_url}/api/v2/observatory/incidents/hist-euler-2023/graph?as_of={t0}")
+                self.assertEqual(st, 200)
+                self.assertTrue(all(ms["timestamp"] <= t0 for ms in g0["revision_milestones"]))
+                st, inv0, _ = _http_json(f"{base_url}/api/v2/observatory/incidents/hist-euler-2023/investigation?as_of={t0}")
+                self.assertEqual(st, 200)
+                self.assertTrue(inv0["brief_sha256"])
+
+                # Preset promotion forced to synthetic_fixture + deduplicates cleanly
+                st, dep1, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/analyze/deployment",
+                    method="POST",
+                    body={**presets["deployments"][1]["payload"], "promote_to_incident": True},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(dep1["provenance"], "synthetic_fixture")
+                self.assertTrue(dep1["created_new"])
+
+                st, dep2, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/analyze/deployment",
+                    method="POST",
+                    body={**presets["deployments"][1]["payload"], "promote_to_incident": True},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(dep2["incident_id"], dep1["incident_id"])
+                self.assertTrue(dep2["deduplicated"])
+                self.assertEqual(dep2["observation_count"], 2)
+
+                st, obs_res, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/incidents/{dep1['incident_id']}/observations"
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(obs_res["observation_count"], 2)
+                self.assertEqual(obs_res["alert_count"], 2)
+
+                # Float rejected (400) & missing required field rejected (422)
+                st, _bad_flt, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/analyze/tx-bundle",
+                    method="POST",
+                    body={**presets["tx_bundles"][0]["payload"], "seed_amount_raw": 12.34},
+                )
+                self.assertEqual(st, 400)
+
+                st, _bad_pyd, _ = _http_json(
+                    f"{base_url}/api/v2/observatory/analyze/source",
+                    method="POST",
+                    body={"filename": "Empty.sol"},
+                )
+                self.assertEqual(st, 422)
+
+                # Honest benchmarks endpoint
+                st, bench, _ = _http_json(f"{base_url}/api/v2/observatory/benchmarks?refresh=true")
+                self.assertEqual(st, 200)
+                self.assertEqual(bench["evidence_classification"], "reconstructed_and_synthetic_fixtures_only")
+                self.assertFalse(bench["demonstrates_real_world_accuracy"])
+                self.assertTrue(bench["watchdog"]["threshold_parity_verified"])
+                self.assertTrue(bench["coverage_fault_injection"]["verified"])
+                self.assertEqual(bench["investigator"]["operational_incidents"], 0)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5.0)
+                log_file.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

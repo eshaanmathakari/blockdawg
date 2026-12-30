@@ -6,14 +6,19 @@ exact integer strings (wei), never binary floats.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import hashlib
 import json
+import time
 from typing import Any, Protocol, runtime_checkable
 
 SCHEMA_VERSION = "watchdog-alert/1"
 VERDICT_LEVELS = ("BENIGN", "WATCH", "SUSPICIOUS", "CRITICAL")
 _VERDICT_RANKS = {level: idx for idx, level in enumerate(VERDICT_LEVELS)}
+
+COVERAGE_STATUSES = ("complete", "partial", "unavailable")
+VERIFICATION_MODES = ("contextual_only", "anvil_state_probe", "fork_call_simulated")
 
 
 def verdict_rank(label: str) -> int:
@@ -37,6 +42,151 @@ def canonical_json(obj: Any) -> bytes:
 def sha256_hex(obj: Any) -> str:
     """Return lowercase hex SHA-256 digest of the canonical JSON of obj."""
     return hashlib.sha256(canonical_json(obj)).hexdigest()
+
+
+@dataclass(frozen=True)
+class CoverageGap:
+    """Explicit record of an RPC, receipt, bytecode, or log observation failure."""
+
+    chain: str
+    block_number: int | None
+    stage: str
+    error_type: str
+    error_message: str
+    timestamp: int
+    tx_hash: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "chain": self.chain,
+            "block_number": self.block_number,
+            "stage": self.stage,
+            "error_type": self.error_type,
+            "error_message": self.error_message,
+            "timestamp": self.timestamp,
+        }
+        if self.tx_hash is not None:
+            payload["tx_hash"] = self.tx_hash
+        return payload
+
+
+@dataclass(frozen=True)
+class CoverageReport:
+    """First-class accounting of observation coverage across a scan or watch session."""
+
+    chain: str
+    blocks_attempted: int
+    blocks_observed: int
+    blocks_failed: int
+    coverage_status: str
+    gaps: tuple[CoverageGap, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.coverage_status not in COVERAGE_STATUSES:
+            raise ValueError(
+                f"Invalid coverage_status {self.coverage_status!r}; expected one of {COVERAGE_STATUSES}"
+            )
+
+    @property
+    def coverage_pct(self) -> float:
+        if self.blocks_attempted <= 0:
+            return 100.0 if self.coverage_status == "complete" else 0.0
+        return round((self.blocks_observed / self.blocks_attempted) * 100.0, 2)
+
+    @property
+    def is_complete(self) -> bool:
+        return self.coverage_status == "complete" and self.blocks_failed == 0 and len(self.gaps) == 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "chain": self.chain,
+            "blocks_attempted": self.blocks_attempted,
+            "blocks_observed": self.blocks_observed,
+            "blocks_failed": self.blocks_failed,
+            "coverage_status": self.coverage_status,
+            "coverage_pct": self.coverage_pct,
+            "complete": self.is_complete,
+            "gap_count": len(self.gaps),
+            "gaps": [g.to_dict() for g in self.gaps],
+        }
+
+
+def build_coverage_report(
+    chain: str,
+    blocks_attempted: int,
+    blocks_failed: int,
+    gaps: Sequence[CoverageGap],
+    *,
+    blocks_observed: int | None = None,
+) -> CoverageReport:
+    """Build a consistent CoverageReport with derived coverage_status."""
+    attempted = max(0, int(blocks_attempted))
+    failed = max(0, min(attempted, int(blocks_failed)))
+    observed = (
+        max(0, attempted - failed)
+        if blocks_observed is None
+        else max(0, min(attempted, int(blocks_observed)))
+    )
+    if attempted == 0:
+        status = "complete" if not gaps else "partial"
+    elif observed == 0 and failed > 0:
+        status = "unavailable"
+    elif failed > 0 or len(gaps) > 0:
+        status = "partial"
+    else:
+        status = "complete"
+    return CoverageReport(
+        chain=chain,
+        blocks_attempted=attempted,
+        blocks_observed=observed,
+        blocks_failed=failed,
+        coverage_status=status,
+        gaps=tuple(gaps),
+    )
+
+
+def summarize_coverage(report: CoverageReport, suspicious_count: int) -> str:
+    """Format an unambiguous plain-English coverage & observation statement."""
+    if report.coverage_status == "complete":
+        return (
+            f"Coverage complete ({report.blocks_observed}/{report.blocks_attempted} blocks observed, "
+            f"0 failed, 0 gaps): observed {suspicious_count} suspicious deployment(s) with 100% coverage."
+        )
+    if report.coverage_status == "unavailable":
+        return (
+            f"COVERAGE WARNING [UNAVAILABLE] ({report.blocks_observed}/{report.blocks_attempted} blocks observed, "
+            f"{report.blocks_failed} failed, {len(report.gaps)} gap(s)): "
+            f"observed {suspicious_count} suspicious deployment(s) with UNAVAILABLE coverage "
+            f"({report.blocks_failed} block(s) unobserved)."
+        )
+    return (
+        f"COVERAGE WARNING [PARTIAL] ({report.blocks_observed}/{report.blocks_attempted} blocks observed, "
+        f"{report.blocks_failed} failed, {len(report.gaps)} gap(s)): "
+        f"observed {suspicious_count} suspicious deployment(s) with PARTIAL coverage "
+        f"({report.blocks_failed} block(s) unobserved)."
+    )
+
+
+def make_coverage_gap(
+    chain: str,
+    block_number: int | None,
+    stage: str,
+    error_type: str,
+    error_message: str,
+    *,
+    tx_hash: str | None = None,
+    timestamp: int | None = None,
+) -> CoverageGap:
+    """Convenience constructor populating current UTC unix timestamp when omitted."""
+    return CoverageGap(
+        chain=chain,
+        block_number=block_number,
+        stage=stage,
+        error_type=error_type,
+        error_message=error_message[:500],
+        timestamp=int(time.time()) if timestamp is None else int(timestamp),
+        tx_hash=tx_hash,
+    )
 
 
 @dataclass(frozen=True)
@@ -85,7 +235,7 @@ class DeploymentEvent:
 
 @dataclass(frozen=True)
 class BytecodeFeatures:
-    """Static features extracted from creation and deployed EVM bytecode."""
+    """Static structural and semantic features extracted from creation and deployed EVM bytecode."""
 
     code_sha256: str
     code_size: int
@@ -101,6 +251,22 @@ class BytecodeFeatures:
     proxy_target: str | None
     is_erc20_like: bool
     opcode_counts: dict[str, int]
+    # Extended structural & multi-vector features (with defaults for backward compatibility)
+    matched_governance_selectors: tuple[str, ...] = ()
+    matched_oracle_selectors: tuple[str, ...] = ()
+    matched_swap_selectors: tuple[str, ...] = ()
+    matched_lending_vault_selectors: tuple[str, ...] = ()
+    matched_access_control_selectors: tuple[str, ...] = ()
+    matched_approval_selectors: tuple[str, ...] = ()
+    matched_callback_selectors: tuple[str, ...] = ()
+    has_eip1967_slot: bool = False
+    has_delegatecall_with_storage: bool = False
+    has_call_before_sstore: bool = False
+    is_erc721_like: bool = False
+    is_erc1155_like: bool = False
+    call_density: float = 0.0
+    creation_to_runtime_ratio: float = 0.0
+    selector_cluster_tags: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,6 +284,21 @@ class BytecodeFeatures:
             "proxy_target": self.proxy_target,
             "is_erc20_like": self.is_erc20_like,
             "opcode_counts": dict(self.opcode_counts),
+            "matched_governance_selectors": list(self.matched_governance_selectors),
+            "matched_oracle_selectors": list(self.matched_oracle_selectors),
+            "matched_swap_selectors": list(self.matched_swap_selectors),
+            "matched_lending_vault_selectors": list(self.matched_lending_vault_selectors),
+            "matched_access_control_selectors": list(self.matched_access_control_selectors),
+            "matched_approval_selectors": list(self.matched_approval_selectors),
+            "matched_callback_selectors": list(self.matched_callback_selectors),
+            "has_eip1967_slot": self.has_eip1967_slot,
+            "has_delegatecall_with_storage": self.has_delegatecall_with_storage,
+            "has_call_before_sstore": self.has_call_before_sstore,
+            "is_erc721_like": self.is_erc721_like,
+            "is_erc1155_like": self.is_erc1155_like,
+            "call_density": self.call_density,
+            "creation_to_runtime_ratio": self.creation_to_runtime_ratio,
+            "selector_cluster_tags": list(self.selector_cluster_tags),
         }
 
 
@@ -148,6 +329,13 @@ class TriageVerdict:
     feature_vector: dict[str, int | bool | str]
     feature_sha256: str
     scorer_id: str
+    # Extended multi-vector classification & uncertainty fields (backward compatible defaults)
+    attack_vectors: tuple[dict[str, Any], ...] = ()
+    confidence: float = 0.0
+    uncertainty_reasons: tuple[str, ...] = ()
+    defensible_actions: tuple[dict[str, Any], ...] = ()
+    established_deployer_context: bool = False
+    live_mainnet_calibration_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -158,12 +346,22 @@ class TriageVerdict:
             "feature_vector": dict(self.feature_vector),
             "feature_sha256": self.feature_sha256,
             "scorer_id": self.scorer_id,
+            "attack_vectors": [dict(v) for v in self.attack_vectors],
+            "confidence": self.confidence,
+            "uncertainty_reasons": list(self.uncertainty_reasons),
+            "defensible_actions": [dict(a) for a in self.defensible_actions],
+            "established_deployer_context": self.established_deployer_context,
+            "live_mainnet_calibration_note": self.live_mainnet_calibration_note,
         }
 
 
 @dataclass(frozen=True)
-class DeepVerification:
-    """Stage-2 enrichment and fork verification result."""
+class ContextualVerification:
+    """Stage-2 contextual enrichment and optional state-probe result.
+
+    Explicitly records ``verification_mode`` and ``limitations`` so callers
+    never confuse funding/balance observations with a proof of exploitability.
+    """
 
     deployer_funders: tuple[dict[str, Any], ...]
     funding_risk_signals: tuple[RiskSignal, ...]
@@ -173,6 +371,20 @@ class DeepVerification:
     final_label: str
     final_score: int
     summary: str
+    verification_mode: str = "contextual_only"
+    limitations: tuple[str, ...] = ()
+    confidence: float = 0.0
+    uncertainty_reasons: tuple[str, ...] = ()
+    attack_vectors: tuple[dict[str, Any], ...] = ()
+    defensible_actions: tuple[dict[str, Any], ...] = ()
+    established_deployer_context: bool = False
+    live_mainnet_calibration_note: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.verification_mode not in VERIFICATION_MODES:
+            raise ValueError(
+                f"Invalid verification_mode {self.verification_mode!r}; expected one of {VERIFICATION_MODES}"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -184,7 +396,19 @@ class DeepVerification:
             "final_label": self.final_label,
             "final_score": self.final_score,
             "summary": self.summary,
+            "verification_mode": self.verification_mode,
+            "limitations": list(self.limitations),
+            "confidence": self.confidence,
+            "uncertainty_reasons": list(self.uncertainty_reasons),
+            "attack_vectors": [dict(v) for v in self.attack_vectors],
+            "defensible_actions": [dict(a) for a in self.defensible_actions],
+            "established_deployer_context": self.established_deployer_context,
+            "live_mainnet_calibration_note": self.live_mainnet_calibration_note,
         }
+
+
+# Backward-compatible alias for legacy imports.
+DeepVerification = ContextualVerification
 
 
 def _alert_body(
@@ -192,7 +416,7 @@ def _alert_body(
     deployment: DeploymentEvent,
     features: BytecodeFeatures,
     triage: TriageVerdict,
-    deep: DeepVerification | None,
+    deep: ContextualVerification | None,
 ) -> dict[str, Any]:
     return {
         "version": version,
@@ -211,8 +435,13 @@ class WatchdogAlert:
     deployment: DeploymentEvent
     features: BytecodeFeatures
     triage: TriageVerdict
-    deep: DeepVerification | None
+    deep: ContextualVerification | None
     alert_sha256: str
+
+    @property
+    def contextual(self) -> ContextualVerification | None:
+        """Honest alias for the Stage-2 contextual verification record."""
+        return self.deep
 
     def to_dict(self) -> dict[str, Any]:
         body = _alert_body(
@@ -230,7 +459,7 @@ def build_alert(
     deployment: DeploymentEvent,
     features: BytecodeFeatures,
     triage: TriageVerdict,
-    deep: DeepVerification | None = None,
+    deep: ContextualVerification | None = None,
     version: str = SCHEMA_VERSION,
 ) -> WatchdogAlert:
     """Construct a WatchdogAlert with a canonical alert_sha256 digest."""
