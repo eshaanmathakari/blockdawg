@@ -461,15 +461,15 @@ def _aggregate_metrics(scored: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
     return {
         "case_count": n,
-        "factual_precision": round(vf_ok / vf_total, 4) if vf_total else 1.0,
-        "factual_recall": round(p_cov / p_total, 4) if p_total else 1.0,
-        "citation_support_rate": round(cit_ok / cit_total, 4) if cit_total else 1.0,
-        "unsupported_attribution_rate": round(attr_unsup / attr_total, 4) if attr_total else 0.0,
-        "temporal_leakage_rate": round(leaked_cases / n, 4) if n else 0.0,
-        "contradiction_resolution_rate": round(ctr_hit / ctr_exp, 4) if ctr_exp else 1.0,
-        "abstention_quality": round(abs_ok / n, 4) if n else 1.0,
+        "factual_precision": round(vf_ok / vf_total, 4) if vf_total else None,
+        "factual_recall": round(p_cov / p_total, 4) if p_total else None,
+        "citation_support_rate": round(cit_ok / cit_total, 4) if cit_total else None,
+        "unsupported_attribution_rate": round(attr_unsup / attr_total, 4) if attr_total else None,
+        "temporal_leakage_rate": round(leaked_cases / n, 4) if n else None,
+        "contradiction_resolution_rate": round(ctr_hit / ctr_exp, 4) if ctr_exp else None,
+        "abstention_quality": round(abs_ok / n, 4) if n else None,
         "rejected_claims_total": rejected_total,
-        "avg_runtime_ms": round(total_ms / n, 4) if n else 0.0,
+        "avg_runtime_ms": round(total_ms / n, 4) if n else None,
         "total_runtime_ms": round(total_ms, 4),
     }
 
@@ -477,7 +477,7 @@ def _aggregate_metrics(scored: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 def _compute_deltas(
     metrics: Mapping[str, Any],
     baseline: Mapping[str, Any],
-) -> dict[str, float]:
+) -> dict[str, float | None]:
     keys = (
         "factual_precision",
         "factual_recall",
@@ -487,7 +487,11 @@ def _compute_deltas(
         "contradiction_resolution_rate",
         "abstention_quality",
     )
-    return {k: round(float(metrics[k]) - float(baseline[k]), 4) for k in keys}
+    out: dict[str, float | None] = {}
+    for k in keys:
+        mv, bv = metrics[k], baseline[k]
+        out[k] = round(float(mv) - float(bv), 4) if (mv is not None and bv is not None) else None
+    return out
 
 
 def _derive_negative_or_neutral_findings(
@@ -497,7 +501,6 @@ def _derive_negative_or_neutral_findings(
     if not summaries:
         return findings
     base = next((s for s in summaries if s["investigator"] == "deterministic"), summaries[0])
-    bm = base["metrics"]
 
     higher_is_better = (
         "factual_precision",
@@ -512,10 +515,13 @@ def _derive_negative_or_neutral_findings(
         name = entry["investigator"]
         if name == base["investigator"]:
             continue
-        m = entry["metrics"]
         d = entry["deltas_vs_baseline"]
-        regressions = [k for k in higher_is_better if d[k] < 0] + [k for k in lower_is_better if d[k] > 0]
-        improvements = [k for k in higher_is_better if d[k] > 0] + [k for k in lower_is_better if d[k] < 0]
+        regressions = [k for k in higher_is_better if d[k] is not None and d[k] < 0] + [
+            k for k in lower_is_better if d[k] is not None and d[k] > 0
+        ]
+        improvements = [k for k in higher_is_better if d[k] is not None and d[k] > 0] + [
+            k for k in lower_is_better if d[k] is not None and d[k] < 0
+        ]
 
         if regressions:
             reg_str = ", ".join(f"{k}={d[k]:+.4f}" for k in regressions)
@@ -578,10 +584,12 @@ def run_ablation(
         last_backend: dict[str, Any] = {}
         sha_map: dict[str, str] = {}
         for case, cutoff_inc, full_inc in prepped:
+            eval_id = cutoff_inc.incident_id
+            filtered_corpus = [r for r in ref_corpus if r.incident_id != eval_id]
             res = inv.investigate(
                 case.incident_or_record,
                 cutoff_ts=case.cutoff_ts,
-                corpus_incidents=ref_corpus,
+                corpus_incidents=filtered_corpus,
             )
             last_backend = dict(res.backend_info)
             sha_map[case.case_id] = res.result_sha256
@@ -647,6 +655,9 @@ def run_ablation(
 
 def format_ablation_table(report: Mapping[str, Any]) -> str:
     """Render a compact Markdown comparison table from an ablation report dict."""
+    def _fmt(val: float | None, digits: int = 4) -> str:
+        return "n/a" if val is None else f"{val:.{digits}f}"
+
     lines = [
         "| Investigator | Prec | Recall | CitSupp | UnsupAttr | Leakage | ContraRes | AbstainQ | Rejected | Avg ms |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -655,14 +666,14 @@ def format_ablation_table(report: Mapping[str, Any]) -> str:
         m = entry["metrics"]
         lines.append(
             f"| {entry['investigator']} "
-            f"| {m['factual_precision']:.4f} "
-            f"| {m['factual_recall']:.4f} "
-            f"| {m['citation_support_rate']:.4f} "
-            f"| {m['unsupported_attribution_rate']:.4f} "
-            f"| {m['temporal_leakage_rate']:.4f} "
-            f"| {m['contradiction_resolution_rate']:.4f} "
-            f"| {m['abstention_quality']:.4f} "
+            f"| {_fmt(m['factual_precision'])} "
+            f"| {_fmt(m['factual_recall'])} "
+            f"| {_fmt(m['citation_support_rate'])} "
+            f"| {_fmt(m['unsupported_attribution_rate'])} "
+            f"| {_fmt(m['temporal_leakage_rate'])} "
+            f"| {_fmt(m['contradiction_resolution_rate'])} "
+            f"| {_fmt(m['abstention_quality'])} "
             f"| {m['rejected_claims_total']} "
-            f"| {m['avg_runtime_ms']:.3f} |"
+            f"| {_fmt(m['avg_runtime_ms'], 3)} |"
         )
     return "\n".join(lines)
