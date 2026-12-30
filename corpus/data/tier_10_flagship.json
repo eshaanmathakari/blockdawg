@@ -1,0 +1,1094 @@
+[
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-euler-2023",
+    "tier": "tier_10",
+    "protocol": "Euler Finance",
+    "protocol_family": "euler",
+    "title": "Euler Finance Donation & Liquidation Invariant Exploit",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "accounting_share_inflation",
+      "flash_loan_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2023-03-13",
+      "event_time": "2023-03-13T08:56:00Z",
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Euler Finance exploit transaction on Etherscan",
+        "url": "https://etherscan.io/tx/0xc310a0affe2169d1f6feec1c63dbc7f7c62a887fa48795d327d4d2da2d6b111d",
+        "source_kind": "blockchain_explorer",
+        "publication_time": null,
+        "is_retrospective": true
+      },
+      {
+        "ref_id": "ref-2",
+        "title": "Euler Finance vulnerable eToken contract on Etherscan",
+        "url": "https://etherscan.io/address/0xe025e3ca2be02316033184551d4d3aa22024d9dc",
+        "source_kind": "blockchain_explorer",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [
+      {
+        "kind": "tx_hash",
+        "chain_id": 1,
+        "value": "0xc310a0affe2169d1f6feec1c63dbc7f7c62a887fa48795d327d4d2da2d6b111d",
+        "block_number": 16817996,
+        "verified_onchain": true,
+        "note": "Flash-loaned funds combined with donateToReserves created self-liquidatable bad debt positions."
+      },
+      {
+        "kind": "contract_address",
+        "chain_id": 1,
+        "value": "0xe025e3ca2be02316033184551d4d3aa22024d9dc",
+        "block_number": 16817996,
+        "verified_onchain": true,
+        "note": "Impacted Euler protocol contract lacking liquidity check on donateToReserves."
+      },
+      {
+        "kind": "wallet_address",
+        "chain_id": 1,
+        "value": "0xc69857409822c90bd249e5be3b959a2d248617a1",
+        "block_number": null,
+        "verified_onchain": true,
+        "note": "Euler deployer wallet receiving returned recoverable assets."
+      }
+    ],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "197000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "full",
+      "recovered_usd_exact": "197000000.00",
+      "recovery_time": null,
+      "notes": "Reportedly all recoverable ETH and DAI assets returned to Euler deployer treasury in late March / early April 2023."
+    },
+    "evidence_gaps": [
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-euler-2023-r1",
+        "timestamp": "2023-03-13T08:56:00Z",
+        "reason": "Initial multi-asset pool drain observed on Ethereum mainnet.",
+        "changes": {
+          "stage": "exploit_observed",
+          "block_number": 16817996
+        }
+      },
+      {
+        "revision_id": "hist-euler-2023-r2",
+        "timestamp": "2023-03-14T15:00:00Z",
+        "reason": "Root cause isolated to missing checkLiquidity enforcement in donateToReserves.",
+        "changes": {
+          "stage": "root_cause_documented",
+          "primary_vector": "accounting_share_inflation"
+        }
+      },
+      {
+        "revision_id": "hist-euler-2023-r3",
+        "timestamp": "2023-04-04T09:00:00Z",
+        "reason": "Updated recovery status after exploiter returned recoverable funds.",
+        "changes": {
+          "stage": "recovery_reported",
+          "recovery_status": "full"
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "daaab3611729ea9b72dc98c94ba74efe8161682b4398dc3487c255e717188cd5"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-ronin-2022",
+    "tier": "tier_10",
+    "protocol": "Ronin Bridge",
+    "protocol_family": "ronin",
+    "title": "Ronin Network Bridge Validator Compromise",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "bridge_validator_compromise",
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2022-03-23",
+      "event_time": "2022-03-23T15:30:00Z",
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Ronin community alert on validator compromise",
+        "url": "https://roninblockchain.substack.com/p/community-alert-ronin-validators",
+        "source_kind": "official_postmortem",
+        "publication_time": null,
+        "is_retrospective": true
+      },
+      {
+        "ref_id": "ref-2",
+        "title": "US Treasury OFAC press release JY0701",
+        "url": "https://home.treasury.gov/news/press-releases/jy0701",
+        "source_kind": "regulatory_filing",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [
+      {
+        "kind": "bridge_address",
+        "chain_id": 1,
+        "value": "0x1a2a1c938ce3ec39b6d47113c7955baa9dd454f2",
+        "block_number": 14442886,
+        "verified_onchain": true,
+        "note": "Ronin Ethereum bridge contract drained of 173,600 ETH and 25.5M USDC."
+      },
+      {
+        "kind": "attacker_address",
+        "chain_id": 1,
+        "value": "0x098b716b8aaf21512996dc57eb0615e2383e2f96",
+        "block_number": null,
+        "verified_onchain": true,
+        "note": "OFAC-designated recipient address linked to Ronin bridge outflows."
+      }
+    ],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "625000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "partial",
+      "recovered_usd_exact": "30000000.00",
+      "recovery_time": null,
+      "notes": "Approximately $30M reported seized by law enforcement in September 2022."
+    },
+    "evidence_gaps": [
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-ronin-2022-r1",
+        "timestamp": "2022-03-23T15:30:00Z",
+        "reason": "Forged withdrawals drained 173,600 ETH and 25.5M USDC; undisclosed for 6 days.",
+        "changes": {
+          "stage": "exploit_observed",
+          "block_number": 14442886
+        }
+      },
+      {
+        "revision_id": "hist-ronin-2022-r2",
+        "timestamp": "2022-04-14T18:00:00Z",
+        "reason": "OFAC linked recipient address to North Korea-affiliated actor.",
+        "changes": {
+          "stage": "attribution_recorded"
+        }
+      },
+      {
+        "revision_id": "hist-ronin-2022-r3",
+        "timestamp": "2022-09-08T12:00:00Z",
+        "reason": "Partial law-enforcement seizure reported.",
+        "changes": {
+          "stage": "recovery_reported",
+          "recovery_status": "partial"
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "7757cff3abe52a21857a4b66e021e4d2e5ac08fca9ace92c323ebb966e8b8ef5"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-beanstalk-2022",
+    "tier": "tier_10",
+    "protocol": "Beanstalk Farms",
+    "protocol_family": "beanstalk",
+    "title": "Beanstalk Farms Flash-Loan Governance Drain",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "governance_bypass",
+      "flash_loan_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2022-04-17",
+      "event_time": "2022-04-17T12:09:00Z",
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Beanstalk governance exploit postmortem",
+        "url": "https://bean.money/blog/beanstalk-governance-exploit",
+        "source_kind": "official_postmortem",
+        "publication_time": null,
+        "is_retrospective": true
+      },
+      {
+        "ref_id": "ref-2",
+        "title": "Beanstalk BIP-18 exploit transaction on Etherscan",
+        "url": "https://etherscan.io/tx/0xcd314668aaa9bbfebaf1a0bd2b6553d01dd58899c508d4729fa7311dc5d33ad7",
+        "source_kind": "blockchain_explorer",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [
+      {
+        "kind": "tx_hash",
+        "chain_id": 1,
+        "value": "0xcd314668aaa9bbfebaf1a0bd2b6553d01dd58899c508d4729fa7311dc5d33ad7",
+        "block_number": 14602790,
+        "verified_onchain": true,
+        "note": "Single-tx flash loan acquired voting supermajority and called emergencyCommit on BIP-18."
+      }
+    ],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "182000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Protocol collateral losses (~$182M) exceeded net attacker ETH proceeds (~$76M)."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Protocol losses remained unrecovered; attacker proceeds routed through Tornado Cash."
+    },
+    "evidence_gaps": [
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-beanstalk-2022-r1",
+        "timestamp": "2022-04-17T12:09:00Z",
+        "reason": "Single-transaction flash-loan governance execution drained treasury reserves.",
+        "changes": {
+          "stage": "exploit_observed",
+          "block_number": 14602790
+        }
+      },
+      {
+        "revision_id": "hist-beanstalk-2022-r2",
+        "timestamp": "2022-04-17T20:00:00Z",
+        "reason": "Root cause documented: missing snapshot delay before emergencyCommit.",
+        "changes": {
+          "stage": "root_cause_documented"
+        }
+      },
+      {
+        "revision_id": "hist-beanstalk-2022-r3",
+        "timestamp": "2022-04-18T10:00:00Z",
+        "reason": "Confirmed governance_bypass and mixer exit notes.",
+        "changes": {
+          "stage": "vector_confirmed",
+          "recovery_status": "none"
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "913a7acc3ac3b927e853431ab59589b7e80996c9aa1ee318892d4c1b349677e2"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-nomad-2022",
+    "tier": "tier_10",
+    "protocol": "Nomad Bridge",
+    "protocol_family": "nomad",
+    "title": "Nomad Bridge Zero-Root Initializer Bypass",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "bridge_validator_compromise",
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2022-08-01",
+      "event_time": "2022-08-01T21:32:00Z",
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Nomad Bridge root cause analysis",
+        "url": "https://medium.com/nomad-xyz-blog/nomad-bridge-hack-root-cause-analysis-875ad2e5aacd",
+        "source_kind": "official_postmortem",
+        "publication_time": null,
+        "is_retrospective": true
+      },
+      {
+        "ref_id": "ref-2",
+        "title": "Nomad Replica exploit tx on Etherscan",
+        "url": "https://etherscan.io/tx/0xa5fe9d044e4f3e5aa5bc4c0709333cd2190cba0f4e7f16bcf73f49f83e4a5460",
+        "source_kind": "blockchain_explorer",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [
+      {
+        "kind": "tx_hash",
+        "chain_id": 1,
+        "value": "0xa5fe9d044e4f3e5aa5bc4c0709333cd2190cba0f4e7f16bcf73f49f83e4a5460",
+        "block_number": 15259101,
+        "verified_onchain": true,
+        "note": "Upgrade set confirmAt[0x00] = 1, letting unproved messages pass Replica.process()."
+      }
+    ],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "190000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "partial",
+      "recovered_usd_exact": "36000000.00",
+      "recovery_time": null,
+      "notes": "Approximately $36M returned by whitehats to the Nomad recovery multisig."
+    },
+    "evidence_gaps": [
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-nomad-2022-r1",
+        "timestamp": "2022-08-01T21:32:00Z",
+        "reason": "Opportunistic crowd exploit drained multi-asset bridge lockbox over ~3 hours.",
+        "changes": {
+          "stage": "exploit_observed",
+          "block_number": 15259101
+        }
+      },
+      {
+        "revision_id": "hist-nomad-2022-r2",
+        "timestamp": "2022-08-02T12:00:00Z",
+        "reason": "Identified misconfigured trusted root initialization to 0x00.",
+        "changes": {
+          "stage": "root_cause_documented"
+        }
+      },
+      {
+        "revision_id": "hist-nomad-2022-r3",
+        "timestamp": "2022-08-15T16:00:00Z",
+        "reason": "Recorded partial whitehat recoveries into recovery wallet.",
+        "changes": {
+          "stage": "recovery_reported",
+          "recovery_status": "partial"
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "90d0320ef626120e962483606a5dee287afb92c0a3eecbec09d4cf809d26fcbd"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-mango-2022",
+    "tier": "tier_10",
+    "protocol": "Mango Markets",
+    "protocol_family": "mango",
+    "title": "Mango Markets Oracle Price Skew Drain",
+    "chain": "solana",
+    "chain_id": "solana",
+    "attack_vectors": [
+      "oracle_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2022-10-11",
+      "event_time": "2022-10-11T22:18:00Z",
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "SEC Litigation Release LR-25623 (Mango Markets)",
+        "url": "https://www.sec.gov/litigation/litreleases/lr-25623",
+        "source_kind": "regulatory_filing",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [
+      {
+        "kind": "slot_number",
+        "chain_id": "solana",
+        "value": "155059200",
+        "block_number": 155059200,
+        "verified_onchain": true,
+        "note": "Solana slot reference corresponding to MNGO perp/spot oracle skew collateral borrows."
+      }
+    ],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "114000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "partial",
+      "recovered_usd_exact": "67000000.00",
+      "recovery_time": null,
+      "notes": "Approximately $67M returned to Mango DAO treasury following governance vote."
+    },
+    "evidence_gaps": [
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-mango-2022-r1",
+        "timestamp": "2022-10-11T22:18:00Z",
+        "reason": "Thin-liquidity MNGO price manipulation inflated collateral borrows.",
+        "changes": {
+          "stage": "exploit_observed",
+          "slot_number": 155059200
+        }
+      },
+      {
+        "revision_id": "hist-mango-2022-r2",
+        "timestamp": "2022-10-15T14:00:00Z",
+        "reason": "Governance-approved partial return of $67M to DAO treasury.",
+        "changes": {
+          "stage": "recovery_reported",
+          "recovery_status": "partial"
+        }
+      },
+      {
+        "revision_id": "hist-mango-2022-r3",
+        "timestamp": "2023-01-20T00:00:00Z",
+        "reason": "Added SEC litigation release cross-reference.",
+        "changes": {
+          "stage": "regulatory_reference_added"
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "837f8108e4a7fc1b23286f44b50e1062943e6d4bb4c92f0f64765cbfee376885"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-curve-vyper-2023",
+    "tier": "tier_10",
+    "protocol": "Curve Finance",
+    "protocol_family": "curve",
+    "title": "Curve / Vyper Compiler Reentrancy Lock Malfunction",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "reentrancy_callback"
+    ],
+    "event_chronology": {
+      "event_date": "2023-07-30",
+      "event_time": "2023-07-30T13:30:00Z",
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Vyper compiler reentrancy lock postmortem note",
+        "url": "https://hackmd.io/@vyperlang/HKUgL16s3",
+        "source_kind": "official_postmortem",
+        "publication_time": null,
+        "is_retrospective": true
+      },
+      {
+        "ref_id": "ref-2",
+        "title": "Ethereum block 17806055 on Etherscan",
+        "url": "https://etherscan.io/block/17806055",
+        "source_kind": "blockchain_explorer",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [
+      {
+        "kind": "block_number",
+        "chain_id": 1,
+        "value": "17806055",
+        "block_number": 17806055,
+        "verified_onchain": true,
+        "note": "Re-entrant calls drained multiple Vyper 0.2.15\u20130.3.0 liquidity pools."
+      }
+    ],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "61000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "partial",
+      "recovered_usd_exact": "45000000.00",
+      "recovery_time": null,
+      "notes": "Approximately $45M reported recovered via whitehat MEV and bounty agreements across impacted protocols."
+    },
+    "evidence_gaps": [
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-curve-vyper-2023-r1",
+        "timestamp": "2023-07-30T13:30:00Z",
+        "reason": "Reentrancy exploits hit Vyper-compiled Curve, Alchemix, JPEG'd, and Metronome pools.",
+        "changes": {
+          "stage": "exploit_observed",
+          "block_number": 17806055
+        }
+      },
+      {
+        "revision_id": "hist-curve-vyper-2023-r2",
+        "timestamp": "2023-07-30T16:00:00Z",
+        "reason": "Vyper compiler team documented malfunctioning @nonreentrant storage slot allocation.",
+        "changes": {
+          "stage": "root_cause_documented"
+        }
+      },
+      {
+        "revision_id": "hist-curve-vyper-2023-r3",
+        "timestamp": "2023-08-06T20:00:00Z",
+        "reason": "Recorded partial whitehat and bounty-negotiated recoveries.",
+        "changes": {
+          "stage": "recovery_reported",
+          "recovery_status": "partial"
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "782f50ac2f184d0127cae9a21744d1c6f64bf3d3a3cd36a546bffad10bb28c77"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-wormhole-2022",
+    "tier": "tier_10",
+    "protocol": "Wormhole",
+    "protocol_family": "wormhole",
+    "title": "Wormhole Solana Guardian Signature Verification Bypass",
+    "chain": "solana",
+    "chain_id": "solana",
+    "attack_vectors": [
+      "bridge_validator_compromise"
+    ],
+    "event_chronology": {
+      "event_date": "2022-02-02",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Immunefi analysis of Wormhole signature verification bypass",
+        "url": "https://immunefi.com/blog/bug-fix-reviews/common-cross-chain-bridge-vulnerabilities/",
+        "source_kind": "security_firm_analysis",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "326000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "120,000 wETH minted unbacked on Solana; USD estimates vary (~$320M\u2013$326M). Backstop by Jump Crypto."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "full",
+      "recovered_usd_exact": "326000000.00",
+      "recovery_time": null,
+      "notes": "Shortfall (~120,000 ETH) replenished by Jump Crypto; funds not returned by attacker."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-wormhole-2022-r1",
+        "timestamp": "2022-02-02T00:00:00Z",
+        "reason": "Unbacked mint of 120,000 wETH on Solana via spoofed sysvar instruction account.",
+        "changes": {
+          "stage": "exploit_observed"
+        }
+      },
+      {
+        "revision_id": "hist-wormhole-2022-r2",
+        "timestamp": "2022-02-03T00:00:00Z",
+        "reason": "Jump Crypto replenished missing ETH collateral to restore bridge backing.",
+        "changes": {
+          "stage": "backstop_replenished",
+          "recovery_status": "full"
+        }
+      },
+      {
+        "revision_id": "hist-wormhole-2022-r3",
+        "timestamp": "2023-08-15T00:00:00Z",
+        "reason": "Cross-referenced retrospective technical review.",
+        "changes": {
+          "stage": "retrospective_review_added"
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "94300f18f1fae81a8334629750fb43c05068fc2749c47d1699d0e6fd4832a4ed"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-polynetwork-2021",
+    "tier": "tier_10",
+    "protocol": "Poly Network",
+    "protocol_family": "polynetwork",
+    "title": "Poly Network Cross-Chain Keeper Takeover & Function Selector Collision",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "bridge_validator_compromise",
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2021-08-10",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "BlockSec retrospection on the Poly Network hack",
+        "url": "https://blocksec.com/blog/the-retrospection-of-the-poly-network-hack-from-a-security-researcher-perspective",
+        "source_kind": "security_firm_analysis",
+        "publication_time": null,
+        "is_retrospective": true
+      },
+      {
+        "ref_id": "ref-2",
+        "title": "Rekt News analysis of Poly Network",
+        "url": "https://rekt.news/polynetwork-rekt",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [
+      {
+        "kind": "contract_address",
+        "chain_id": 1,
+        "value": "0x250e76987d838a75310c34bf422ea9f1ac4cc906",
+        "block_number": null,
+        "verified_onchain": true,
+        "note": "Poly Network Ethereum LockProxy contract targeted during cross-chain drain."
+      },
+      {
+        "kind": "tx_hash",
+        "chain_id": 1,
+        "value": "0xd8c1f7424593ddba11a0e072b61082bf3d931583cb75f7843fc2a8685d20033a",
+        "block_number": null,
+        "verified_onchain": true,
+        "note": "Ethereum attack transaction referenced in BlockSec analysis."
+      }
+    ],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "611000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "full",
+      "recovered_usd_exact": "611000000.00",
+      "recovery_time": null,
+      "notes": "Tether froze ~$33M USDT and attacker subsequently returned assets across chains."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-polynetwork-2021-r1",
+        "timestamp": "2021-08-10T00:00:00Z",
+        "reason": "Cross-chain LockProxy contracts drained on Ethereum, BNB Chain, and Polygon.",
+        "changes": {
+          "stage": "exploit_observed"
+        }
+      },
+      {
+        "revision_id": "hist-polynetwork-2021-r2",
+        "timestamp": "2021-08-15T00:00:00Z",
+        "reason": "Root cause documented: EthCrossChainManager arbitrary call with 4-byte selector grinding.",
+        "changes": {
+          "stage": "root_cause_documented"
+        }
+      },
+      {
+        "revision_id": "hist-polynetwork-2021-r3",
+        "timestamp": "2021-08-23T00:00:00Z",
+        "reason": "Attacker returned final tranche of stolen assets.",
+        "changes": {
+          "stage": "recovery_reported",
+          "recovery_status": "full"
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "552950a1000982143945a3746d9435ebaf45264138a81a92292e1e594bdb5b0e"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-harmony-horizon-2022",
+    "tier": "tier_10",
+    "protocol": "Harmony Horizon Bridge",
+    "protocol_family": "harmony",
+    "title": "Harmony Horizon Bridge Multisig Key Compromise",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "bridge_validator_compromise",
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2022-06-23",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Elliptic briefing note on Harmony Horizon Bridge hack",
+        "url": "https://hub.elliptic.co/hubfs/Harmony%20Horizon%20Bridge%20Hack%20P1%20briefing%20note%20final.pdf",
+        "source_kind": "security_firm_analysis",
+        "publication_time": null,
+        "is_retrospective": true
+      },
+      {
+        "ref_id": "ref-2",
+        "title": "Aave Governance forum note referencing Horizon exploiter address",
+        "url": "https://governance.aave.com/t/harmony-horizon-bridge-exploit-consequences-to-aave-v3-harmony/8614",
+        "source_kind": "governance_forum",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [
+      {
+        "kind": "attacker_address",
+        "chain_id": 1,
+        "value": "0x0d043128146654c7683fbf30ac98d7b2285ded00",
+        "block_number": null,
+        "verified_onchain": true,
+        "note": "Primary Horizon Bridge exploiter address cited in Aave governance post and Elliptic report."
+      }
+    ],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "99600000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Reported date spans 2022-06-23 UTC / 2022-06-24 UTC+8; gross valuation ~$99.6M\u2013$100M."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Majority of stolen ETH laundered via Tornado Cash and Railgun."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-harmony-horizon-2022-r1",
+        "timestamp": "2022-06-23T00:00:00Z",
+        "reason": "Two compromised multisig validator keys authorized cross-chain bridge drains.",
+        "changes": {
+          "stage": "exploit_observed"
+        }
+      },
+      {
+        "revision_id": "hist-harmony-horizon-2022-r2",
+        "timestamp": "2022-06-26T00:00:00Z",
+        "reason": "Harmony team confirmed compromised multisig keys rather than smart-contract bug.",
+        "changes": {
+          "stage": "root_cause_documented"
+        }
+      },
+      {
+        "revision_id": "hist-harmony-horizon-2022-r3",
+        "timestamp": "2023-01-14T00:00:00Z",
+        "reason": "Elliptic tracked laundering shift from Tornado Cash to Railgun.",
+        "changes": {
+          "stage": "laundering_tracking_update"
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "12ea88b5eb2fd3d56d5a022a44f08ded548b5eb74c08389ccac0e9c5c4f5ded5"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-bybit-2025",
+    "tier": "tier_10",
+    "protocol": "Bybit",
+    "protocol_family": "bybit",
+    "title": "Bybit Safe{Wallet} Supply-Chain UI Manipulation & Delegatecall Drain",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "approval_delegate_drain",
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2025-02-21",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "LRQA technical analysis of the Bybit Safe execTransaction exploit",
+        "url": "https://www.lrqa.com/en/cyber-labs/the-$1.5bn-bybit-theft-what-happened/",
+        "source_kind": "security_firm_analysis",
+        "publication_time": null,
+        "is_retrospective": true
+      },
+      {
+        "ref_id": "ref-2",
+        "title": "Wilson Center report on the Bybit heist",
+        "url": "https://www.wilsoncenter.org/article/bybit-heist-what-happened-what-now",
+        "source_kind": "news_summary",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [
+      {
+        "kind": "wallet_address",
+        "chain_id": 1,
+        "value": "0x1db92e2eebc8e0c075a02bea49a2935bcd2dfcf4",
+        "block_number": 21895238,
+        "verified_onchain": true,
+        "note": "Compromised Bybit Safe multisig cold wallet on Ethereum."
+      },
+      {
+        "kind": "contract_address",
+        "chain_id": 1,
+        "value": "0x96221423681a6d52e184d440a8efcebb105c7242",
+        "block_number": 21895238,
+        "verified_onchain": true,
+        "note": "Malicious delegatecall target invoked via Safe.execTransaction on block 21895238."
+      },
+      {
+        "kind": "attacker_address",
+        "chain_id": 1,
+        "value": "0x47666fab8bd0ac7003bce3f5c3585383f09486e2",
+        "block_number": null,
+        "verified_onchain": true,
+        "note": "Primary recipient address receiving drained ETH/stETH/mETH/cmETH."
+      }
+    ],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "1460000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Widely reported ~$1.4B\u2013$1.5B (~401,000 ETH plus staked ETH derivatives)."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "partial",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Bybit reported emergency liquidity replenishment and partial freezes; exact recovered total unverified here."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "recovery_amount_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-bybit-2025-r1",
+        "timestamp": "2025-02-21T00:00:00Z",
+        "reason": "Malicious delegatecall upgraded Safe cold wallet implementation and drained ~401k ETH+.",
+        "changes": {
+          "stage": "exploit_observed",
+          "block_number": 21895238
+        }
+      },
+      {
+        "revision_id": "hist-bybit-2025-r2",
+        "timestamp": "2025-02-24T00:00:00Z",
+        "reason": "Technical analyses documented Safe.execTransaction delegatecall payload manipulation.",
+        "changes": {
+          "stage": "root_cause_documented"
+        }
+      },
+      {
+        "revision_id": "hist-bybit-2025-r3",
+        "timestamp": "2025-03-31T00:00:00Z",
+        "reason": "Added retrospective supply-chain attribution summary referencing TraderTraitor/Lazarus.",
+        "changes": {
+          "stage": "attribution_referenced"
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "18166e5737671ccccdf1652b453f0a99125137c7be89c597bfc2f081e016a125"
+  }
+]

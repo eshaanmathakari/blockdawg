@@ -39,13 +39,14 @@ from observatory.incident_model import (
     reconstruct_incident_as_of,
     verify_record_pin,
 )
+from observatory.evidence_envelope import EvidenceEnvelope, verify_envelope_integrity
 from observatory.knowledge_graph import (
     GraphSnapshot,
     TemporalKnowledgeGraph,
     build_corpus_graph,
 )
 
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 
 class IncidentNotFoundError(KeyError):
@@ -125,6 +126,8 @@ class ObservatoryStore:
                     self._apply_v1()
                 if current < 2 <= target:
                     self._apply_v2()
+                if current < 3 <= target:
+                    self._apply_v3()
             return self.schema_version()
 
     def rollback_to(self, target_version: int) -> int:
@@ -134,6 +137,8 @@ class ObservatoryStore:
             raise ValueError(f"Unsupported rollback target {target}; expected 0..{CURRENT_SCHEMA_VERSION}")
         with self._lock:
             current = self.schema_version()
+            if current >= 3 > target:
+                self._rollback_v3()
             if current >= 2 > target:
                 self._rollback_v2()
             if current >= 1 > target:
@@ -327,6 +332,170 @@ class ObservatoryStore:
             self._conn.execute("DROP TABLE IF EXISTS observations;")
             self._conn.execute("DROP INDEX IF EXISTS idx_incidents_event_fingerprint;")
             self._conn.execute("DELETE FROM schema_migrations WHERE version = 2;")
+            self._conn.execute("COMMIT;")
+        except Exception:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK;")
+            raise
+
+    def _apply_v3(self) -> None:
+        self._conn.execute("BEGIN IMMEDIATE;")
+        try:
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS evidence_envelopes (
+                    evidence_id TEXT PRIMARY KEY,
+                    source_type TEXT NOT NULL,
+                    source_reference TEXT NOT NULL,
+                    chain_id INTEGER NOT NULL,
+                    event_time INTEGER,
+                    observation_time INTEGER NOT NULL,
+                    publication_time INTEGER,
+                    acquisition_time INTEGER NOT NULL,
+                    content_sha256 TEXT NOT NULL,
+                    parent_revision TEXT,
+                    verification_status TEXT NOT NULL,
+                    envelope_sha256 TEXT NOT NULL,
+                    envelope_json TEXT NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_envelopes_source_type ON evidence_envelopes(source_type);"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_envelopes_chain_id ON evidence_envelopes(chain_id);"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_envelopes_parent ON evidence_envelopes(parent_revision);"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_envelopes_content_sha ON evidence_envelopes(content_sha256);"
+            )
+            self._conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_envelopes_no_update
+                BEFORE UPDATE ON evidence_envelopes
+                BEGIN
+                    SELECT RAISE(ABORT, 'immutable history: evidence_envelopes cannot be updated');
+                END;
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_envelopes_no_delete
+                BEFORE DELETE ON evidence_envelopes
+                BEGIN
+                    SELECT RAISE(ABORT, 'immutable history: evidence_envelopes cannot be deleted');
+                END;
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS observation_checkpoints (
+                    chain TEXT PRIMARY KEY,
+                    chain_id INTEGER NOT NULL,
+                    last_observed_block INTEGER NOT NULL,
+                    last_block_hash TEXT,
+                    last_parent_hash TEXT,
+                    updated_at INTEGER NOT NULL,
+                    provider_name TEXT NOT NULL,
+                    provider_url TEXT NOT NULL,
+                    status TEXT NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS observation_coverage_ranges (
+                    range_id TEXT PRIMARY KEY,
+                    chain TEXT NOT NULL,
+                    chain_id INTEGER NOT NULL,
+                    from_block INTEGER NOT NULL,
+                    to_block INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    provider_name TEXT NOT NULL,
+                    provider_url TEXT NOT NULL,
+                    error_detail TEXT,
+                    observed_at INTEGER NOT NULL,
+                    latency_ms REAL
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_cov_ranges_chain_blocks ON observation_coverage_ranges(chain, from_block, to_block);"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_cov_ranges_status ON observation_coverage_ranges(status);"
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS observation_block_hashes (
+                    chain TEXT NOT NULL,
+                    block_number INTEGER NOT NULL,
+                    version INTEGER NOT NULL,
+                    block_hash TEXT NOT NULL,
+                    parent_hash TEXT NOT NULL,
+                    superseded_by_version INTEGER,
+                    observed_at INTEGER NOT NULL,
+                    provider_url TEXT NOT NULL,
+                    PRIMARY KEY (chain, block_number, version)
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_block_hashes_lookup ON observation_block_hashes(chain, block_number, block_hash);"
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS observation_runs (
+                    run_id TEXT PRIMARY KEY,
+                    chain TEXT NOT NULL,
+                    started_at INTEGER NOT NULL,
+                    ended_at INTEGER NOT NULL,
+                    blocks_attempted INTEGER NOT NULL,
+                    blocks_observed INTEGER NOT NULL,
+                    blocks_unavailable INTEGER NOT NULL,
+                    blocks_skipped INTEGER NOT NULL,
+                    deployments_observed INTEGER NOT NULL,
+                    alerts_emitted INTEGER NOT NULL,
+                    duplicates_skipped INTEGER NOT NULL,
+                    reorgs_detected INTEGER NOT NULL,
+                    provider_errors INTEGER NOT NULL,
+                    avg_latency_ms REAL NOT NULL,
+                    p95_latency_ms REAL NOT NULL,
+                    status TEXT NOT NULL,
+                    metrics_json TEXT NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                "INSERT OR REPLACE INTO schema_migrations (version, name) VALUES (3, 'phase1_observation_pipeline_and_envelopes')"
+            )
+            self._conn.execute("COMMIT;")
+        except Exception:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK;")
+            raise
+
+    def _rollback_v3(self) -> None:
+        self._conn.execute("BEGIN IMMEDIATE;")
+        try:
+            self._conn.execute("DROP TRIGGER IF EXISTS trg_envelopes_no_update;")
+            self._conn.execute("DROP TRIGGER IF EXISTS trg_envelopes_no_delete;")
+            self._conn.execute("DROP TABLE IF EXISTS observation_runs;")
+            self._conn.execute("DROP INDEX IF EXISTS idx_block_hashes_lookup;")
+            self._conn.execute("DROP TABLE IF EXISTS observation_block_hashes;")
+            self._conn.execute("DROP INDEX IF EXISTS idx_cov_ranges_status;")
+            self._conn.execute("DROP INDEX IF EXISTS idx_cov_ranges_chain_blocks;")
+            self._conn.execute("DROP TABLE IF EXISTS observation_coverage_ranges;")
+            self._conn.execute("DROP TABLE IF EXISTS observation_checkpoints;")
+            self._conn.execute("DROP INDEX IF EXISTS idx_envelopes_content_sha;")
+            self._conn.execute("DROP INDEX IF EXISTS idx_envelopes_parent;")
+            self._conn.execute("DROP INDEX IF EXISTS idx_envelopes_chain_id;")
+            self._conn.execute("DROP INDEX IF EXISTS idx_envelopes_source_type;")
+            self._conn.execute("DROP TABLE IF EXISTS evidence_envelopes;")
+            self._conn.execute("DELETE FROM schema_migrations WHERE version = 3;")
             self._conn.execute("COMMIT;")
         except Exception:
             if self._conn.in_transaction:
@@ -1042,3 +1211,484 @@ class ObservatoryStore:
             add_similarity_edges=add_similarity_edges,
             as_of_ts=as_of_ts,
         )
+
+    # ------------------------------------------------------------------
+    # Phase 1: Durable Evidence Envelopes, Checkpoints, Coverage & Runs
+    # ------------------------------------------------------------------
+
+    def save_evidence_envelope(self, envelope: EvidenceEnvelope) -> EvidenceEnvelope:
+        """Persist an immutable canonical EvidenceEnvelope (rejects tampered envelopes)."""
+        if not verify_envelope_integrity(envelope):
+            raise ValueError(f"Refusing to persist envelope {envelope.evidence_id!r} with invalid integrity hash")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO evidence_envelopes (
+                        evidence_id, source_type, source_reference, chain_id,
+                        event_time, observation_time, publication_time, acquisition_time,
+                        content_sha256, parent_revision, verification_status,
+                        envelope_sha256, envelope_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        envelope.evidence_id,
+                        envelope.source_type,
+                        envelope.source_reference,
+                        envelope.chain_id,
+                        envelope.event_time,
+                        envelope.observation_time,
+                        envelope.publication_time,
+                        envelope.acquisition_time,
+                        envelope.content_sha256,
+                        envelope.parent_revision,
+                        envelope.verification_status,
+                        envelope.envelope_sha256,
+                        canonical_json(envelope.to_dict()).decode("utf-8"),
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+                return envelope
+            except sqlite3.Error as exc:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise _translate_sqlite_error(exc) from exc
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+
+    def get_evidence_envelope(self, evidence_id: str) -> EvidenceEnvelope | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT envelope_json FROM evidence_envelopes WHERE evidence_id = ?",
+                (evidence_id,),
+            ).fetchone()
+            return EvidenceEnvelope.from_dict(json.loads(row["envelope_json"])) if row is not None else None
+
+    def list_evidence_envelopes(
+        self,
+        *,
+        source_type: str | None = None,
+        chain_id: int | None = None,
+        verification_status: str | None = None,
+        source_reference_prefix: str | None = None,
+        parent_revision: str | None = None,
+    ) -> list[EvidenceEnvelope]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if source_type is not None:
+            clauses.append("source_type = ?")
+            params.append(source_type)
+        if chain_id is not None:
+            clauses.append("chain_id = ?")
+            params.append(int(chain_id))
+        if verification_status is not None:
+            clauses.append("verification_status = ?")
+            params.append(verification_status)
+        if source_reference_prefix is not None:
+            clauses.append("source_reference LIKE ?")
+            params.append(f"{source_reference_prefix}%")
+        if parent_revision is not None:
+            clauses.append("parent_revision = ?")
+            params.append(parent_revision)
+        sql = "SELECT envelope_json FROM evidence_envelopes"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY observation_time ASC, evidence_id ASC"
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [EvidenceEnvelope.from_dict(json.loads(r["envelope_json"])) for r in rows]
+
+    def save_observation_checkpoint(
+        self,
+        *,
+        chain: str,
+        chain_id: int,
+        last_observed_block: int,
+        last_block_hash: str | None,
+        last_parent_hash: str | None,
+        updated_at: int,
+        provider_name: str,
+        provider_url: str,
+        status: str = "active",
+    ) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO observation_checkpoints (
+                        chain, chain_id, last_observed_block, last_block_hash,
+                        last_parent_hash, updated_at, provider_name, provider_url, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(chain) DO UPDATE SET
+                        chain_id = excluded.chain_id,
+                        last_observed_block = excluded.last_observed_block,
+                        last_block_hash = excluded.last_block_hash,
+                        last_parent_hash = excluded.last_parent_hash,
+                        updated_at = excluded.updated_at,
+                        provider_name = excluded.provider_name,
+                        provider_url = excluded.provider_url,
+                        status = excluded.status
+                    """,
+                    (
+                        chain.lower(),
+                        int(chain_id),
+                        int(last_observed_block),
+                        last_block_hash,
+                        last_parent_hash,
+                        int(updated_at),
+                        provider_name,
+                        provider_url,
+                        status,
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+
+    def get_observation_checkpoint(self, chain: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM observation_checkpoints WHERE chain = ?",
+                (chain.lower(),),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def record_coverage_range(
+        self,
+        *,
+        range_id: str,
+        chain: str,
+        chain_id: int,
+        from_block: int,
+        to_block: int,
+        status: str,
+        provider_name: str,
+        provider_url: str,
+        observed_at: int,
+        error_detail: str | None = None,
+        latency_ms: float | None = None,
+    ) -> None:
+        if status not in ("observed", "skipped", "unavailable", "reorg_reprocessed"):
+            raise ValueError(f"Invalid observation coverage status: {status!r}")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO observation_coverage_ranges (
+                        range_id, chain, chain_id, from_block, to_block, status,
+                        provider_name, provider_url, error_detail, observed_at, latency_ms
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        range_id,
+                        chain.lower(),
+                        int(chain_id),
+                        int(from_block),
+                        int(to_block),
+                        status,
+                        provider_name,
+                        provider_url,
+                        error_detail,
+                        int(observed_at),
+                        float(latency_ms) if latency_ms is not None else None,
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+
+    def list_coverage_ranges(
+        self,
+        chain: str | None = None,
+        *,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if chain is not None:
+            clauses.append("chain = ?")
+            params.append(chain.lower())
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        sql = "SELECT * FROM observation_coverage_ranges"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY from_block ASC, observed_at ASC, range_id ASC"
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows]
+
+    def record_block_hash(
+        self,
+        chain: str,
+        block_number: int,
+        block_hash: str,
+        parent_hash: str,
+        *,
+        observed_at: int,
+        provider_url: str,
+    ) -> tuple[int, bool]:
+        """Record a block hash version; returns ``(version, is_reorg)``.
+
+        If the same ``(chain, block_number, block_hash)`` already exists as the
+        latest version, returns ``(existing_version, False)``.
+        If a DIFFERENT ``block_hash`` is observed at ``block_number``, marks the
+        previous version ``superseded_by_version = new_version`` and returns
+        ``(new_version, True)``.
+        """
+        c = chain.lower()
+        bh = block_hash.lower()
+        ph = parent_hash.lower()
+        bn = int(block_number)
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                latest = self._conn.execute(
+                    """
+                    SELECT version, block_hash FROM observation_block_hashes
+                    WHERE chain = ? AND block_number = ?
+                    ORDER BY version DESC LIMIT 1
+                    """,
+                    (c, bn),
+                ).fetchone()
+                if latest is None:
+                    self._conn.execute(
+                        """
+                        INSERT INTO observation_block_hashes (
+                            chain, block_number, version, block_hash, parent_hash,
+                            superseded_by_version, observed_at, provider_url
+                        ) VALUES (?, ?, 1, ?, ?, NULL, ?, ?)
+                        """,
+                        (c, bn, bh, ph, int(observed_at), provider_url),
+                    )
+                    self._conn.execute("COMMIT;")
+                    return 1, False
+
+                latest_ver = int(latest["version"])
+                latest_hash = str(latest["block_hash"]).lower()
+                if latest_hash == bh:
+                    self._conn.execute("COMMIT;")
+                    return latest_ver, False
+
+                new_ver = latest_ver + 1
+                self._conn.execute(
+                    """
+                    UPDATE observation_block_hashes
+                    SET superseded_by_version = ?
+                    WHERE chain = ? AND block_number = ? AND version = ?
+                    """,
+                    (new_ver, c, bn, latest_ver),
+                )
+                self._conn.execute(
+                    """
+                    INSERT INTO observation_block_hashes (
+                        chain, block_number, version, block_hash, parent_hash,
+                        superseded_by_version, observed_at, provider_url
+                    ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+                    """,
+                    (c, bn, new_ver, bh, ph, int(observed_at), provider_url),
+                )
+                self._conn.execute("COMMIT;")
+                return new_ver, True
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+
+    def get_latest_block_hash(self, chain: str, block_number: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM observation_block_hashes
+                WHERE chain = ? AND block_number = ?
+                ORDER BY version DESC LIMIT 1
+                """,
+                (chain.lower(), int(block_number)),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def list_block_hash_versions(self, chain: str, block_number: int) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM observation_block_hashes
+                WHERE chain = ? AND block_number = ?
+                ORDER BY version ASC
+                """,
+                (chain.lower(), int(block_number)),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def save_observation_run(self, run: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO observation_runs (
+                        run_id, chain, started_at, ended_at,
+                        blocks_attempted, blocks_observed, blocks_unavailable, blocks_skipped,
+                        deployments_observed, alerts_emitted, duplicates_skipped,
+                        reorgs_detected, provider_errors, avg_latency_ms, p95_latency_ms,
+                        status, metrics_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(run["run_id"]),
+                        str(run["chain"]).lower(),
+                        int(run["started_at"]),
+                        int(run["ended_at"]),
+                        int(run.get("blocks_attempted", 0)),
+                        int(run.get("blocks_observed", 0)),
+                        int(run.get("blocks_unavailable", 0)),
+                        int(run.get("blocks_skipped", 0)),
+                        int(run.get("deployments_observed", 0)),
+                        int(run.get("alerts_emitted", 0)),
+                        int(run.get("duplicates_skipped", 0)),
+                        int(run.get("reorgs_detected", 0)),
+                        int(run.get("provider_errors", 0)),
+                        float(run.get("avg_latency_ms", 0.0)),
+                        float(run.get("p95_latency_ms", 0.0)),
+                        str(run.get("status", "ok")),
+                        canonical_json(run).decode("utf-8"),
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+
+    def list_observation_runs(self, chain: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if chain is not None:
+                rows = self._conn.execute(
+                    "SELECT metrics_json FROM observation_runs WHERE chain = ? ORDER BY started_at ASC, run_id ASC",
+                    (chain.lower(),),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT metrics_json FROM observation_runs ORDER BY started_at ASC, run_id ASC"
+                ).fetchall()
+            return [json.loads(r["metrics_json"]) for r in rows]
+
+    def observation_storage_bytes(self) -> int:
+        if self.db_path == ":memory:":
+            with self._lock:
+                pages = int(self._conn.execute("PRAGMA page_count;").fetchone()[0])
+                size = int(self._conn.execute("PRAGMA page_size;").fetchone()[0])
+                return pages * size
+        total = 0
+        p = Path(self.db_path)
+        for candidate in (p, Path(f"{self.db_path}-wal"), Path(f"{self.db_path}-shm")):
+            if candidate.exists():
+                total += candidate.stat().st_size
+        return total
+
+    def observation_health_summary(self, chain: str | None = None) -> dict[str, Any]:
+        """Return operational health metrics strictly separating observation vs incident coverage."""
+        with self._lock:
+            runs = self.list_observation_runs(chain)
+            ranges = self.list_coverage_ranges(chain)
+            cov_counts = {"observed": 0, "skipped": 0, "unavailable": 0, "reorg_reprocessed": 0}
+            latencies: list[float] = []
+            for r in ranges:
+                st = str(r["status"])
+                span = max(1, int(r["to_block"]) - int(r["from_block"]) + 1)
+                if st in cov_counts:
+                    cov_counts[st] += span
+                if r["latency_ms"] is not None:
+                    latencies.append(float(r["latency_ms"]))
+            latencies.sort()
+
+            def _pct(vals: list[float], p: float) -> float:
+                if not vals:
+                    return 0.0
+                idx = min(len(vals) - 1, int(round((p / 100.0) * (len(vals) - 1))))
+                return round(vals[idx], 2)
+
+            total_attempted = sum(int(x.get("blocks_attempted", 0)) for x in runs)
+            total_observed = sum(int(x.get("blocks_observed", 0)) for x in runs)
+            total_unavail = sum(int(x.get("blocks_unavailable", 0)) for x in runs)
+            total_skipped = sum(int(x.get("blocks_skipped", 0)) for x in runs)
+            total_dups = sum(int(x.get("duplicates_skipped", 0)) for x in runs)
+            total_reorgs = sum(int(x.get("reorgs_detected", 0)) for x in runs)
+            total_errors = sum(int(x.get("provider_errors", 0)) for x in runs)
+            total_deployments = sum(int(x.get("deployments_observed", 0)) for x in runs)
+            total_alerts = sum(int(x.get("alerts_emitted", 0)) for x in runs)
+            total_elapsed_s = sum(max(0.0, float(x.get("elapsed_s", max(0, int(x.get("ended_at", 0)) - int(x.get("started_at", 0)))))) for x in runs)
+
+            # Separate incident coverage strictly from observation coverage
+            inc_rows = self._conn.execute("SELECT record_json FROM incidents").fetchall()
+            inc_cov = {"complete": 0, "partial": 0, "unavailable": 0}
+            for row in inc_rows:
+                rec = json.loads(row["record_json"])
+                if chain is not None and str(rec.get("chain", "")).lower() != chain.lower():
+                    continue
+                st = str((rec.get("coverage") or {}).get("status", "complete"))
+                if st in inc_cov:
+                    inc_cov[st] += 1
+
+            checkpoints = (
+                [c for c in [self.get_observation_checkpoint(chain)] if c is not None]
+                if chain is not None
+                else [dict(r) for r in self._conn.execute("SELECT * FROM observation_checkpoints ORDER BY chain ASC").fetchall()]
+            )
+            env_count = int(self._conn.execute("SELECT COUNT(*) FROM evidence_envelopes").fetchone()[0])
+            obs_count = int(self._conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0])
+            alert_count = int(self._conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0])
+            reorg_superseded = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) FROM evidence_envelopes WHERE verification_status = 'superseded_reorg'"
+                ).fetchone()[0]
+            )
+
+            return {
+                "schema_version": self.schema_version(),
+                "chain_filter": chain.lower() if chain else None,
+                "checkpoints": checkpoints,
+                "run_count": len(runs),
+                "recoveries": max(0, len(runs) - 1) if len(runs) > 1 else 0,
+                "blocks_attempted": total_attempted,
+                "blocks_observed": total_observed,
+                "blocks_unavailable": total_unavail,
+                "blocks_skipped": total_skipped,
+                "deployments_observed": total_deployments,
+                "alerts_emitted": total_alerts,
+                "duplicates_skipped": total_dups,
+                "reorgs_detected": total_reorgs,
+                "reorg_superseded_envelopes": reorg_superseded,
+                "provider_errors": total_errors,
+                "availability": round((total_observed + total_dups) / total_attempted, 4) if total_attempted > 0 else None,
+                "blocks_per_sec": round(total_observed / total_elapsed_s, 3) if total_elapsed_s > 0 else None,
+                "p50_latency_ms": _pct(latencies, 50),
+                "p95_latency_ms": _pct(latencies, 95),
+                "storage_bytes": self.observation_storage_bytes(),
+                "stored_observations": obs_count,
+                "stored_alerts": alert_count,
+                "stored_evidence_envelopes": env_count,
+                "observation_coverage": {
+                    "observed_blocks": cov_counts["observed"],
+                    "skipped_blocks": cov_counts["skipped"],
+                    "unavailable_blocks": cov_counts["unavailable"],
+                    "reorg_reprocessed_blocks": cov_counts["reorg_reprocessed"],
+                    "range_record_count": len(ranges),
+                },
+                "incident_coverage": {
+                    "complete": inc_cov["complete"],
+                    "partial": inc_cov["partial"],
+                    "unavailable": inc_cov["unavailable"],
+                },
+                "provenance_counts": self.provenance_counts(),
+            }
+

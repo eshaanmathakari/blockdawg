@@ -60,6 +60,7 @@ from observatory import (  # noqa: E402
     assess_from_scanner,
     assess_from_watchdog,
     build_corpus_graph,
+    build_evidence_envelope,
     build_incident_graph,
     build_incident_record,
     canonical_json,
@@ -80,8 +81,16 @@ from observatory import (  # noqa: E402
     validate_exact_decimal,
     validate_exact_int_str,
     validate_provenance_evidence,
+    verify_envelope_integrity,
     verify_record_pin,
 )
+from corpus.loader import (  # noqa: E402
+    convert_to_observatory_dict,
+    get_incident as get_corpus_incident,
+    load_corpus,
+    load_manifest as load_corpus_manifest,
+)
+from corpus.validator import validate_corpus  # noqa: E402
 from scanner.detectors import scan_source_string  # noqa: E402
 from scanner.holdout_benchmark import (  # noqa: E402
     STATIC_ANALYSIS_LIMITATIONS,
@@ -879,6 +888,182 @@ class ObservatoryService:
         return _build_presets()
 
     # ------------------------------------------------------------------
+    # Phase 1: Durable Observation & Canonical Evidence Envelopes
+    # ------------------------------------------------------------------
+
+    def get_observation_status(self, *, chain: str | None = None) -> dict[str, Any]:
+        return self.store.observation_health_summary(
+            chain=chain.strip().lower() if chain and chain.strip() else None
+        )
+
+    def get_observation_coverage(
+        self,
+        *,
+        chain: str | None = None,
+        status: str | None = None,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        if type(limit) is not int or limit < 1 or limit > 2000:
+            raise ObservatoryValidationError("limit must be an integer between 1 and 2000")
+        ranges = self.store.list_coverage_ranges(
+            chain=chain.strip().lower() if chain and chain.strip() else None,
+            status=status.strip().lower() if status and status.strip() else None,
+        )
+        sliced = ranges[:limit]
+        health = self.store.observation_health_summary(
+            chain=chain.strip().lower() if chain and chain.strip() else None
+        )
+        return {
+            "count": len(sliced),
+            "total_ranges": len(ranges),
+            "observation_coverage": health["observation_coverage"],
+            "incident_coverage": health["incident_coverage"],
+            "ranges": sliced,
+        }
+
+    def get_observation_runs(
+        self,
+        *,
+        chain: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        if type(limit) is not int or limit < 1 or limit > 1000:
+            raise ObservatoryValidationError("limit must be an integer between 1 and 1000")
+        runs = self.store.list_observation_runs(
+            chain=chain.strip().lower() if chain and chain.strip() else None
+        )
+        sliced = runs[:limit]
+        return {
+            "count": len(sliced),
+            "total_runs": len(runs),
+            "runs": sliced,
+        }
+
+    def list_envelopes(
+        self,
+        *,
+        source_type: str | None = None,
+        verification_status: str | None = None,
+        chain_id: int | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        if type(limit) is not int or limit < 1 or limit > 1000:
+            raise ObservatoryValidationError("limit must be an integer between 1 and 1000")
+        envs = self.store.list_evidence_envelopes(
+            source_type=source_type.strip() if source_type and source_type.strip() else None,
+            verification_status=(
+                verification_status.strip()
+                if verification_status and verification_status.strip()
+                else None
+            ),
+            chain_id=chain_id,
+        )
+        sliced = envs[:limit]
+        return {
+            "count": len(sliced),
+            "total_envelopes": len(envs),
+            "envelopes": [
+                {
+                    **env.to_dict(),
+                    "integrity_valid": verify_envelope_integrity(env),
+                }
+                for env in sliced
+            ],
+        }
+
+    def get_envelope(self, evidence_id: str) -> dict[str, Any]:
+        _validate_incident_id(evidence_id) if "/" in evidence_id or ".." in evidence_id else None
+        if not evidence_id or not evidence_id.strip():
+            raise ObservatoryValidationError("evidence_id is required")
+        env = self.store.get_evidence_envelope(evidence_id.strip())
+        if env is None:
+            raise IncidentNotFoundError(f"Evidence envelope not found: {evidence_id}")
+        return {
+            "envelope": env.to_dict(),
+            "integrity_valid": verify_envelope_integrity(env),
+        }
+
+    # ------------------------------------------------------------------
+    # Phase 2: Documented Historical Incident Corpus (0 synthetic)
+    # ------------------------------------------------------------------
+
+    def get_corpus_manifest(self, *, refresh: bool = False) -> dict[str, Any]:
+        manifest = load_corpus_manifest()
+        with self._bench_lock:
+            cached = getattr(self, "_corpus_val_cache", None)
+            if cached is None or refresh:
+                cached = validate_corpus().to_dict()
+                self._corpus_val_cache = cached
+        return {
+            "manifest": manifest,
+            "validation": cached,
+            "synthetic_incidents": 0,
+            "separation_notice": (
+                "Documented historical corpus records are strictly separated from live operational "
+                "observations and synthetic fixtures."
+            ),
+        }
+
+    def list_corpus_incidents(
+        self,
+        *,
+        tier: str | None = None,
+        chain: str | None = None,
+        vector: str | None = None,
+        protocol_family: str | None = None,
+        provenance: str | None = None,
+        q: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        if type(limit) is not int or limit < 1 or limit > 500:
+            raise ObservatoryValidationError("limit must be an integer between 1 and 500")
+        all_records = load_corpus(tier=tier.strip() if tier and tier.strip() else None)
+        total_corpus = len(load_corpus()) if tier else len(all_records)
+        filtered = all_records
+        if chain and chain.strip():
+            ch_low = chain.strip().lower()
+            filtered = [r for r in filtered if str(r.get("chain", "")).lower() == ch_low]
+        if vector and vector.strip():
+            v_low = vector.strip().lower()
+            filtered = [
+                r for r in filtered
+                if v_low in {str(v).lower() for v in (r.get("attack_vectors") or ())}
+            ]
+        if protocol_family and protocol_family.strip():
+            pf_low = protocol_family.strip().lower()
+            filtered = [r for r in filtered if str(r.get("protocol_family", "")).lower() == pf_low]
+        if provenance and provenance.strip():
+            p_low = provenance.strip().lower()
+            filtered = [r for r in filtered if str(r.get("provenance", "")).lower() == p_low]
+        if q and q.strip():
+            ql = q.strip().lower()
+            filtered = [
+                r for r in filtered
+                if ql in str(r.get("title", "")).lower()
+                or ql in str(r.get("protocol", "")).lower()
+                or ql in str(r.get("incident_id", "")).lower()
+                or ql in str(r.get("protocol_family", "")).lower()
+            ]
+        sliced = filtered[:limit]
+        return {
+            "count": len(sliced),
+            "total_matched": len(filtered),
+            "total_corpus_incidents": total_corpus,
+            "synthetic_incidents": 0,
+            "incidents": sliced,
+        }
+
+    def get_corpus_incident_detail(self, incident_id: str) -> dict[str, Any]:
+        _validate_incident_id(incident_id)
+        rec = get_corpus_incident(incident_id)
+        if rec is None:
+            raise IncidentNotFoundError(f"Corpus incident not found: {incident_id}")
+        return {
+            "incident": rec,
+            "observatory_record": convert_to_observatory_dict(rec),
+        }
+
+    # ------------------------------------------------------------------
     # Incidents CRUD
     # ------------------------------------------------------------------
 
@@ -1215,6 +1400,28 @@ class ObservatoryService:
             expected_parent_revision_id=str(expected_parent) if expected_parent is not None else None,
             expected_record_sha256=str(expected_sha) if expected_sha is not None else None,
         )
+        now_env_ts = int(time.time())
+        obs_ts_int = ts_from_iso_utc(observed_at)
+        chain_id_val = _CHAIN_TO_ID.get(updated_incident.chain.lower(), 1)
+        self.store.save_evidence_envelope(
+            build_evidence_envelope(
+                evidence_id=claim_id,
+                source_type="external_claim",
+                source_reference=source,
+                chain_id=chain_id_val,
+                event_time=None,
+                observation_time=obs_ts_int,
+                publication_time=None,
+                acquisition_time=now_env_ts,
+                payload=claim_item.to_dict(),
+                verification_status="unreviewed",
+                uncertainty={
+                    "fact_type": fact_type,
+                    "publication_time_verified": False,
+                },
+                actor=actor,
+            )
+        )
         latest_rev = updated_incident.revisions[-1].to_dict() if updated_incident.revisions else None
 
         return {
@@ -1279,6 +1486,31 @@ class ObservatoryService:
             updated_incident,
             expected_parent_revision_id=str(expected_parent) if expected_parent is not None else None,
             expected_record_sha256=str(expected_sha) if expected_sha is not None else None,
+        )
+        env_src_type = (
+            "dual_accounting_report"
+            if kind in {"accounting_report", "dual_accounting"}
+            else "static_analysis"
+            if kind in {"static_scan_report", "watchdog_alert"}
+            else "public_disclosure"
+            if fact_type == "on_chain_fact"
+            else "external_claim"
+        )
+        self.store.save_evidence_envelope(
+            build_evidence_envelope(
+                evidence_id=ev_id,
+                source_type=env_src_type,
+                source_reference=source,
+                chain_id=_CHAIN_TO_ID.get(updated_incident.chain.lower(), 1),
+                event_time=None,
+                observation_time=ts_from_iso_utc(observed_at),
+                publication_time=None,
+                acquisition_time=int(time.time()),
+                payload=ev_item.to_dict(),
+                verification_status="unreviewed",
+                uncertainty={"fact_type": fact_type},
+                actor=actor,
+            )
         )
         brief = self._investigator.investigate(updated_incident)
 
@@ -1533,6 +1765,27 @@ class ObservatoryService:
             persisted, created_new = self.store.ingest_observation_for_incident(
                 obs_rec, candidate_record, alert=alert_rec
             )
+            self.store.save_evidence_envelope(
+                build_evidence_envelope(
+                    evidence_id=obs_id,
+                    source_type="static_analysis",
+                    source_reference=f"watchdog://deployment/{chain}/{contract_address}",
+                    chain_id=chain_id,
+                    event_time=block_timestamp if block_number > 0 else None,
+                    observation_time=int(time.time()),
+                    publication_time=None,
+                    acquisition_time=int(time.time()),
+                    payload=obs_rec.payload,
+                    verification_status="unreviewed",
+                    uncertainty={
+                        "unreviewed_heuristic_alert": True,
+                        "verification_mode": deep.verification_mode,
+                        "provenance": effective_provenance,
+                        "confirmed_malicious": False,
+                    },
+                    actor="backend.observatory_api",
+                )
+            )
             promoted_id = persisted.incident_id
             deduplicated = not created_new
             observation_count = len(self.store.list_observations(incident_id=promoted_id))
@@ -1737,6 +1990,25 @@ class ObservatoryService:
             )
             persisted, created_new = self.store.ingest_observation_for_incident(
                 obs_rec, candidate_record, alert=alert_rec
+            )
+            self.store.save_evidence_envelope(
+                build_evidence_envelope(
+                    evidence_id=obs_id,
+                    source_type="static_analysis",
+                    source_reference=f"scanner://source/{Path(filename).name}",
+                    chain_id=chain_id,
+                    event_time=None,
+                    observation_time=now_ts,
+                    publication_time=None,
+                    acquisition_time=now_ts,
+                    payload=obs_rec.payload,
+                    verification_status="unreviewed",
+                    uncertainty={
+                        "static_analysis_only": True,
+                        "provenance": effective_provenance,
+                    },
+                    actor="backend.observatory_api",
+                )
             )
             promoted_id = persisted.incident_id
             deduplicated = not created_new
@@ -2056,6 +2328,26 @@ class ObservatoryService:
                 },
             )
             persisted, created_new = self.store.ingest_observation_for_incident(obs_rec, candidate_record)
+            self.store.save_evidence_envelope(
+                build_evidence_envelope(
+                    evidence_id=obs_id,
+                    source_type="dual_accounting_report",
+                    source_reference=f"tracer://dual-accounting/{report_sha256[:16]}",
+                    chain_id=chain_id,
+                    event_time=min(timestamps) if timestamps else None,
+                    observation_time=int(time.time()),
+                    publication_time=None,
+                    acquisition_time=int(time.time()),
+                    payload=obs_rec.payload,
+                    verification_status="unreviewed",
+                    uncertainty={
+                        "coverage_status": coverage.status,
+                        "provenance": effective_provenance,
+                        "has_gaps": coverage.has_gaps,
+                    },
+                    actor="backend.observatory_api",
+                )
+            )
             promoted_id = persisted.incident_id
             deduplicated = not created_new
             observation_count = len(self.store.list_observations(incident_id=promoted_id))
@@ -2490,5 +2782,94 @@ def create_observatory_router(service: ObservatoryService | None = None):
     @router.get("/presets")
     def presets() -> dict[str, list[dict[str, Any]]]:
         return svc.get_presets()
+
+    # Phase 1: Durable Observation & Canonical Evidence Envelopes
+    @router.get("/observation/status")
+    def observation_status(chain: str | None = Query(None)) -> dict[str, Any]:
+        return svc.get_observation_status(chain=chain)
+
+    @router.get("/observation/coverage")
+    def observation_coverage(
+        chain: str | None = Query(None),
+        status: str | None = Query(None),
+        limit: int = Query(200, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        try:
+            return svc.get_observation_coverage(chain=chain, status=status, limit=limit)
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/observation/runs")
+    def observation_runs(
+        chain: str | None = Query(None),
+        limit: int = Query(100, ge=1, le=1000),
+    ) -> dict[str, Any]:
+        try:
+            return svc.get_observation_runs(chain=chain, limit=limit)
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/envelopes")
+    def list_envelopes(
+        source_type: str | None = Query(None),
+        verification_status: str | None = Query(None),
+        chain_id: int | None = Query(None),
+        limit: int = Query(100, ge=1, le=1000),
+    ) -> dict[str, Any]:
+        try:
+            return svc.list_envelopes(
+                source_type=source_type,
+                verification_status=verification_status,
+                chain_id=chain_id,
+                limit=limit,
+            )
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/envelopes/{evidence_id}")
+    def get_envelope(evidence_id: str) -> dict[str, Any]:
+        try:
+            return svc.get_envelope(evidence_id)
+        except IncidentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Phase 2: Documented Historical Incident Corpus (0 synthetic)
+    @router.get("/corpus/manifest")
+    def corpus_manifest(refresh: bool = Query(False)) -> dict[str, Any]:
+        return svc.get_corpus_manifest(refresh=refresh)
+
+    @router.get("/corpus/incidents")
+    def list_corpus_incidents(
+        tier: str | None = Query(None),
+        chain: str | None = Query(None),
+        vector: str | None = Query(None),
+        protocol_family: str | None = Query(None),
+        provenance: str | None = Query(None),
+        q: str | None = Query(None),
+        limit: int = Query(100, ge=1, le=500),
+    ) -> dict[str, Any]:
+        try:
+            return svc.list_corpus_incidents(
+                tier=tier,
+                chain=chain,
+                vector=vector,
+                protocol_family=protocol_family,
+                provenance=provenance,
+                q=q,
+                limit=limit,
+            )
+        except (ObservatoryValidationError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/corpus/incidents/{incident_id}")
+    def get_corpus_incident_detail(incident_id: str) -> dict[str, Any]:
+        try:
+            return svc.get_corpus_incident_detail(incident_id)
+        except IncidentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return router

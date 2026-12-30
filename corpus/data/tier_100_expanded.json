@@ -1,0 +1,3729 @@
+[
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-grim-2021",
+    "tier": "tier_100",
+    "protocol": "Grim Finance",
+    "protocol_family": "grim",
+    "title": "Grim Finance beforeDeposit Reentrancy Drain",
+    "chain": "fantom",
+    "chain_id": 250,
+    "attack_vectors": [
+      "reentrancy_callback"
+    ],
+    "event_chronology": {
+      "event_date": "2021-12-18",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Grim Finance (2021-12-18)",
+        "url": "https://rekt.news/grim-finance-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "30000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-grim-2021-r1",
+        "timestamp": "2021-12-18T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "a4a509f2bf70a8e1970575b1f5b1d32422ed979079675a2172bf26ded0afe378"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-vulcan-forged-2021",
+    "tier": "tier_100",
+    "protocol": "Vulcan Forged",
+    "protocol_family": "vulcan_forged",
+    "title": "Vulcan Forged MyForge Private-Key Compromise",
+    "chain": "polygon",
+    "chain_id": 137,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2021-12-13",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Vulcan Forged (2021-12-13)",
+        "url": "https://rekt.news/vulcan-forged-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "140000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-vulcan-forged-2021-r1",
+        "timestamp": "2021-12-13T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "4e0ea2f5be1d5a069980e5ce2bd3880d98314db2b749ac50fc4d979c102e57d8"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-bitmart-2021",
+    "tier": "tier_100",
+    "protocol": "BitMart",
+    "protocol_family": "bitmart",
+    "title": "BitMart Hot-Wallet Private-Key Compromise",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2021-12-04",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for BitMart (2021-12-04)",
+        "url": "https://rekt.news/bitmart-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "196000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-bitmart-2021-r1",
+        "timestamp": "2021-12-04T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "b7d63eca3ac2ef278b2e7aec882fd7d3a89bf327a13e067fa4f72a3ae070a9db"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-ascendex-2021",
+    "tier": "tier_100",
+    "protocol": "AscendEX",
+    "protocol_family": "ascendex",
+    "title": "AscendEX Multi-Chain Hot-Wallet Compromise",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2021-12-11",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for AscendEX (2021-12-11)",
+        "url": "https://rekt.news/ascendex-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "77700000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-ascendex-2021-r1",
+        "timestamp": "2021-12-11T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "90de0380c766c2bfd80f9cb4aab750668861307eedeb97270e8a24ae71d0282c"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-visor-2021",
+    "tier": "tier_100",
+    "protocol": "Visor Finance",
+    "protocol_family": "visor",
+    "title": "Visor Finance vVISR Reentrancy Mint Exploit",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "reentrancy_callback"
+    ],
+    "event_chronology": {
+      "event_date": "2021-12-21",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Visor Finance (2021-12-21)",
+        "url": "https://rekt.news/visor-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "8200000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-visor-2021-r1",
+        "timestamp": "2021-12-21T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "244e95eaef993f5b2dab83eda8fe93ee4bdf8f384061da1ae45d4284537f282c"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-uranium-2021",
+    "tier": "tier_100",
+    "protocol": "Uranium Finance",
+    "protocol_family": "uranium",
+    "title": "Uranium Finance Pair Constant-Product Scaling Bug",
+    "chain": "bsc",
+    "chain_id": 56,
+    "attack_vectors": [
+      "accounting_share_inflation"
+    ],
+    "event_chronology": {
+      "event_date": "2021-04-28",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Uranium Finance (2021-04-28)",
+        "url": "https://rekt.news/uranium-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "50000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-uranium-2021-r1",
+        "timestamp": "2021-04-28T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "9af4a551f3c716a41fe53c69710751f0378bd641e467f98483028267908eda24"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-pancakebunny-2021",
+    "tier": "tier_100",
+    "protocol": "PancakeBunny",
+    "protocol_family": "pancakebunny",
+    "title": "PancakeBunny Flash-Loan Mint Oracle Manipulation",
+    "chain": "bsc",
+    "chain_id": 56,
+    "attack_vectors": [
+      "flash_loan_manipulation",
+      "oracle_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2021-05-19",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for PancakeBunny (2021-05-19)",
+        "url": "https://rekt.news/pancakebunny-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "45000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-pancakebunny-2021-r1",
+        "timestamp": "2021-05-19T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "85ac4b73f8835677f1496dee3b9a7e7c3831e6a362f378547369f14c87d9dd1b"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-venus-2021",
+    "tier": "tier_100",
+    "protocol": "Venus Protocol",
+    "protocol_family": "venus",
+    "title": "Venus XVS Spot-Price Liquidation Bad Debt",
+    "chain": "bsc",
+    "chain_id": 56,
+    "attack_vectors": [
+      "oracle_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2021-05-18",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Venus Protocol (2021-05-18)",
+        "url": "https://rekt.news/venus-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "100000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-venus-2021-r1",
+        "timestamp": "2021-05-18T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "8b9c732e08525666f5491ce74c3fcb7a1d46f4a447506ce36aff41d3eed09e6b"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-easyfi-2021",
+    "tier": "tier_100",
+    "protocol": "EasyFi",
+    "protocol_family": "easyfi",
+    "title": "EasyFi Admin Mnemonic Compromise Drain",
+    "chain": "polygon",
+    "chain_id": 137,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2021-04-19",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for EasyFi (2021-04-19)",
+        "url": "https://rekt.news/easyfi-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "59000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-easyfi-2021-r1",
+        "timestamp": "2021-04-19T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "9a196af9a87ce1711c59da1f21fb52011c9fbc647f4d46d0ec7836cbe9d577ef"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-indexed-2021",
+    "tier": "tier_100",
+    "protocol": "Indexed Finance",
+    "protocol_family": "indexed",
+    "title": "Indexed Finance Pool Re-Indexing Oracle Manipulation",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "oracle_manipulation",
+      "flash_loan_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2021-10-14",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Indexed Finance (2021-10-14)",
+        "url": "https://rekt.news/indexed-finance-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "16000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-indexed-2021-r1",
+        "timestamp": "2021-10-14T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "32204196f7ff19c904e6e647620f6a851512b8754df9a4458004f69e9a410642"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-monox-2021",
+    "tier": "tier_100",
+    "protocol": "MonoX",
+    "protocol_family": "monox",
+    "title": "MonoX Self-Swap MONO Price Manipulation Drain",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "oracle_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2021-11-30",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for MonoX (2021-11-30)",
+        "url": "https://rekt.news/monox-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "31000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-monox-2021-r1",
+        "timestamp": "2021-11-30T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "f57e848d45a4f1d61867ddeca3d9a2b9400071a6762cd5fe61d09bfe42422202"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-templedao-2022",
+    "tier": "tier_100",
+    "protocol": "TempleDAO",
+    "protocol_family": "templedao",
+    "title": "TempleDAO StaxLPStaking Missing Access Control",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2022-10-11",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for TempleDAO (2022-10-11)",
+        "url": "https://rekt.news/templedao-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "2300000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-templedao-2022-r1",
+        "timestamp": "2022-10-11T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "2223ce6283c93ef3a42265a30981802d5b25da2b83400eb315e28a15904bfd87"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-inverse-jun-2022",
+    "tier": "tier_100",
+    "protocol": "Inverse Finance",
+    "protocol_family": "inverse",
+    "title": "Inverse Finance DOLA/WBTC Flash-Loan Oracle Drain",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "oracle_manipulation",
+      "flash_loan_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2022-06-16",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Inverse Finance (2022-06-16)",
+        "url": "https://rekt.news/inverse-finance-rekt-2/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "1200000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-inverse-jun-2022-r1",
+        "timestamp": "2022-06-16T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "b434cfce0ab9b40b5ab1c175136239d4c5299ce7af006ae645b913bb18dea278"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-deus-may-2022",
+    "tier": "tier_100",
+    "protocol": "Deus Finance",
+    "protocol_family": "deus",
+    "title": "Deus Finance DEI Flash-Loan Oracle Drain",
+    "chain": "fantom",
+    "chain_id": 250,
+    "attack_vectors": [
+      "oracle_manipulation",
+      "flash_loan_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2022-04-28",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Deus Finance (2022-04-28)",
+        "url": "https://rekt.news/deus-finance-rekt-2/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "13400000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-deus-may-2022-r1",
+        "timestamp": "2022-04-28T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "cc14065ec089e932d7db6e486527b463bc7eff1333bba39102c343151b171e71"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-elrond-maiar-2022",
+    "tier": "tier_100",
+    "protocol": "Maiar DEX",
+    "protocol_family": "elrond",
+    "title": "Elrond Maiar DEX Bridge/EGLD Mint Exploit",
+    "chain": "multiversx",
+    "chain_id": "multiversx",
+    "attack_vectors": [
+      "unknown_anomalous_behavior"
+    ],
+    "event_chronology": {
+      "event_date": "2022-06-05",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Maiar DEX (2022-06-05)",
+        "url": "https://www.slowmist.com/report/2022-Blockchain-Security-and-AML-Analysis-Annual-Report%28EN%29.pdf",
+        "source_kind": "news_summary",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "113000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "full",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'full'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_amount_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-elrond-maiar-2022-r1",
+        "timestamp": "2022-06-05T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "bbbbcda7b678e8b7563d245d4062a2aaa5792fa67d46afdd884b3a6b506976ac"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-transit-swap-2022",
+    "tier": "tier_100",
+    "protocol": "Transit Swap",
+    "protocol_family": "transit_swap",
+    "title": "Transit Swap Arbitrary External Call Approval Drain",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "approval_delegate_drain"
+    ],
+    "event_chronology": {
+      "event_date": "2022-10-01",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Transit Swap (2022-10-01)",
+        "url": "https://rekt.news/transit-swap-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "21000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "partial",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'partial'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_amount_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-transit-swap-2022-r1",
+        "timestamp": "2022-10-01T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "0121ded1acd794ee523da1246f81343da68e70258390f7be540361e767fc1b2b"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-team-finance-2022",
+    "tier": "tier_100",
+    "protocol": "Team Finance",
+    "protocol_family": "team_finance",
+    "title": "Team Finance Uniswap v2-to-v3 Migration Exploit",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "accounting_share_inflation"
+    ],
+    "event_chronology": {
+      "event_date": "2022-10-27",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Team Finance (2022-10-27)",
+        "url": "https://rekt.news/team-finance-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "15800000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "partial",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'partial'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_amount_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-team-finance-2022-r1",
+        "timestamp": "2022-10-27T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "cc4cf0514351b120cf6ac02ab32bc1bc05981f53b102dfbe10cb2df27bfebe32"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-ankr-2022",
+    "tier": "tier_100",
+    "protocol": "Ankr",
+    "protocol_family": "ankr",
+    "title": "Ankr aBNBc Deployer Key Compromise Infinite Mint",
+    "chain": "bsc",
+    "chain_id": 56,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2022-12-02",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Ankr (2022-12-02)",
+        "url": "https://rekt.news/ankr-helio-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "5000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-ankr-2022-r1",
+        "timestamp": "2022-12-02T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "5efeedd7854aa457c12389abece5a3fd97a011e637d4d12969ca4e81fa5e510d"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-helio-2022",
+    "tier": "tier_100",
+    "protocol": "Helio Protocol",
+    "protocol_family": "helio",
+    "title": "Helio Protocol Stale aBNBc Oracle Liquidation Drain",
+    "chain": "bsc",
+    "chain_id": 56,
+    "attack_vectors": [
+      "oracle_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2022-12-02",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Helio Protocol (2022-12-02)",
+        "url": "https://rekt.news/ankr-helio-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "15000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-helio-2022-r1",
+        "timestamp": "2022-12-02T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "86234f2e8e0c316b4009b28ff95ce805bf15f36e9299845a82cb62adecf11945"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-sentiment-2023",
+    "tier": "tier_100",
+    "protocol": "Sentiment",
+    "protocol_family": "sentiment",
+    "title": "Sentiment Balancer Read-Only Reentrancy Drain",
+    "chain": "arbitrum",
+    "chain_id": 42161,
+    "attack_vectors": [
+      "reentrancy_callback"
+    ],
+    "event_chronology": {
+      "event_date": "2023-04-04",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Sentiment (2023-04-04)",
+        "url": "https://rekt.news/sentiment-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "1000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "partial",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'partial'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_amount_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-sentiment-2023-r1",
+        "timestamp": "2023-04-04T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "58d8907a0ad3124fcb1b9bdcc5459b49d0d8097913c489bdbd70e33117944528"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-hundred-2023",
+    "tier": "tier_100",
+    "protocol": "Hundred Finance",
+    "protocol_family": "hundred",
+    "title": "Hundred Finance Compound v2 Empty-Market Share Inflation",
+    "chain": "optimism",
+    "chain_id": 10,
+    "attack_vectors": [
+      "accounting_share_inflation",
+      "flash_loan_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2023-04-15",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Hundred Finance (2023-04-15)",
+        "url": "https://rekt.news/hundred-finance-rekt-2/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "7400000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-hundred-2023-r1",
+        "timestamp": "2023-04-15T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "302d2d5d732a34af4d44cc42b6622e395eef1b6ccdf847e4f2136b8a31153a21"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-jimbo-2023",
+    "tier": "tier_100",
+    "protocol": "Jimbo Protocol",
+    "protocol_family": "jimbo",
+    "title": "Jimbo Protocol Liquidity Slippage Price Manipulation",
+    "chain": "arbitrum",
+    "chain_id": 42161,
+    "attack_vectors": [
+      "oracle_manipulation",
+      "flash_loan_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2023-05-28",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Jimbo Protocol (2023-05-28)",
+        "url": "https://rekt.news/jimbo-protocol-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "7500000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-jimbo-2023-r1",
+        "timestamp": "2023-05-28T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "d253aa94787ac4336b4fe772116a8a998f9ddad585378e3ee9716f6438c3e8eb"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-conic-2023",
+    "tier": "tier_100",
+    "protocol": "Conic Finance",
+    "protocol_family": "conic",
+    "title": "Conic Finance ETH Omnipool Read-Only Reentrancy",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "reentrancy_callback"
+    ],
+    "event_chronology": {
+      "event_date": "2023-07-21",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Conic Finance (2023-07-21)",
+        "url": "https://rekt.news/conic-finance-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "3260000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-conic-2023-r1",
+        "timestamp": "2023-07-21T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "79cbc19ead2acb71d37e72b7944daf02670109efe9ba0605e05220d21cdea32d"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-eralend-2023",
+    "tier": "tier_100",
+    "protocol": "EraLend",
+    "protocol_family": "eralend",
+    "title": "EraLend SyncSwap Read-Only Reentrancy Drain",
+    "chain": "zksync",
+    "chain_id": 324,
+    "attack_vectors": [
+      "reentrancy_callback",
+      "oracle_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2023-07-25",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for EraLend (2023-07-25)",
+        "url": "https://rekt.news/eralend-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "3400000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-eralend-2023-r1",
+        "timestamp": "2023-07-25T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "17b2570d69d8a1687dc5f7d7a86e043a75c3326af0870171768717d3b2785174"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-exactly-2023",
+    "tier": "tier_100",
+    "protocol": "Exactly Protocol",
+    "protocol_family": "exactly",
+    "title": "Exactly Protocol DebtManager Market Validation Bypass",
+    "chain": "optimism",
+    "chain_id": 10,
+    "attack_vectors": [
+      "access_control_hijack",
+      "approval_delegate_drain"
+    ],
+    "event_chronology": {
+      "event_date": "2023-08-18",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Exactly Protocol (2023-08-18)",
+        "url": "https://rekt.news/exactly-protocol-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "7300000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-exactly-2023-r1",
+        "timestamp": "2023-08-18T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "23337a3961c521843cfc2cd858f470f6e925e5068b7de341ea80fa566857f881"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-stars-arena-2023",
+    "tier": "tier_100",
+    "protocol": "Stars Arena",
+    "protocol_family": "stars_arena",
+    "title": "Stars Arena Share-Price Reentrancy Drain",
+    "chain": "avalanche",
+    "chain_id": 43114,
+    "attack_vectors": [
+      "reentrancy_callback"
+    ],
+    "event_chronology": {
+      "event_date": "2023-10-07",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Stars Arena (2023-10-07)",
+        "url": "https://rekt.news/stars-arena-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "2900000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "partial",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'partial'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_amount_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-stars-arena-2023-r1",
+        "timestamp": "2023-10-07T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "ebe24c1192567d5cdc2674a762d1d09ef90d04b7e3b881582c0e8bdb4c52c871"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-prisma-2024",
+    "tier": "tier_100",
+    "protocol": "Prisma Finance",
+    "protocol_family": "prisma",
+    "title": "Prisma Finance MigrateTroveZap Approval Drain",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "approval_delegate_drain",
+      "flash_loan_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2024-03-28",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Prisma Finance (2024-03-28)",
+        "url": "https://rekt.news/prisma-finance-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "11600000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "unknown",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'unknown'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_status_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-prisma-2024-r1",
+        "timestamp": "2024-03-28T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "cf1773d5b6bccb17e838b9d1f9186ff6c6d9cab8cb879d5742fdb1336655f5aa"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-socket-2024",
+    "tier": "tier_100",
+    "protocol": "Socket Bungee",
+    "protocol_family": "socket",
+    "title": "Socket Gateway Arbitrary Route Call Approval Drain",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "approval_delegate_drain"
+    ],
+    "event_chronology": {
+      "event_date": "2024-01-16",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Socket Bungee (2024-01-16)",
+        "url": "https://rekt.news/socket-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "3300000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "partial",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'partial'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_amount_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-socket-2024-r1",
+        "timestamp": "2024-01-16T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "ef474ee4ab501375f32f4b38235e6bdb7d5a41f4ec7fa816a41868cf75547de1"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-fixedfloat-2024",
+    "tier": "tier_100",
+    "protocol": "FixedFloat",
+    "protocol_family": "fixedfloat",
+    "title": "FixedFloat Hot-Wallet Access Compromise",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2024-02-18",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for FixedFloat (2024-02-18)",
+        "url": "https://rekt.news/fixedfloat-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "26000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-fixedfloat-2024-r1",
+        "timestamp": "2024-02-18T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "1e545a2b18dcce9df291e927993675e8ba31d3202e2708a7d403ab8dbde8c42b"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-playdapp-2024",
+    "tier": "tier_100",
+    "protocol": "PlayDapp",
+    "protocol_family": "playdapp",
+    "title": "PlayDapp Unauthorized Minter Key Compromise",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2024-02-09",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for PlayDapp (2024-02-09)",
+        "url": "https://rekt.news/playdapp-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "32000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-playdapp-2024-r1",
+        "timestamp": "2024-02-09T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "e1ae47281ef33b3818a7e69f53f3b55a8c280835fa410ab03a6930ae400e4a7d"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-seneca-2024",
+    "tier": "tier_100",
+    "protocol": "Seneca",
+    "protocol_family": "seneca",
+    "title": "Seneca Chamber Arbitrary External Call Approval Drain",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "approval_delegate_drain"
+    ],
+    "event_chronology": {
+      "event_date": "2024-02-28",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Seneca (2024-02-28)",
+        "url": "https://rekt.news/seneca-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "6500000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "partial",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'partial'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_amount_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-seneca-2024-r1",
+        "timestamp": "2024-02-28T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "08a741543a4c05a730db89a7ec9052dd418b1e741e594344423af728fa2e4912"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-munchables-2024",
+    "tier": "tier_100",
+    "protocol": "Munchables",
+    "protocol_family": "munchables",
+    "title": "Munchables Rogue Developer Lock-Duration Manipulation",
+    "chain": "blast",
+    "chain_id": 81457,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2024-03-26",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Munchables (2024-03-26)",
+        "url": "https://rekt.news/munchables-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "62500000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "full",
+      "recovered_usd_exact": "62500000.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'full'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-munchables-2024-r1",
+        "timestamp": "2024-03-26T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "26ffb95d6762f4ed3dcdeae519c1d715656c3c860749f01807f554bafd9dade7"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-sonne-2024",
+    "tier": "tier_100",
+    "protocol": "Sonne Finance",
+    "protocol_family": "sonne",
+    "title": "Sonne Finance Compound v2 First-Depositor Donation Attack",
+    "chain": "optimism",
+    "chain_id": 10,
+    "attack_vectors": [
+      "accounting_share_inflation",
+      "flash_loan_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2024-05-14",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Sonne Finance (2024-05-14)",
+        "url": "https://rekt.news/sonne-finance-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "20000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-sonne-2024-r1",
+        "timestamp": "2024-05-14T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "f11255fd2333acffadbe3939fafb4e19fa267484930599bfa6a0bd05793bc6bd"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-uwu-lend-2024",
+    "tier": "tier_100",
+    "protocol": "UwU Lend",
+    "protocol_family": "uwu_lend",
+    "title": "UwU Lend sUSDe Oracle Price Manipulation",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "oracle_manipulation",
+      "flash_loan_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2024-06-10",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for UwU Lend (2024-06-10)",
+        "url": "https://rekt.news/uwu-lend-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "19300000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-uwu-lend-2024-r1",
+        "timestamp": "2024-06-10T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "2c0c34681825cf8a195468379fc2fdcde87a12ee2bab4ea49955fbb1f3ec2f3c"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-holograph-2024",
+    "tier": "tier_100",
+    "protocol": "Holograph",
+    "protocol_family": "holograph",
+    "title": "Holograph Cross-Chain HLG Operator Access Exploit",
+    "chain": "polygon",
+    "chain_id": 137,
+    "attack_vectors": [
+      "access_control_hijack",
+      "bridge_validator_compromise"
+    ],
+    "event_chronology": {
+      "event_date": "2024-06-13",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Holograph (2024-06-13)",
+        "url": "https://rekt.news/holograph-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "14400000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-holograph-2024-r1",
+        "timestamp": "2024-06-13T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "8cf3daf9b627dd010eb669b71261a420ac041b3385dff299e8aaa000993ac8e5"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-velocore-2024",
+    "tier": "tier_100",
+    "protocol": "Velocore",
+    "protocol_family": "velocore",
+    "title": "Velocore ConstantProductPool Fee Overflow Drain",
+    "chain": "linea",
+    "chain_id": 59144,
+    "attack_vectors": [
+      "accounting_share_inflation"
+    ],
+    "event_chronology": {
+      "event_date": "2024-06-02",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Velocore (2024-06-02)",
+        "url": "https://rekt.news/velocore-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "6800000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-velocore-2024-r1",
+        "timestamp": "2024-06-02T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "892567fee55f0762f14fdcbbe482098fc65e6e1f81ac0bf59dd69f0b1c1dc3a4"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-rho-markets-2024",
+    "tier": "tier_100",
+    "protocol": "Rho Markets",
+    "protocol_family": "rho_markets",
+    "title": "Rho Markets Stale Oracle Price Arbitrage",
+    "chain": "scroll",
+    "chain_id": 534352,
+    "attack_vectors": [
+      "oracle_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2024-07-19",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Rho Markets (2024-07-19)",
+        "url": "https://rekt.news/rho-markets-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "7600000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "full",
+      "recovered_usd_exact": "7600000.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'full'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-rho-markets-2024-r1",
+        "timestamp": "2024-07-19T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "f25bba79d97418d5c4b2a82f6f80220505202163c56035a8e48a3c81001615ca"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-lifi-2024",
+    "tier": "tier_100",
+    "protocol": "LI.FI",
+    "protocol_family": "lifi",
+    "title": "LI.FI GasZipFacet Arbitrary Call Approval Drain",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "approval_delegate_drain"
+    ],
+    "event_chronology": {
+      "event_date": "2024-07-16",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for LI.FI (2024-07-16)",
+        "url": "https://rekt.news/lifi-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "11600000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-lifi-2024-r1",
+        "timestamp": "2024-07-16T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "935420265e4ec908c4be2b4b98eb8396d4a348e66e3762a280f259d7a0452104"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-indodax-2024",
+    "tier": "tier_100",
+    "protocol": "Indodax",
+    "protocol_family": "indodax",
+    "title": "Indodax Exchange Hot-Wallet Key Compromise",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2024-09-11",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Indodax (2024-09-11)",
+        "url": "https://rekt.news/indodax-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "22000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "unknown",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'unknown'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_status_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-indodax-2024-r1",
+        "timestamp": "2024-09-11T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "1f1afd5e419817fa842339e51b7fea0e3aae481b7fcc0f3b9ccad5859314528b"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-bingx-2024",
+    "tier": "tier_100",
+    "protocol": "BingX",
+    "protocol_family": "bingx",
+    "title": "BingX Exchange Multi-Chain Hot-Wallet Drain",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2024-09-20",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for BingX (2024-09-20)",
+        "url": "https://rekt.news/bingx-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "43000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "unknown",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'unknown'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_status_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-bingx-2024-r1",
+        "timestamp": "2024-09-20T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "b36bef36d3379ae3a8922db695fc01f9e52b6fce20085222da4842dfe2543058"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-deltaprime-2024",
+    "tier": "tier_100",
+    "protocol": "DeltaPrime",
+    "protocol_family": "deltaprime",
+    "title": "DeltaPrime Admin Key Compromise Proxy Upgrade Drain",
+    "chain": "arbitrum",
+    "chain_id": 42161,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2024-09-16",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for DeltaPrime (2024-09-16)",
+        "url": "https://rekt.news/deltaprime-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "6000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-deltaprime-2024-r1",
+        "timestamp": "2024-09-16T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "ffa9e3a081402c0c2dcdb49bcb47052f859211b8dfd7296dc685edd5fb228c14"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-thala-2024",
+    "tier": "tier_100",
+    "protocol": "Thala Labs",
+    "protocol_family": "thala",
+    "title": "Thala v1 Farming Contract Reentrancy/Accounting Drain",
+    "chain": "aptos",
+    "chain_id": "aptos",
+    "attack_vectors": [
+      "accounting_share_inflation"
+    ],
+    "event_chronology": {
+      "event_date": "2024-11-15",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Thala Labs (2024-11-15)",
+        "url": "https://rekt.news/thala-labs-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "25500000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "full",
+      "recovered_usd_exact": "25500000.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'full'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-thala-2024-r1",
+        "timestamp": "2024-11-15T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "f07d759da943c412a294f1596ab7933f66a2f631d91639ec67a03ebad9e0e13a"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-polter-2024",
+    "tier": "tier_100",
+    "protocol": "Polter Finance",
+    "protocol_family": "polter",
+    "title": "Polter Finance BOO Spot-Oracle Flash-Loan Drain",
+    "chain": "fantom",
+    "chain_id": 250,
+    "attack_vectors": [
+      "oracle_manipulation",
+      "flash_loan_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2024-11-16",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Polter Finance (2024-11-16)",
+        "url": "https://rekt.news/polter-finance-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "12000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-polter-2024-r1",
+        "timestamp": "2024-11-16T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "0902c3c8b5999ae6313097dc1ed710fa7608ac7abd1dfc5d4db932f73ab3f684"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-dexx-2024",
+    "tier": "tier_100",
+    "protocol": "DEXX",
+    "protocol_family": "dexx",
+    "title": "DEXX Trading Bot Custody Private-Key Leakage",
+    "chain": "solana",
+    "chain_id": "solana",
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2024-11-16",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for DEXX (2024-11-16)",
+        "url": "https://rekt.news/dexx-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "30000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "none",
+      "recovered_usd_exact": "0.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'none'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-dexx-2024-r1",
+        "timestamp": "2024-11-16T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "eff9c76b1d811ab7a2ac94aef0772b7ab9c965bb8c23c298f3fb79e0cd9e45e4"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-infini-2025",
+    "tier": "tier_100",
+    "protocol": "Infini",
+    "protocol_family": "infini",
+    "title": "Infini Stablecoin Neobank Rogue Admin Key Drain",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2025-02-24",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Infini (2025-02-24)",
+        "url": "https://rekt.news/infini-rekt/",
+        "source_kind": "rekt_article",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "49500000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "unknown",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'unknown'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_status_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-infini-2025-r1",
+        "timestamp": "2025-02-24T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "0e4c775743c9b131a3e83b2f3cd11acd76a0057e39c3a641f322a43a5830f365"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-zklend-2025",
+    "tier": "tier_100",
+    "protocol": "zkLend",
+    "protocol_family": "zklend",
+    "title": "zkLend Starknet Integer Rounding Accumulator Inflation",
+    "chain": "starknet",
+    "chain_id": "starknet",
+    "attack_vectors": [
+      "accounting_share_inflation"
+    ],
+    "event_chronology": {
+      "event_date": "2025-02-11",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for zkLend (2025-02-11)",
+        "url": "https://defillama.com/protocol/zklend",
+        "source_kind": "news_summary",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "9570000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "partial",
+      "recovered_usd_exact": "3200000.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'partial'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-zklend-2025-r1",
+        "timestamp": "2025-02-11T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "2148354c2f09a2b70d45699b8658487bb936333033eeb62c40c5e5a76a872d7b"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-kiloex-2025",
+    "tier": "tier_100",
+    "protocol": "KiloEx",
+    "protocol_family": "kiloex",
+    "title": "KiloEx Vault Price Oracle Manipulation Drain",
+    "chain": "bsc",
+    "chain_id": 56,
+    "attack_vectors": [
+      "oracle_manipulation"
+    ],
+    "event_chronology": {
+      "event_date": "2025-04-14",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for KiloEx (2025-04-14)",
+        "url": "https://chainvestigate.com/en/kiloex-hack-analysis/",
+        "source_kind": "news_summary",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "7500000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "full",
+      "recovered_usd_exact": "7500000.00",
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'full'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-kiloex-2025-r1",
+        "timestamp": "2025-04-14T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "899b01ea519c71d1bfc65aeda4b2d6fa84e398ca897c4aa966144aec99d99dbd"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-cork-2025",
+    "tier": "tier_100",
+    "protocol": "Cork Protocol",
+    "protocol_family": "cork",
+    "title": "Cork Protocol Depeg-Swap Hook Accounting Exploit",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "unknown_anomalous_behavior"
+    ],
+    "event_chronology": {
+      "event_date": "2025-05-28",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Cork Protocol (2025-05-28)",
+        "url": "https://slowmist.medium.com/slowmist-monthly-security-report-may-estimated-losses-at-266-million-347917804a51",
+        "source_kind": "news_summary",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "12000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "unknown",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'unknown'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_status_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-cork-2025-r1",
+        "timestamp": "2025-05-28T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "f18f21f8c51a23183efd84c031c6d055e497c6645faaa2a6faff3755c852421d"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-resupply-2025",
+    "tier": "tier_100",
+    "protocol": "Resupply",
+    "protocol_family": "resupply",
+    "title": "Resupply Newly Deployed cvcrvUSD Vault ERC-4626 Donation",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "accounting_share_inflation"
+    ],
+    "event_chronology": {
+      "event_date": "2025-06-25",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for Resupply (2025-06-25)",
+        "url": "https://defillama.com/protocol/resupply",
+        "source_kind": "news_summary",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "9600000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "unknown",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'unknown'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_status_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-resupply-2025-r1",
+        "timestamp": "2025-06-25T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "09de8b828f6a2cec0096897f8d89946db4b975284da68183b58ed26d131e2774"
+  },
+  {
+    "schema_version": "historical-incident/1",
+    "incident_id": "hist-upcx-2025",
+    "tier": "tier_100",
+    "protocol": "UPCX",
+    "protocol_family": "upcx",
+    "title": "UPCX ProxyAdmin Unauthorized Upgrade & Drain",
+    "chain": "ethereum",
+    "chain_id": 1,
+    "attack_vectors": [
+      "access_control_hijack"
+    ],
+    "event_chronology": {
+      "event_date": "2025-04-01",
+      "event_time": null,
+      "observation_time": null,
+      "earliest_verifiable_disclosure_time": null
+    },
+    "primary_references": [
+      {
+        "ref_id": "ref-1",
+        "title": "Public retrospective reference for UPCX (2025-04-01)",
+        "url": "https://www.binance.com/en/square/post/23828410706881",
+        "source_kind": "news_summary",
+        "publication_time": null,
+        "is_retrospective": true
+      }
+    ],
+    "confirmed_blockchain_evidence": [],
+    "original_reported_claims": [
+      {
+        "amount_usd_exact": "70000000.00",
+        "basis": "gross_reported_estimate",
+        "source_ref": "ref-1",
+        "reported_at": null,
+        "uncertainty_note": "Approximate gross USD valuation reported at or near incident date; independent on-chain accounting reconciliation has not been completed in this corpus."
+      }
+    ],
+    "independently_reconciled_amounts": {
+      "confirmed_loss_usd_exact": null,
+      "native_amounts": [],
+      "reconciled_at": null,
+      "reconciliation_method": null,
+      "source_ref": null,
+      "notes": "Pending independent on-chain accounting reconciliation."
+    },
+    "recovery_info": {
+      "status": "unknown",
+      "recovered_usd_exact": null,
+      "recovery_time": null,
+      "notes": "Recovery status recorded as 'unknown'; pending independent on-chain verification."
+    },
+    "evidence_gaps": [
+      "event_time_unverified",
+      "observation_time_unverified",
+      "earliest_verifiable_disclosure_time_unverified",
+      "contemporaneous_disclosure_missing",
+      "independent_onchain_reconciliation_pending",
+      "onchain_evidence_unpinned",
+      "recovery_status_unverified"
+    ],
+    "revisions": [
+      {
+        "revision_id": "hist-upcx-2025-r1",
+        "timestamp": "2025-04-01T00:00:00Z",
+        "reason": "Initial historical corpus entry from public incident disclosure.",
+        "changes": {
+          "stage": "initial_catalog",
+          "reconciled": false
+        }
+      }
+    ],
+    "provenance": "historical_reconstruction",
+    "content_sha256": "97927e90f9c368641f9ba350022b99cc7608b8d9e2613cc03eec6abbb4250e5d"
+  }
+]
