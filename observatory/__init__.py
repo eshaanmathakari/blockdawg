@@ -18,6 +18,18 @@ from observatory.evidence_envelope import (
     verify_envelope_integrity,
 )
 from observatory.observer import DurableObserver
+from observatory.time_machine import (
+    DEFAULT_INTERVAL_OFFSETS,
+    DIFF_SCHEMA_VERSION,
+    TIME_MACHINE_SCHEMA_VERSION,
+    SnapshotDiff,
+    TimeMachineSnapshot,
+    compare_snapshots,
+    extract_item_timestamps,
+    generate_interval_snapshots,
+    is_evidence_visible_at,
+    replay_at,
+)
 from observatory.defense_engine import (
     CATEGORIES,
     DEFENSE_PLAYBOOK_VERSION,

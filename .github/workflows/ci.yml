@@ -45,6 +45,15 @@ jobs:
       - name: Validate historical incident corpus
         run: python -B -S -m corpus.cli validate
 
+      - name: Run benchmark unit tests
+        run: python -B -S -m unittest discover -s benchmark -p 'test_*.py'
+
+      - name: Verify blind benchmark manifest
+        run: python -B -S -m benchmark.cli verify-manifest
+
+      - name: Run investigators unit tests
+        run: python -B -S -m unittest discover -s investigators -p 'test_*.py'
+
       - name: Run backend unit tests
         run: python -B -m unittest discover -s backend -p 'test_*.py'
 

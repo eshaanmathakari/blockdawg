@@ -31,9 +31,11 @@ import uuid
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _TRACER_DIR = _REPO_ROOT / "tracer"
-for _p in (str(_REPO_ROOT), str(_TRACER_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if str(_TRACER_DIR) not in sys.path:
+    sys.path.append(str(_TRACER_DIR))
+if str(_REPO_ROOT) in sys.path:
+    sys.path.remove(str(_REPO_ROOT))
+sys.path.insert(0, str(_REPO_ROOT))
 
 from observatory import (  # noqa: E402
     COVERAGE_STATUSES,
@@ -91,6 +93,34 @@ from corpus.loader import (  # noqa: E402
     load_manifest as load_corpus_manifest,
 )
 from corpus.validator import validate_corpus  # noqa: E402
+from observatory.time_machine import (  # noqa: E402
+    compare_snapshots,
+    generate_interval_snapshots,
+    replay_at,
+)
+from benchmark.partitions import (  # noqa: E402
+    load_benchmark_manifest,
+    verify_benchmark_manifest,
+)
+from benchmark.runner import run_benchmark  # noqa: E402
+from benchmark.scorecard import (  # noqa: E402
+    BenchmarkCaseInput,
+    DeterministicBaselineAdapter,
+    InvestigatorPrediction,
+    PredictedAttribution,
+    PredictedClaim,
+)
+from investigators.ablation import run_ablation  # noqa: E402
+from investigators.combined import CombinedGraphAccountingInvestigator  # noqa: E402
+from investigators.deterministic import DeterministicInvestigator  # noqa: E402
+from investigators.graph_assisted import TemporalGraphInvestigator  # noqa: E402
+from investigators.local_llm import (  # noqa: E402
+    LocalHTTPAdapter,
+    LocalLLMInvestigator,
+    MLXLocalAdapter,
+    OfflineExtractiveFallbackAdapter,
+)
+from investigators.retrieval import RetrievalOnlyInvestigator  # noqa: E402
 from scanner.detectors import scan_source_string  # noqa: E402
 from scanner.holdout_benchmark import (  # noqa: E402
     STATIC_ANALYSIS_LIMITATIONS,
@@ -1062,6 +1092,322 @@ class ObservatoryService:
             "incident": rec,
             "observatory_record": convert_to_observatory_dict(rec),
         }
+
+    # ------------------------------------------------------------------
+    # Phase 3: Blockchain Time Machine
+    # ------------------------------------------------------------------
+
+    def _resolve_incident_or_corpus(self, incident_id: str) -> IncidentRecord | dict[str, Any]:
+        _validate_incident_id(incident_id)
+        try:
+            return self.store.get_incident(incident_id)
+        except IncidentNotFoundError:
+            rec = get_corpus_incident(incident_id)
+            if rec is None:
+                raise IncidentNotFoundError(f"Incident not found in store or corpus: {incident_id}")
+            return rec
+
+    def _all_similarity_candidates(self, target: IncidentRecord | dict[str, Any]) -> list[IncidentRecord | dict[str, Any]]:
+        if isinstance(target, IncidentRecord):
+            return self.store.list_incidents()
+        return load_corpus()
+
+    def get_time_machine_snapshots(self, incident_id: str) -> dict[str, Any]:
+        target = self._resolve_incident_or_corpus(incident_id)
+        candidates = self._all_similarity_candidates(target)
+        snaps = generate_interval_snapshots(target, corpus_incidents=candidates)
+        return {
+            "incident_id": incident_id,
+            "count": len(snaps),
+            "snapshots": [s.to_dict() for s in snaps],
+        }
+
+    def get_time_machine_replay(self, incident_id: str, *, cutoff_ts: int) -> dict[str, Any]:
+        target = self._resolve_incident_or_corpus(incident_id)
+        candidates = self._all_similarity_candidates(target)
+        snap = replay_at(target, int(cutoff_ts), corpus_incidents=candidates)
+        return snap.to_dict()
+
+    def get_time_machine_compare(
+        self,
+        incident_id: str,
+        *,
+        from_ts: int,
+        to_ts: int,
+    ) -> dict[str, Any]:
+        target = self._resolve_incident_or_corpus(incident_id)
+        candidates = self._all_similarity_candidates(target)
+        snap_a = replay_at(target, int(from_ts), corpus_incidents=candidates)
+        snap_b = replay_at(target, int(to_ts), corpus_incidents=candidates)
+        diff = compare_snapshots(snap_a, snap_b)
+        return {
+            "from_snapshot": snap_a.to_dict(),
+            "to_snapshot": snap_b.to_dict(),
+            "diff": diff.to_dict(),
+        }
+
+    # ------------------------------------------------------------------
+    # Phase 4: Blind Investigation Benchmark Arena
+    # ------------------------------------------------------------------
+
+    def get_arena_manifest(self, *, refresh: bool = False) -> dict[str, Any]:
+        manifest = load_benchmark_manifest()
+        with self._bench_lock:
+            cached = getattr(self, "_arena_verify_cache", None)
+            if cached is None or refresh:
+                cached = verify_benchmark_manifest()
+                self._arena_verify_cache = cached
+        return {
+            "manifest": manifest,
+            "verification": cached,
+        }
+
+    def _build_investigator_instance(self, name: str):
+        key = name.strip().lower()
+        builders = {
+            "deterministic": DeterministicInvestigator,
+            "retrieval_only": RetrievalOnlyInvestigator,
+            "local_llm": LocalLLMInvestigator,
+            "temporal_graph": TemporalGraphInvestigator,
+            "combined": CombinedGraphAccountingInvestigator,
+        }
+        factory = builders.get(key)
+        if factory is None:
+            raise ObservatoryValidationError(
+                f"Unknown investigator={name!r}; expected one of {sorted(builders)}"
+            )
+        return factory()
+
+    def _build_arena_adapter(self, investigator_name: str):
+        key = investigator_name.strip().lower()
+        if key == "deterministic":
+            return DeterministicBaselineAdapter()
+
+        inv = self._build_investigator_instance(key)
+
+        class _InvestigatorBenchmarkAdapter:
+            name = inv.name
+            version = getattr(inv, "version", "0.4.0")
+
+            def investigate_case(self, case_input: BenchmarkCaseInput) -> InvestigatorPrediction:
+                res = inv.investigate(case_input.incident_dict, cutoff_ts=case_input.cutoff_ts)
+                all_claims = (*res.verified_facts, *res.inferences, *res.disputed_claims)
+                pred_claims = tuple(
+                    PredictedClaim(
+                        claim_id=c.claim_id,
+                        text=c.text,
+                        evidence_refs=tuple(c.evidence_refs),
+                        claim_type=c.claim_type,
+                        confidence=float(c.confidence),
+                        amount_usd_exact=c.amount_usd_exact,
+                        fact_key=c.evidence_refs[0] if c.evidence_refs else c.claim_id,
+                    )
+                    for c in all_claims
+                )
+                fact_dicts = tuple(
+                    {
+                        "fact_id": c.claim_id,
+                        "statement": c.text,
+                        "evidence_ids": list(c.evidence_refs),
+                        "confidence": float(c.confidence),
+                    }
+                    for c in res.verified_facts
+                )
+                inf_dicts = tuple(
+                    {
+                        "inference_id": c.claim_id,
+                        "statement": c.text,
+                        "evidence_ids": list(c.evidence_refs),
+                        "confidence": float(c.confidence),
+                    }
+                    for c in res.inferences
+                )
+                pred_attrs = tuple(
+                    PredictedAttribution(
+                        entity=a.entity,
+                        status=a.status,
+                        evidence_refs=tuple(a.evidence_refs),
+                    )
+                    for a in res.attributions
+                    if not (a.status == "unknown" and a.entity.strip().lower() in {"", "unknown", "unattributed"})
+                )
+                cited = tuple(sorted({ref for c in all_claims for ref in c.evidence_refs}))
+                unknown_texts = tuple(u.text if hasattr(u, "text") else str(u) for u in res.unknowns)
+                abstained = bool(res.unknowns)
+                conf_vals = [float(c.confidence) for c in all_claims]
+                avg_conf = (sum(conf_vals) / len(conf_vals)) if conf_vals else 0.25
+                fin = res.financial_summary or {}
+                raw_texts = tuple(c.text for c in all_claims) + unknown_texts
+                return InvestigatorPrediction(
+                    incident_id=res.incident_id,
+                    cutoff_ts=res.cutoff_ts,
+                    investigator_name=res.investigator_name,
+                    investigator_version=res.investigator_version,
+                    claims=pred_claims,
+                    verified_facts=fact_dicts,
+                    inferences=inf_dicts,
+                    attributions=pred_attrs,
+                    predicted_vectors=(),
+                    confirmed_loss_usd_exact=fin.get("confirmed_loss_usd_exact"),
+                    recovered_usd_exact=fin.get("recovered_usd_exact"),
+                    uncertain_exposure_usd_exact=fin.get("uncertain_exposure_usd_exact"),
+                    abstained=abstained,
+                    abstention_reasons=unknown_texts[:5],
+                    confidence=round(min(0.35 if (abstained and not res.verified_facts) else 1.0, avg_conf), 4),
+                    cited_evidence_ids=cited,
+                    state_signature=res.result_sha256[:16],
+                    runtime_ms=float(res.runtime_ms),
+                    cpu_time_ms=float(res.runtime_ms),
+                    estimated_tokens=int(res.estimated_tokens),
+                    monetary_usd_exact=str(res.usd_cost_exact),
+                    raw_text_outputs=raw_texts,
+                    metadata={"backend_info": dict(res.backend_info)},
+                )
+
+        return _InvestigatorBenchmarkAdapter()
+
+    def get_arena_scorecard(
+        self,
+        *,
+        partition: str = "dev",
+        investigator: str = "deterministic",
+        acknowledge_sealed_eval: bool = False,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        part = partition.strip().lower()
+        inv_key = investigator.strip().lower()
+        if part not in {"dev", "val", "sealed", "prospective"}:
+            raise ObservatoryValidationError(
+                f"Invalid partition={partition!r}; expected dev, val, sealed, or prospective"
+            )
+        if part == "sealed" and not acknowledge_sealed_eval:
+            raise ObservatoryValidationError(
+                "Refusing to run sealed partition without acknowledge_sealed_eval=true. "
+                "Optimize on dev/val only."
+            )
+
+        cache_key = (part, inv_key)
+        with self._bench_lock:
+            cache: dict[tuple[str, str], dict[str, Any]] = getattr(self, "_arena_cache", {})
+            if cache_key in cache and not refresh and part != "sealed":
+                return cache[cache_key]
+
+        adapter = self._build_arena_adapter(inv_key)
+        try:
+            scorecard = run_benchmark(
+                part,
+                adapter,
+                acknowledge_sealed_eval=acknowledge_sealed_eval,
+            )
+        except ValueError as exc:
+            raise ObservatoryValidationError(str(exc)) from exc
+
+        result = scorecard.to_dict()
+        if part != "sealed":
+            with self._bench_lock:
+                cache = getattr(self, "_arena_cache", {})
+                cache[cache_key] = result
+                self._arena_cache = cache
+        return result
+
+    # ------------------------------------------------------------------
+    # Phase 5: Evidence-Grounded Investigators & Controlled Ablations
+    # ------------------------------------------------------------------
+
+    def list_investigators(self) -> dict[str, Any]:
+        mlx_ok, mlx_reason = MLXLocalAdapter().is_available()
+        http_ok, http_reason = LocalHTTPAdapter().is_available()
+        offline_ok, offline_reason = OfflineExtractiveFallbackAdapter().is_available()
+        items = [
+            {
+                "name": "deterministic",
+                "version": "0.4.0",
+                "description": "Deterministic evidence-grounded baseline wrapping EvidenceInvestigator (strict as_of cutoff).",
+                "uses_llm": False,
+                "uses_graph": False,
+                "uses_accounting_guard": True,
+                "available": True,
+            },
+            {
+                "name": "retrieval_only",
+                "version": "0.4.0",
+                "description": "Pure-Python BM25 lexical retrieval over cutoff-visible evidence only.",
+                "uses_llm": False,
+                "uses_graph": False,
+                "uses_accounting_guard": False,
+                "available": True,
+            },
+            {
+                "name": "local_llm",
+                "version": "0.4.0",
+                "description": "Local LLM investigator (MLX / loopback Ollama-llama.cpp / honest offline extractive fallback) with citation & financial guardrails.",
+                "uses_llm": True,
+                "uses_graph": False,
+                "uses_accounting_guard": True,
+                "available": True,
+                "active_backend_mode": (
+                    "mlx_local"
+                    if mlx_ok
+                    else "local_http"
+                    if http_ok
+                    else "offline_extractive_fallback"
+                ),
+            },
+            {
+                "name": "temporal_graph",
+                "version": "0.4.0",
+                "description": "Retrieval + local reasoning augmented with as_of-bounded TemporalKnowledgeGraph neighborhood and similarity.",
+                "uses_llm": True,
+                "uses_graph": True,
+                "uses_accounting_guard": False,
+                "available": True,
+            },
+            {
+                "name": "combined",
+                "version": "0.4.0",
+                "description": "Combined TemporalKnowledgeGraph + BM25 retrieval + deterministic exact-Decimal accounting + contradiction resolution + hard citation/attribution guardrails.",
+                "uses_llm": True,
+                "uses_graph": True,
+                "uses_accounting_guard": True,
+                "available": True,
+            },
+        ]
+        return {
+            "count": len(items),
+            "investigators": items,
+            "adapters": {
+                "mlx_local": {"available": mlx_ok, "reason": mlx_reason},
+                "local_http": {"available": http_ok, "reason": http_reason},
+                "offline_extractive_fallback": {"available": offline_ok, "reason": offline_reason},
+            },
+            "paid_api_required": False,
+        }
+
+    def run_investigator(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, Mapping):
+            raise ObservatoryValidationError("Investigator run payload must be a JSON object")
+        incident_id = str(payload.get("incident_id") or "").strip()
+        if not incident_id:
+            raise ObservatoryValidationError("incident_id is required")
+        investigator_name = str(payload.get("investigator") or "combined").strip().lower()
+        cutoff_raw = payload.get("cutoff_ts")
+        cutoff_ts = int(cutoff_raw) if cutoff_raw is not None else None
+
+        target = self._resolve_incident_or_corpus(incident_id)
+        candidates = self._all_similarity_candidates(target)
+        inv = self._build_investigator_instance(investigator_name)
+        res = inv.investigate(target, cutoff_ts=cutoff_ts, corpus_incidents=candidates)
+        return res.to_dict()
+
+    def get_investigator_ablation(self, *, refresh: bool = False) -> dict[str, Any]:
+        with self._bench_lock:
+            cached = getattr(self, "_ablation_cache", None)
+            if cached is not None and not refresh:
+                return cached
+        report = run_ablation()
+        with self._bench_lock:
+            self._ablation_cache = report
+        return report
 
     # ------------------------------------------------------------------
     # Incidents CRUD
@@ -2611,6 +2957,11 @@ try:
         attributions: list[dict[str, Any]] = _PydanticField(default_factory=list)
         metadata: dict[str, Any] = _PydanticField(default_factory=dict)
 
+    class InvestigatorRunRequest(_PydanticBaseModel):
+        incident_id: str = _PydanticField(..., min_length=1)
+        investigator: str = "combined"
+        cutoff_ts: int | None = None
+
     _PYDANTIC_AVAILABLE = True
 except ImportError:
     _PYDANTIC_AVAILABLE = False
@@ -2871,5 +3222,80 @@ def create_observatory_router(service: ObservatoryService | None = None):
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ObservatoryValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Phase 3: Blockchain Time Machine
+    @router.get("/time-machine/{incident_id}/snapshots")
+    def time_machine_snapshots(incident_id: str) -> dict[str, Any]:
+        try:
+            return svc.get_time_machine_snapshots(incident_id)
+        except IncidentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/time-machine/{incident_id}/replay")
+    def time_machine_replay(
+        incident_id: str,
+        cutoff_ts: int = Query(...),
+    ) -> dict[str, Any]:
+        try:
+            return svc.get_time_machine_replay(incident_id, cutoff_ts=cutoff_ts)
+        except IncidentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/time-machine/{incident_id}/compare")
+    def time_machine_compare(
+        incident_id: str,
+        from_ts: int = Query(...),
+        to_ts: int = Query(...),
+    ) -> dict[str, Any]:
+        try:
+            return svc.get_time_machine_compare(incident_id, from_ts=from_ts, to_ts=to_ts)
+        except IncidentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Phase 4: Blind Investigation Benchmark Arena
+    @router.get("/arena/manifest")
+    def arena_manifest(refresh: bool = Query(False)) -> dict[str, Any]:
+        return svc.get_arena_manifest(refresh=refresh)
+
+    @router.get("/arena/scorecard")
+    def arena_scorecard(
+        partition: str = Query("dev"),
+        investigator: str = Query("deterministic"),
+        acknowledge_sealed_eval: bool = Query(False),
+        refresh: bool = Query(False),
+    ) -> dict[str, Any]:
+        try:
+            return svc.get_arena_scorecard(
+                partition=partition,
+                investigator=investigator,
+                acknowledge_sealed_eval=acknowledge_sealed_eval,
+                refresh=refresh,
+            )
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Phase 5: Evidence-Grounded Investigators & Controlled Ablations
+    @router.get("/investigators")
+    def list_investigators() -> dict[str, Any]:
+        return svc.list_investigators()
+
+    @router.post("/investigators/run")
+    def run_investigator(payload: InvestigatorRunRequest) -> dict[str, Any]:
+        try:
+            return svc.run_investigator(payload.model_dump())
+        except IncidentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ObservatoryValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/investigators/ablation")
+    def investigator_ablation(refresh: bool = Query(False)) -> dict[str, Any]:
+        return svc.get_investigator_ablation(refresh=refresh)
 
     return router
