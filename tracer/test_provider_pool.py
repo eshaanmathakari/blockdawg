@@ -254,3 +254,29 @@ class ProviderTests(unittest.TestCase):
             [x["reason"] for x in client.failures],
             ["truncated_page", "indexer_disagreement"],
         )
+
+    def test_equal_length_conflicting_pages_keep_both_payments_and_cursor(self):
+        first = {
+            "from": "0x" + "a" * 40,
+            "to": "0x" + "b" * 40,
+            "value": "100",
+            "hash": "0x" + "c" * 64,
+            "blockNumber": "2",
+            "timeStamp": "100",
+        }
+        second = dict(first, hash="0x" + "d" * 64)
+        client = Client(2, lambda: False, pool=ProviderPool())
+        with patch(
+            "tracer.live_orchestrator._request",
+            side_effect=[{"result": [first], "truncated": True}, {"result": [second]}],
+        ):
+            self.assertEqual(
+                client.history(1, first["to"], "ETH", 2, 2), ([first, second], True)
+            )
+        self.assertEqual(client.tape[0]["attempts"][0]["response"], [first])
+        self.assertEqual(client.failures[-1]["reason"], "indexer_disagreement")
+        replay = Client(2, lambda: False, replay=client.tape)
+        self.assertEqual(
+            replay.history(1, first["to"], "ETH", 2, 2), ([first, second], True)
+        )
+        self.assertEqual(replay.failures, client.failures)

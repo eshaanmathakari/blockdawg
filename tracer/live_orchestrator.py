@@ -347,6 +347,7 @@ class Client:
                     or data.get("truncated")
                 ):
                     partial.append(result[:limit])
+                    attempts[-1]["response"] = partial[-1]
                     raise Gap("truncated_page")
                 return result
 
@@ -366,18 +367,55 @@ class Client:
 
             try:
                 complete = self._pooled(c, "indexer", attempts, invoke, address)
-                # Never erase an observed payment on a contradictory empty
-                # fallback page. Retain the larger page and flag missing data.
-                if partial and len(complete) < max(map(len, partial)):
-                    self.failures.append(
-                        dict(chain_id=c, address=address, reason="indexer_disagreement")
-                    )
-                    return [max(partial, key=len), True]
-                return [complete, False]
             except Gap:
-                if partial and not self.cancelled():
-                    return [max(partial, key=len), True]
-                raise
+                if not partial or self.cancelled():
+                    raise
+                complete = None
+            if not partial:
+                return [complete, False]
+
+            def payments(page):
+                indexed = {}
+                for raw in page:
+                    record = raw
+                    if asset.startswith("0x") and "logIndex" not in raw:
+                        record = dict(raw, logIndex=0)
+                    row = _row(c, record, asset)
+                    if row:
+                        position = row["log_index"] if record is raw else None
+                        indexed[row["tx_hash"], position] = (raw, row)
+                return indexed
+
+            # Compare identities even when providers return equal page lengths.
+            # Each partial page is bounded and retained on its attempt for replay.
+            merged = payments(complete or [])
+            disagree = False
+            for page in partial:
+                for identity, pair in payments(page).items():
+                    if identity not in merged:
+                        disagree |= complete is not None
+                        merged[identity] = pair
+                    elif merged[identity][1] != pair[1]:
+                        disagree = True
+            if disagree:
+                self.failures.append(
+                    dict(chain_id=c, address=address, reason="indexer_disagreement")
+                )
+            if not disagree and complete is not None:
+                return [complete, False]
+            ordered = sorted(
+                merged.values(),
+                key=lambda pair: tuple(
+                    pair[1][key]
+                    for key in (
+                        "block_number",
+                        "transaction_index",
+                        "log_index",
+                        "tx_hash",
+                    )
+                ),
+            )
+            return [[raw for raw, _ in ordered], True]
 
         try:
             page, full = self._logical(

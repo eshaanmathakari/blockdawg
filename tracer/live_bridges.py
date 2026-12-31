@@ -13,7 +13,7 @@ def decode_receipt_logs(receipt, chain_id):
     """Decode supported protocol logs through the canonical bridge decoders."""
     if (
         not isinstance(receipt, dict)
-        or type(receipt.get("status")) is bool
+        or type(receipt.get("status")) not in (int, str)
         or receipt.get("status") not in (1, "0x1", "0x01")
     ):
         raise Gap("invalid_bridge_receipt")
