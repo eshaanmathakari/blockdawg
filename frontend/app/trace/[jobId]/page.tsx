@@ -462,7 +462,7 @@ export default function TraceDetail({
             </p>
           )}
           {watchEvents.length > 0 && (
-            <div className="mb-3 rounded-xl border border-cyan-400/20 bg-cyan-400/[.04] p-3 text-[10px] text-slate-300">
+            <div className="min-w-0 [overflow-wrap:anywhere] mb-3 rounded-xl border border-cyan-400/20 bg-cyan-400/[.04] p-3 text-[10px] text-slate-300">
               <b className="text-cyan-200">Live watch events</b>
               {watchEvents.map((x, i) => (
                 <p key={i} className="mt-1">
