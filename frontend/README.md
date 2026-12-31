@@ -26,6 +26,14 @@ python3 -B -S -m tracer.dual_accounting \
 
 Choose `/tmp/dual.json` in the viewer. Compare destination amounts, expand a coverage gap or filter transfers by hash or address. Deltas are Haircut minus FIFO in raw units. Multiple hops can carry the same principal. Summing edge amounts would count it repeatedly.
 
+## Review a transfer selection
+
+Open a dual report in [Evidence](http://127.0.0.1:3000/evidence). The [existing synthetic example](http://127.0.0.1:3000/evidence?demo=1) also exercises the inspector.
+
+- Choose **Inspect transfers** from a destination or coverage gap. This searches both endpoints for that address and excludes transaction hashes. Use **Inspect sender** or **Inspect recipient** to follow another account. Each pivot clears the previous filters.
+- Narrow the results by sender, recipient, hop or disagreement between FIFO and Haircut. Hop bars count transfers before the hop filter. The summary counts unique transaction hashes separately.
+- **Export matches as JSON** includes all matching pages, raw amounts, source report and slice references, filter text and the synthetic flag. Keep exports private. A selection is a derived review copy, cannot be verified as an original report and does not establish ownership. Retain the original report for independent review.
+
 ## What the browser can verify
 
 The worker recomputes SHA-256 over the producer's sorted, compact, ASCII-escaped JSON projection. A matching embedded digest checks integrity only. Anyone able to alter the file can also replace its digest. Check the full digest against a separately trusted record. References to other files, including a slice, remain unverified.
