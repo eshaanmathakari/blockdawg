@@ -50,7 +50,7 @@ from observatory.knowledge_graph import (
     build_corpus_graph,
 )
 
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 6
 EVIDENCE_BUNDLE_VERSION = "evidence-bundle/1"
 
 VISIBILITY_LEVELS: tuple[str, ...] = (
@@ -164,6 +164,8 @@ class ObservatoryStore:
                     self._apply_v4()
                 if current < 5 <= target:
                     self._apply_v5()
+                if current < 6 <= target:
+                    self._apply_v6()
             return self.schema_version()
 
     def rollback_to(self, target_version: int) -> int:
@@ -173,6 +175,8 @@ class ObservatoryStore:
             raise ValueError(f"Unsupported rollback target {target}; expected 0..{CURRENT_SCHEMA_VERSION}")
         with self._lock:
             current = self.schema_version()
+            if current >= 6 > target:
+                self._rollback_v6()
             if current >= 5 > target:
                 self._rollback_v5()
             if current >= 4 > target:
@@ -184,6 +188,58 @@ class ObservatoryStore:
             if current >= 1 > target:
                 self._rollback_v1()
             return self.schema_version()
+
+    def _apply_v6(self) -> None:
+        with self._conn:
+            self._conn.executescript("""
+            BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS scan_reports(
+              content_sha256 TEXT PRIMARY KEY, report_json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS scan_jobs(
+              job_id TEXT PRIMARY KEY, latest_report_sha256 TEXT NOT NULL
+              REFERENCES scan_reports(content_sha256), created_at INTEGER NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS scan_reports_no_update BEFORE UPDATE ON scan_reports
+              BEGIN SELECT RAISE(ABORT,'immutable report'); END;
+            CREATE TRIGGER IF NOT EXISTS scan_reports_no_delete BEFORE DELETE ON scan_reports
+              BEGIN SELECT RAISE(ABORT,'immutable report'); END;
+
+            CREATE TABLE IF NOT EXISTS trace_watches (
+              job_id TEXT PRIMARY KEY REFERENCES trace_jobs(job_id), node_ids_json TEXT NOT NULL,
+              active INTEGER NOT NULL, created REAL NOT NULL, updated REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS trace_watch_seen (
+              job_id TEXT NOT NULL REFERENCES trace_jobs(job_id), observation_key TEXT NOT NULL,
+              PRIMARY KEY(job_id, observation_key)
+            );
+            CREATE TABLE IF NOT EXISTS trace_watch_alerts (
+              alert_id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL REFERENCES trace_jobs(job_id),
+              event_type TEXT NOT NULL, node_id TEXT NOT NULL, tx_hash TEXT NOT NULL,
+              created REAL NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS trace_watch_alerts_no_update
+              BEFORE UPDATE ON trace_watch_alerts BEGIN
+              SELECT RAISE(ABORT, 'trace watch alerts are append-only');
+            END;
+            CREATE TRIGGER IF NOT EXISTS trace_watch_alerts_no_delete
+              BEFORE DELETE ON trace_watch_alerts BEGIN
+              SELECT RAISE(ABORT, 'trace watch alerts are append-only');
+            END;
+            CREATE TABLE IF NOT EXISTS trace_watch_cursor (
+              job_id TEXT NOT NULL REFERENCES trace_jobs(job_id), node_id TEXT NOT NULL, block_number INTEGER NOT NULL,
+              PRIMARY KEY(job_id,node_id)
+            );
+
+            INSERT OR IGNORE INTO schema_migrations(version,name) VALUES(6,'evidence_reports_and_wallet_watches');
+            COMMIT;
+            """)
+
+    def _rollback_v6(self) -> None:
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            for table in ("trace_watch_cursor", "trace_watch_alerts", "trace_watch_seen",
+                          "trace_watches", "scan_jobs", "scan_reports"):
+                self._conn.execute(f"DROP TABLE IF EXISTS {table}")
+            self._conn.execute("DELETE FROM schema_migrations WHERE version = 6")
 
     def _apply_v5(self) -> None:
         self._conn.execute("BEGIN IMMEDIATE;")

@@ -9,6 +9,9 @@ on:
       - "backend/**"
       - "observatory/**"
       - "tracer/**"
+      - "scanner/**"
+      - "scripts/smoke_v07_e2e.sh"
+      - "docs/v0.7_unified_contract.md"
       - "frontend/**"
 permissions:
   contents: read
@@ -25,6 +28,7 @@ jobs:
       - name: Trace through the browser origin and verify offline
         run: |
           set -euo pipefail
+          BASE_URL=http://127.0.0.1:3000 scripts/smoke_v07_e2e.sh
           url=http://127.0.0.1:3000/api/v2/observatory/trace/jobs
           job=$(curl -fsS --json '{"mode":"preset","preset_id":"bridge","chain_id":1,"max_hops":12,"max_budget":30}' "$url" | jq -er .job_id)
           for attempt in {1..30}; do

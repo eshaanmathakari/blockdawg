@@ -290,6 +290,46 @@ def _transaction(client, c, txid, asset):
     result = _row(c, row, asset)
     if not result:
         raise Gap("no_supported_credit")
+    # Keep receipt evidence separate from the ledger. A swap topic alone
+    # cannot establish that this particular credit funded the conversion.
+    from .dex_decoder import decode_receipt
+    from .live_bridges import decode_receipt_logs
+
+    try:
+        swaps = decode_receipt(receipt, tx=txid)
+        if swaps:
+            result["swap_logs"] = swaps
+            client.failures.append(
+                dict(chain_id=c, tx_hash=txid, reason="swap_asset_link_unverified")
+            )
+    except Gap:
+        client.failures.append(
+            dict(chain_id=c, tx_hash=txid, reason="invalid_swap_evidence")
+        )
+    try:
+        legs = decode_receipt_logs(receipt, c)
+        if legs:
+            result["bridge_logs"] = [
+                dict(
+                    protocol=l.protocol,
+                    direction=l.direction,
+                    log_index=l.log_index,
+                    correlation_key=l.correlation_key,
+                    raw_amount=l.raw_amount,
+                )
+                for l in legs
+            ]
+            if any(
+                l.direction == "source" and l.protocol != bc.PROTOCOL_ACROSS
+                for l in legs
+            ):
+                client.failures.append(
+                    dict(chain_id=c, tx_hash=txid, reason="unresolved_bridge")
+                )
+    except (Gap, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        client.failures.append(
+            dict(chain_id=c, tx_hash=txid, reason="invalid_bridge_evidence")
+        )
     return result
 
 
