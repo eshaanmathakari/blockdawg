@@ -13,6 +13,11 @@ from observatory.trace_store import TraceStore
 from observatory.watch_store import WatchStore
 from tracer.dag_schema import CHAINS, digest
 
+# Next.js compression otherwise buffers short events until the stream closes.
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "X-Accel-Buffering": "no",
+}
 _HEX = re.compile(r"^0x[0-9a-fA-F]{64}$")
 _ADDR = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
@@ -335,7 +340,7 @@ def create_trace_router(api: TraceAPI | None = None):
         return StreamingResponse(
             stream(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache"},
+            headers=_SSE_HEADERS,
         )
 
     @r.get("/presets")
@@ -504,7 +509,7 @@ def create_trace_router(api: TraceAPI | None = None):
         return StreamingResponse(
             stream(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache"},
+            headers=_SSE_HEADERS,
         )
 
     @r.post("/jobs/{jid}/cancel")

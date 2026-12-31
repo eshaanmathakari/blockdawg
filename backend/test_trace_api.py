@@ -161,6 +161,8 @@ class TraceAPITests(unittest.TestCase):
                     with urlopen(
                         Request(root + f"/jobs/{jid}/events", headers=host), timeout=4
                     ) as response:
+                        self.assertIn("no-transform", response.headers["Cache-Control"])
+                        self.assertEqual(response.headers["X-Accel-Buffering"], "no")
                         events = response.read().decode()
                     self.assertIn("event: completed", events)
                 _, promoted = send(f"/jobs/{jid}/promote", "POST", {})
