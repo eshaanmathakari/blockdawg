@@ -51,6 +51,24 @@ def _decimal(raw, places):
     return (digits[:-places] + "." + digits[-places:]).rstrip("0").rstrip(".")
 
 
+def _converted_path(path):
+    """Describe the observed shortest path, distinct from total allocations."""
+    parts = []
+    for edge in path:
+        meta = edge.get("metadata") or {}
+        if "token_out" in meta:
+            parts.append(
+                f"{meta['protocol']} {meta['amount_in_raw']} {meta['token_in']} → "
+                f"{meta['amount_out_raw']} {meta['token_out']} "
+                f"(ratio {meta['exact_ratio_num']}/{meta['exact_ratio_den']}, "
+                f"FIFO {edge['fifo_allocated_raw']} → {meta['fifo_out_allocated_raw']}, "
+                f"Haircut {edge['haircut_allocated_raw']} → {meta['haircut_out_allocated_raw']})"
+            )
+        else:
+            parts.append(f"{edge['leg_type']} {edge['raw_amount']} {edge['asset']}")
+    return " → ".join(parts)
+
+
 def build_packet(dag):
     require_fields(dag, "dag")
     if dag != pin(dag) or digest(dag["tape"]) != dag["tape_sha256"]:
@@ -73,6 +91,8 @@ def build_packet(dag):
         path = _path_edges(dag, node)
         if not path or path[-1] != edge:
             raise ValueError("missing deposit path")
+        output = edge.get("metadata") or {}
+        has_swap = any("token_out" in e.get("metadata", {}) for e in path)
         grouped[key].append(
             dict(
                 chain_id=edge["chain_id"],
@@ -81,11 +101,16 @@ def build_packet(dag):
                 timestamp_utc=edge["timestamp_utc"],
                 from_address=edge["from_address"],
                 deposit_address=node["address"],
-                asset=edge["asset"],
-                asset_symbol=edge["asset_symbol"],
-                raw_amount=edge["raw_amount"],
-                fifo_attributed_raw=edge["fifo_allocated_raw"],
-                haircut_attributed_raw=edge["haircut_allocated_raw"],
+                asset=output.get("token_out", edge["asset"]),
+                asset_symbol=output.get("asset_out_symbol", edge["asset_symbol"]),
+                raw_amount=output.get("amount_out_raw", edge["raw_amount"]),
+                fifo_attributed_raw=output.get(
+                    "fifo_out_allocated_raw", edge["fifo_allocated_raw"]
+                ),
+                haircut_attributed_raw=output.get(
+                    "haircut_out_allocated_raw", edge["haircut_allocated_raw"]
+                ),
+                **({"converted_path": _converted_path(path)} if has_swap else {}),
                 hop_distance=len(path) - 1,
                 shortest_path_tx_hashes=[e["tx_hash"] for e in path],
                 shortest_path_edge_ids=[e["edge_id"] for e in path],
@@ -110,6 +135,10 @@ def build_packet(dag):
             text.append(
                 f"{d['timestamp_utc']} | chain {d['chain_id']} block {d['block_number']} | {d['tx_hash']} to {d['deposit_address']} | {d['asset']} base units: observed {d['raw_amount']}, FIFO {d['fifo_attributed_raw']}, Haircut {d['haircut_attributed_raw']}."
             )
+            if "converted_path" in d:
+                text.append(
+                    "Observed shortest path (base units): " + d["converted_path"]
+                )
         text.extend(
             [
                 DISCLAIMER,
@@ -148,6 +177,8 @@ def build_packet(dag):
         "fifo_balanced": conservation.get("fifo_balanced"),
         "haircut_balanced": conservation.get("haircut_balanced"),
     }
+    if dag["summary"].get("conversions"):
+        incident_summary["conversions"] = dag["summary"]["conversions"]
     packet = {
         "schema_version": PACKET_VERSION,
         "packet_id": "freeze-" + dag["dag_id"] + "-" + dag.get("tape_sha256", "")[:12],
@@ -216,8 +247,29 @@ def _md(packet):
 def _csv(packet):
     f = io.StringIO(newline="")
     fields = "packet_sha256 methodology_disclaimer coverage_gaps service_name chain_id tx_hash block_number timestamp_utc deposit_address asset asset_symbol raw_amount fifo_attributed_raw haircut_attributed_raw hop_distance shortest_path_tx_hashes shortest_path_edge_ids".split()
+    if "conversions" in packet["incident_summary"]:
+        fields.extend(["record_type", "converted_path"])
     w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore", lineterminator="\n")
     w.writeheader()
+    for swap in packet["incident_summary"].get("conversions", []):
+        # Keep swap observations visible even when no CEX has been identified.
+        row = {
+            "record_type": "dex_swap",
+            "packet_sha256": packet["packet_sha256"],
+            "methodology_disclaimer": DISCLAIMER,
+            "coverage_gaps": json.dumps(
+                packet["incident_summary"]["coverage_gaps"], sort_keys=True
+            ),
+            "chain_id": swap["chain_id"],
+            "tx_hash": swap["tx_hash"],
+            "asset": swap["token_out"],
+            "asset_symbol": swap["asset_out_symbol"],
+            "raw_amount": swap["amount_out_raw"],
+            "fifo_attributed_raw": swap["fifo_out_allocated_raw"],
+            "haircut_attributed_raw": swap["haircut_out_allocated_raw"],
+            "converted_path": _converted_path([dict(swap, metadata=swap)]),
+        }
+        w.writerow({k: _csv_safe(v) for k, v in row.items()})
     for r in packet["exchange_requests"]:
         for d in r["deposits"]:
             row = {
@@ -227,6 +279,7 @@ def _csv(packet):
                     packet["incident_summary"]["coverage_gaps"], sort_keys=True
                 ),
                 "service_name": r["service_name"],
+                "record_type": "deposit",
                 **d,
                 "shortest_path_tx_hashes": " ".join(d["shortest_path_tx_hashes"]),
                 "shortest_path_edge_ids": " ".join(d["shortest_path_edge_ids"]),
