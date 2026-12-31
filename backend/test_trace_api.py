@@ -69,6 +69,45 @@ class TraceAPITests(unittest.TestCase):
                     send("/jobs")
                 self.assertEqual(err.exception.code, 503)
                 os.environ["BLOCKDAWG_LOCAL_TRACE"] = "1"
+                _, health = send("/providers/health")
+                self.assertEqual(health["schema_version"], "provider-health/1")
+                _, card = send("/field-scorecard")
+                for name, cases in [
+                    ("historical", card["historical_verified_tapes"]),
+                    ("synthetic", card["synthetic_scenarios"]),
+                ]:
+                    self.assertTrue(cases)
+                    with self.assertRaises(HTTPError) as err:
+                        send(f"/{name}/missing", "POST")
+                    self.assertEqual(err.exception.code, 404)
+                    for case in cases:
+                        status, result = send(f"/{name}/{case['id']}", "POST")
+                        self.assertEqual(status, 201)
+                        path = "/jobs/" + result["job_id"]
+                        _, replay = send(path)
+                        self.assertEqual(replay["request"]["mode"], name)
+                        self.assertEqual(
+                            replay["request"]["tape_sha256"], case["tape_sha256"]
+                        )
+                        self.assertEqual(
+                            replay["dag"]["content_sha256"], case["dag_sha256"]
+                        )
+                        if name == "historical":
+                            for action in ("watch", "expand"):
+                                with self.assertRaises(HTTPError) as err:
+                                    send(f"{path}/{action}", "POST", {})
+                                self.assertEqual(err.exception.code, 409)
+                        if case["id"] == "uniswap":
+                            self.assertTrue(replay["dag"]["summary"]["conversions"])
+                            for fmt in ("json", "csv", "md", "html"):
+                                _, packet = send(
+                                    f"{path}/freeze-packet?format={fmt}", "POST", {}
+                                )
+                                self.assertIn("uniswap_v3", str(packet))
+                                if fmt == "json":
+                                    self.assertEqual(
+                                        packet["packet_sha256"], case["packet_sha256"]
+                                    )
                 bad = {
                     "mode": "live",
                     "chain_id": 1,
@@ -122,6 +161,8 @@ class TraceAPITests(unittest.TestCase):
                     with urlopen(
                         Request(root + f"/jobs/{jid}/events", headers=host), timeout=4
                     ) as response:
+                        self.assertIn("no-transform", response.headers["Cache-Control"])
+                        self.assertEqual(response.headers["X-Accel-Buffering"], "no")
                         events = response.read().decode()
                     self.assertIn("event: completed", events)
                 _, promoted = send(f"/jobs/{jid}/promote", "POST", {})

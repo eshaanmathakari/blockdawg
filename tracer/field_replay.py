@@ -1,9 +1,10 @@
-"""Normalized, synthetic regression tapes. No measured historical recovery claim."""
+"""Pinned public observations and separate synthetic regression cases. No measured historical recovery claim."""
 
 from .dag_engine import build_dag, replay_dag
-from .dag_schema import FIELD_VERSION, canonical, pin
+from .dag_schema import FIELD_VERSION, canonical, digest, pin
 from .demo_dags import _fixture
 from .freeze_packet import build_packet
+from .historical_tapes import historical_verified_tapes
 from .verify_freeze_packet import verify
 
 _CASES = {
@@ -74,6 +75,7 @@ def scorecard():
         cases.append(
             {
                 "id": ident,
+                "provenance_class": "synthetic_fixture",
                 "title": title,
                 "tape_sha256": dag["tape_sha256"],
                 "dag_sha256": dag["content_sha256"],
@@ -85,13 +87,18 @@ def scorecard():
                 "coverage_gaps": dag["summary"]["coverage_gaps"],
             }
         )
+    historical = historical_verified_tapes()
     return pin(
         {
             "schema_version": FIELD_VERSION,
             "cases": cases,
-            "provenance_class": "synthetic_fixture",
+            "provenance_class": "mixed",
+            "historical_verified_tapes": historical,
+            "historical_verified_tapes_sha256": digest(historical),
+            "synthetic_scenarios": cases,
+            "synthetic_scenarios_sha256": digest(cases),
             "coverage_gaps": [
-                "Normalized synthetic transfers. No historical recovery rate, receipt coverage or live provider accuracy measured."
+                "Selected public receipts and separate synthetic transfers. No recovery rate, complete wallet history or live provider accuracy measured."
             ],
         }
     )

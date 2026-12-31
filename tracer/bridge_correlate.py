@@ -35,6 +35,13 @@ TOPIC_CCTP_MESSAGE_RECEIVED = "0x58200b4c34ae05ee816d710053fff3fb75af4395915d3d2
 TOPIC_CCTP_MINT_AND_WITHDRAW = "0x1b2a7ff080b8cb6ff436ce0372e399692bbfb6d4ae5766fd8d58a7b8cc6142e6"
 TOPIC_ACROSS_V3_DEPOSITED = "0xa123dc29aebf7d0c3322c8eeb5b999e859f39937950ed31056532713d0de396f"
 TOPIC_ACROSS_V3_FILLED = "0xe1923d1d88ad6b0675de640f4a0b75a33f6b4737d187bc7a9584800113b9a331"
+# Across V3SpokePoolInterface.sol, address-based and bytes32 EVM variants.
+# Preserve the original tape dialect separately for deterministic replay.
+TOPIC_ACROSS_V3_FILLED_LEGACY = "0x571749edf1d5c9599318cdbc4e28a6475d65e87fd3b2ddbe1e9a8d5e7a0f0ff7"
+TOPIC_ACROSS_DEPOSITED = "0x32ed1a409ef04c7b0227189c3a103dc5ac10e775a15b785dcc510201f7c25ad3"
+TOPIC_ACROSS_FILLED = "0x44b559f101f8fbcc8a0ea43fa91a05a729a5ea6e14a7c75aa750374690137208"
+ACROSS_DEPOSIT_TOPICS = (TOPIC_ACROSS_V3_DEPOSITED, TOPIC_ACROSS_DEPOSITED)
+ACROSS_FILL_TOPICS = (TOPIC_ACROSS_V3_FILLED, TOPIC_ACROSS_V3_FILLED_LEGACY, TOPIC_ACROSS_FILLED)
 TOPIC_THORCHAIN_DEPOSIT = "0xef519b7eb82aaf6ac376a6df2d793843ebfd593de5f1a0601d3cc6ab49ebb395"
 
 PROTOCOL_OFT = "layerzero-oft-v2"
@@ -789,7 +796,7 @@ def extract_across_v3_deposit(log: Mapping[str, Any], chain_id: int) -> CrossCha
     meta = _log_meta(log, chain_id)
     topics = log.get("topics") or []
     _require(
-        len(topics) == 4 and _hex_hash(topics[0], "topic0") == TOPIC_ACROSS_V3_DEPOSITED,
+        len(topics) == 4 and _hex_hash(topics[0], "topic0") in ACROSS_DEPOSIT_TOPICS,
         "not an Across V3FundsDeposited log",
     )
     dst_chain_id = _topic_uint(topics[1], "destinationChainId")
@@ -860,7 +867,7 @@ def extract_across_v3_fill(log: Mapping[str, Any], chain_id: int) -> CrossChainL
     meta = _log_meta(log, chain_id)
     topics = log.get("topics") or []
     _require(
-        len(topics) == 4 and _hex_hash(topics[0], "topic0") == TOPIC_ACROSS_V3_FILLED,
+        len(topics) == 4 and _hex_hash(topics[0], "topic0") in ACROSS_FILL_TOPICS,
         "not an Across FilledV3Relay log",
     )
     origin_chain_id = _topic_uint(topics[1], "originChainId")
@@ -876,16 +883,23 @@ def extract_across_v3_fill(log: Mapping[str, Any], chain_id: int) -> CrossChainL
     repayment_chain_id = _word_uint(data, 4)
     fill_deadline = _word_uint(data, 5)
     exclusivity_deadline = _word_uint(data, 6)
-    depositor = _word_addr(data, 7)
-    recipient = _word_addr(data, 8)
-    exclusive_relayer = _word_addr(data, 9)
-    message = _read_dynamic_bytes(data, 0, 10)
-
-    exec_offset = _word_uint(data, 11)
-    _require(exec_offset % 32 == 0 and (exec_offset + 128) * 2 <= len(data), "malformed relayExecutionInfo offset")
-    exec_word = exec_offset // 32
+    topic = topics[0].lower()
+    if topic == TOPIC_ACROSS_V3_FILLED:
+        depositor, recipient, exclusive_relayer = (_word_addr(data, i) for i in (7, 8, 9))
+    else:
+        exclusive_relayer, depositor, recipient = (_word_addr(data, i) for i in (7, 8, 9))
+    if topic == TOPIC_ACROSS_FILLED:
+        # Static tuple, only hashes of messages are present in this event.
+        _require(len(data) == 15 * 64, "malformed FilledRelay")
+        exec_word = 11
+    else:
+        message = _read_dynamic_bytes(data, 0, 10)
+        exec_offset = _word_uint(data, 11)
+        _require(exec_offset >= 384 and exec_offset % 32 == 0 and
+                 (exec_offset + 128) * 2 <= len(data), "malformed relayExecutionInfo offset")
+        exec_word = exec_offset // 32
+        updated_message = _read_dynamic_bytes(data, exec_offset, 1)
     updated_recipient = _word_addr(data, exec_word)
-    updated_message = _read_dynamic_bytes(data, exec_offset, 1)
     updated_output_amount = _word_uint(data, exec_word + 2)
     fill_type_num = _word_uint(data, exec_word + 3)
     _require(fill_type_num in _ACROSS_FILL_TYPES, f"unknown Across FillType: {fill_type_num}")
@@ -913,10 +927,12 @@ def extract_across_v3_fill(log: Mapping[str, Any], chain_id: int) -> CrossChainL
         "fillDeadline": fill_deadline,
         "exclusivityDeadline": exclusivity_deadline,
         "exclusiveRelayer": exclusive_relayer,
-        "messageBytes": len(message),
-        "updatedMessageBytes": len(updated_message),
-        "messageSha256": sha256_hex(updated_message or message),
     }
+    if topic == TOPIC_ACROSS_FILLED:
+        leg_meta.update(messageHash="0x" + _word(data, 10), updatedMessageHash="0x" + _word(data, 12))
+    else:
+        leg_meta.update(messageBytes=len(message), updatedMessageBytes=len(updated_message),
+                        messageSha256=sha256_hex(updated_message or message))
     if "txIndex" in meta:
         leg_meta["txIndex"] = meta["txIndex"]
     if "blockHash" in meta:
@@ -1049,9 +1065,9 @@ def extract_leg_from_log(log: Mapping[str, Any], chain_id: int, **kwargs: Any) -
         return extract_cctp_burn(log, chain_id, **kwargs)
     if topic0 == TOPIC_CCTP_MESSAGE_RECEIVED:
         return extract_cctp_received(log, chain_id, **kwargs)
-    if topic0 == TOPIC_ACROSS_V3_DEPOSITED:
+    if topic0 in ACROSS_DEPOSIT_TOPICS:
         return extract_across_v3_deposit(log, chain_id)
-    if topic0 == TOPIC_ACROSS_V3_FILLED:
+    if topic0 in ACROSS_FILL_TOPICS:
         return extract_across_v3_fill(log, chain_id)
     if topic0 == TOPIC_THORCHAIN_DEPOSIT:
         return extract_thorchain_deposit(log, chain_id, **kwargs)

@@ -84,3 +84,16 @@ class MultiProtocolBridgeTests(unittest.TestCase):
         log["transactionHash"] = "0x" + "a" * 64
         self.assertNotIn("bridge_logs", _transaction(client, 1, txid, "ETH"))
         self.assertEqual(client.failures[-1]["reason"], "invalid_bridge_evidence")
+
+
+class ReceiptStatusTests(unittest.TestCase):
+    def test_reject_non_integer_success(self):
+        from tracer.live_bridges import decode_receipt_logs
+        from tracer.live_orchestrator import Gap
+
+        for status in (True, 1.0):
+            with (
+                self.subTest(status=status),
+                self.assertRaisesRegex(Gap, "invalid_bridge_receipt"),
+            ):
+                decode_receipt_logs({"status": status, "logs": []}, 1)

@@ -1,6 +1,7 @@
 "use client";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import type { Dag, DagEdge, DagNode } from "../../lib/dag-types";
+import { edgeLabel } from "../../app/trace/presentation";
 import { layoutDag } from "../../lib/dag-layout";
 const colors: Record<number, string> = {
   1: "#8b9cff",
@@ -44,7 +45,7 @@ export default function DagCanvas({
   cutoff,
 }: {
   dag: Dag;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, edgeId?: string) => void;
   selected: string | null;
   hop: number;
   patterns: string[];
@@ -113,11 +114,14 @@ export default function DagCanvas({
           ? e.haircut_allocated_raw
           : e.accounting_delta_raw,
     );
-  const maxMagnitude = dag.edges.reduce(
-    (m, e) => (edgeMagnitude(e) > m ? edgeMagnitude(e) : m),
-    BigInt(1),
-  );
+  const unit = (e: DagEdge) => e.chain_id + "/" + (e.asset || e.asset_symbol);
+  const maxima = new Map<string, bigint>();
+  for (const e of dag.edges) {
+    const m = edgeMagnitude(e);
+    if (m > (maxima.get(unit(e)) || BigInt(0))) maxima.set(unit(e), m);
+  }
   const lineWidth = (e: DagEdge) => {
+    const maxMagnitude = maxima.get(unit(e)) || BigInt(1);
     const bucket = Number((edgeMagnitude(e) * BigInt(5)) / maxMagnitude);
     return 1 + Math.min(4, bucket);
   };
@@ -232,10 +236,27 @@ export default function DagCanvas({
               ? Math.max(a.x, b.x) + 42 + (i % 3) * 14
               : (a.x + b.x) / 2;
             const active = path.has(e.edge_id);
+            const label = edgeLabel(e);
+            const swap = e.leg_type === "dex_swap";
+            const width = Math.min(220, label.length * 7 + 24);
+            const x = Math.max(
+              width / 2 + 5,
+              Math.min(W - width / 2 - 5, (a.x + b.x) / 2),
+            );
+            const y = (a.y + b.y) / 2 + (compact ? 16 : -22);
             return (
               <g
                 key={e.edge_id}
-                onClick={() => onSelect(e.target_node_id)}
+                onClick={() => onSelect(e.target_node_id, e.edge_id)}
+                role={label ? "button" : undefined}
+                tabIndex={label ? 0 : undefined}
+                aria-label={label || undefined}
+                onKeyDown={(ev) => {
+                  if (label && (ev.key === "Enter" || ev.key === " ")) {
+                    ev.preventDefault();
+                    onSelect(e.target_node_id, e.edge_id);
+                  }
+                }}
                 className="cursor-pointer"
               >
                 <path
@@ -267,6 +288,28 @@ export default function DagCanvas({
                   strokeDasharray={cross ? "7 5" : gap ? "3 5" : undefined}
                   opacity={highlight && !active ? 0.2 : 0.9}
                 />
+                {label && (
+                  <g transform={`translate(${x},${y})`}>
+                    <rect
+                      x={-width / 2}
+                      y={-13}
+                      width={width}
+                      height={26}
+                      rx={13}
+                      stroke={swap ? "#207669" : "#885726"}
+                      fill={swap ? "#092c2f" : "#312112"}
+                    />
+                    <text
+                      textAnchor="middle"
+                      y={4}
+                      fill={swap ? "#89f2db" : "#ffd191"}
+                      fontWeight="600"
+                      fontSize={12}
+                    >
+                      {label.length > 29 ? label.slice(0, 28) + "…" : label}
+                    </text>
+                  </g>
+                )}
                 <title>
                   {e.asset_symbol} · FIFO {e.fifo_allocated_raw} · Haircut{" "}
                   {e.haircut_allocated_raw}
@@ -382,7 +425,7 @@ export default function DagCanvas({
         <span>● entity</span>
         <span className="text-emerald-300">● CEX target</span>
         <span className="text-amber-300">╌ bridge</span>
-        <span>width ∝ value</span>
+        <span>width by asset</span>
       </div>
     </div>
   );

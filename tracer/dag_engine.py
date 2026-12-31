@@ -17,6 +17,7 @@ from .dag_schema import (
     pin,
     require_fields,
 )
+from .conversion_accounting import AssetBook, allocate, conversion_ratio, unit
 from .dual_accounting import trace_dual
 from .laundering_patterns import detect_patterns
 
@@ -56,6 +57,8 @@ def _validate(row, seed):
         row[field] = row[field].lower()
     if not int(row["raw_amount"]) or row.get("leg_type", "native") not in LEGS:
         raise ValueError("invalid transfer")
+    if row.get("leg_type") == "dex_swap" and "metadata" in row:
+        conversion_ratio(row)
     _time(row["timestamp_utc"])
 
 
@@ -71,13 +74,21 @@ def _order(r):
 
 
 def _account(row, side):
-    return (row["chain_id"], row[side + "_address"], row["asset"])
+    asset = row["asset"]
+    if side == "to" and _swap(row):
+        asset = row["metadata"]["token_out"]
+    return (row["chain_id"], row[side + "_address"], asset)
+
+
+def _swap(row):
+    # v0.6 demos used dex_swap as a same-asset tag.
+    return row.get("leg_type") == "dex_swap" and "metadata" in row
 
 
 def _ledger(rows, labels, max_hops):
     """Map independent asset accounts to isolated ledger addresses.
 
-    Only a matched same-unit bridge may join ledgers. Internal aliases and
+    Matched bridges and explicit swaps may join ledgers. Internal aliases and
     monotone sequence numbers never replace real transaction evidence in output.
     Each run treats all other seed credits as exogenous clean input.
     """
@@ -134,6 +145,8 @@ def _ledger(rows, labels, max_hops):
                 **{"from": alias(src)},
             )
         )
+    if any(map(_swap, rows)):
+        return allocate(rows, endpoints, max_hops), endpoints, sinks
     flows = defaultdict(dict)
     for idx, seed in enumerate(rows):
         if "seed_id" not in seed:
@@ -224,6 +237,25 @@ def build_dag(
         }
     ) != len(all_rows):
         raise ValueError("duplicate transfer")
+    if mode != "demo_scenario" and any(
+        r.get("leg_type") == "dex_swap" and not _swap(r) for r in all_rows
+    ):
+        raise ValueError("unverified swap")
+    # A collapsed swap consumes its two observations exactly once.
+    used = set()
+    for row in all_rows:
+        indices = [row.get("log_index", -1)]
+        if _swap(row):
+            indices.extend(
+                row["metadata"][k]
+                for k in ("input_log_index", "output_log_index", "wrapped_log_index")
+                if k in row["metadata"]
+            )
+        for index in indices:
+            key = row["chain_id"], row["tx_hash"], index
+            if type(index) is not int or key in used:
+                raise ValueError("duplicate or invalid evidence index")
+            used.add(key)
     observed = {
         (r["chain_id"], r[side])
         for r in all_rows
@@ -309,6 +341,7 @@ def build_dag(
     seen = set()
     balances = defaultdict(Fraction)
     byseed = defaultdict(Fraction)
+    book = AssetBook() if any(map(_swap, rows)) else None
 
     def make(key, r, layer, loop=False):
         chain, addr, asset = key[:3]
@@ -319,6 +352,9 @@ def build_dag(
             layer += 1
             nid = f"{entity}:{layer}"
         ts = r["timestamp_utc"]
+        meta = (
+            r["metadata"] if _swap(r) and asset == r["metadata"]["token_out"] else None
+        )
         node = dict(
             node_id=nid,
             entity_id=entity,
@@ -338,7 +374,9 @@ def build_dag(
             expandable=False,
             expanded=False,
             metadata=dict(
-                asset=asset, asset_symbol=r["asset_symbol"], decimals=r["decimals"]
+                asset=asset,
+                asset_symbol=meta["asset_out_symbol"] if meta else r["asset_symbol"],
+                decimals=meta["decimals_out"] if meta else r["decimals"],
             ),
         )
         for method in METHODS:
@@ -394,19 +432,25 @@ def build_dag(
         target.update(hop_min=len(paths[v]), hop_max=depths[v])
         target["metadata"]["shortest_path_edge_ids"] = paths[v]
         amounts = []
+        ratio = conversion_ratio(r) if _swap(r) else Fraction(1)
         for j, m in enumerate(METHODS):
             value = sum((pair[j] for pair in alloc.values()), Fraction())
             amounts.append(value)
             if "seed_id" not in r:
                 balances[u, m] -= value
-            balances[v, m] += value
+            balances[v, m] += value * ratio
             for sid, pair in alloc.items():
                 if "seed_id" not in r:
                     byseed[sid, src, m] -= pair[j]
-                byseed[sid, dst, m] += pair[j]
+                byseed[sid, dst, m] += pair[j] * ratio
+                if book:
+                    book.record(sid, m, r, src, dst, pair[j], pair[j] * ratio)
             for n, side in ((source, "outgoing"), (target, "incoming")):
                 field = f"{side}_raw_{m}"
-                n[field] = str(Fraction(n[field]) + value)
+                n[field] = str(
+                    Fraction(n[field])
+                    + (value if side == "outgoing" else value * ratio)
+                )
         edge = {
             k: r[k]
             for k in (
@@ -441,6 +485,12 @@ def build_dag(
                 sid: dict(zip(METHODS, map(str, pair))) for sid, pair in alloc.items()
             },
         )
+        if _swap(r):
+            edge["metadata"] = dict(
+                r["metadata"],
+                fifo_out_allocated_raw=str(amounts[0] * ratio),
+                haircut_out_allocated_raw=str(amounts[1] * ratio),
+            )
         edges.append(edge)
     topological_order(nodes, edges)
     for key, kind in sinks.items():
@@ -493,8 +543,14 @@ def build_dag(
                 for b in (
                     ("terminal_raw", "cex_raw") if bucket == "cex_raw" else (bucket,)
                 ):
-                    summary[b] += amount
+                    if book:
+                        book.entries[sid, m][unit(key)][b] += amount
+                    else:
+                        summary[b] += amount
                     totals[key[0], key[2], m][b] += amount
+            if book:
+                detail[m] = {"by_asset": book.report(s, m, BUCKETS)}
+                continue
             if sum(summary[b] for b in BUCKETS) != int(s["raw_amount"]):
                 raise ValueError("unbalanced " + m)
             detail[m] = {k: str(v) for k, v in summary.items()}
@@ -545,6 +601,19 @@ def build_dag(
             details=details, fifo_balanced=True, haircut_balanced=True
         ),
     )
+    if book:
+        summary["conversions"] = [
+            dict(
+                e["metadata"],
+                edge_id=e["edge_id"],
+                chain_id=e["chain_id"],
+                tx_hash=e["tx_hash"],
+                fifo_allocated_raw=e["fifo_allocated_raw"],
+                haircut_allocated_raw=e["haircut_allocated_raw"],
+            )
+            for e in edges
+            if _swap(e)
+        ]
     return pin(
         dict(
             schema_version=DAG_VERSION,

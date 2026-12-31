@@ -55,7 +55,13 @@ def verify(packet, dag=None):
                 != seed["from_address"].lower()
             ):
                 raise ValueError("deposit path seed source mismatch")
-            if chain[0].get("leg_type") not in (
+            if chain[0].get("leg_type") == "dex_swap":
+                from .conversion_accounting import conversion_ratio
+
+                conversion_ratio(chain[0])
+                if seed.get("leg_type") != "dex_swap" or not seed.get("metadata"):
+                    raise ValueError("missing swap seed evidence")
+            elif chain[0].get("leg_type") not in (
                 "seed",
                 "native",
                 "erc20",

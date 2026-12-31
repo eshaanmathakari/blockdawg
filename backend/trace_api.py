@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import asyncio, json, os, re, threading
+from contextlib import asynccontextmanager
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from backend.workspace_auth import local_guard
@@ -12,6 +13,11 @@ from observatory.trace_store import TraceStore
 from observatory.watch_store import WatchStore
 from tracer.dag_schema import CHAINS, digest
 
+# Next.js compression otherwise buffers short events until the stream closes.
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "X-Accel-Buffering": "no",
+}
 _HEX = re.compile(r"^0x[0-9a-fA-F]{64}$")
 _ADDR = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
@@ -52,7 +58,14 @@ class TraceAPI:
         try:
             self.store.update(jid, "running")
 
+            progress = {"phase": "running"}
+
             def emit(name, data):
+                if req["mode"] == "live" and "budget_remaining" in data:
+                    progress["budget_consumed"] = (
+                        req["max_budget"] - data["budget_remaining"]
+                    )
+                    self.store.update(jid, "running", progress=progress)
                 self.emit(jid, name, data)
 
             def cancelled():
@@ -80,7 +93,9 @@ class TraceAPI:
 
                 dag = run_live(req, emit, cancelled)
             state = "cancelled" if cancelled() else "completed"
-            self.store.update(jid, state, dag=dag, progress={"phase": state})
+            self.store.update(
+                jid, state, dag=dag, progress={**progress, "phase": state}
+            )
             emit(state, {"job_id": jid, "dag": dag})
         except Exception as e:
             self.store.update(jid, "failed", error=str(e))
@@ -105,7 +120,20 @@ class TraceAPI:
 
 def create_trace_router(api: TraceAPI | None = None):
     a = api or TraceAPI()
-    r = APIRouter(prefix="/api/v2/observatory/trace", tags=["trace"])
+
+    def background_enabled():
+        return os.getenv("BLOCKDAWG_WATCH_BACKGROUND") == "1"
+
+    @asynccontextmanager
+    async def lifespan(app):
+        if background_enabled():
+            a.watches.start_background()
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(a.watches.stop_background)
+
+    r = APIRouter(prefix="/api/v2/observatory/trace", tags=["trace"], lifespan=lifespan)
 
     def auth(request, authorization, x_admin_token):
         local_guard(request, authorization, x_admin_token)
@@ -113,6 +141,64 @@ def create_trace_router(api: TraceAPI | None = None):
     def only_keys(payload, allowed):
         if not isinstance(payload, dict) or set(payload) - set(allowed):
             raise HTTPException(400, "unknown or invalid request fields")
+
+    @r.get("/providers/health")
+    def provider_health(
+        request: Request,
+        authorization: str | None = Header(None),
+        x_admin_token: str | None = Header(None, alias="X-BlockDawg-Admin-Token"),
+    ):
+        auth(request, authorization, x_admin_token)
+        from tracer.provider_pool import health
+
+        return health()
+
+    @r.post("/historical/{key}", status_code=201)
+    def historical(
+        key: str,
+        request: Request,
+        authorization: str | None = Header(None),
+        x_admin_token: str | None = Header(None, alias="X-BlockDawg-Admin-Token"),
+    ):
+        """Keep the pinned DAG unchanged. This job never contacts live providers."""
+        auth(request, authorization, x_admin_token)
+        from tracer.historical_tapes import TAPES, replay
+
+        if key not in TAPES:
+            raise HTTPException(404, "unknown historical tape")
+        return replay_job("historical", key, replay, TAPES[key][2])
+
+    @r.post("/synthetic/{key}", status_code=201)
+    def synthetic(
+        key: str,
+        request: Request,
+        authorization: str | None = Header(None),
+        x_admin_token: str | None = Header(None, alias="X-BlockDawg-Admin-Token"),
+    ):
+        auth(request, authorization, x_admin_token)
+        from tracer.field_replay import _CASES, scenario
+
+        if key not in _CASES:
+            raise HTTPException(404, "unknown synthetic scenario")
+        return replay_job("synthetic", key, scenario)
+
+    def replay_job(mode, key, build, pin=None):
+        if not a.slots.acquire(blocking=False):
+            raise HTTPException(429, "trace job capacity reached")
+        try:
+            dag = build(key)
+            jid = a.store.create_job(
+                {
+                    "mode": mode,
+                    "tape_id": key,
+                    "tape_sha256": pin or dag["tape_sha256"],
+                    "chain_id": dag["seeds"][0]["chain_id"],
+                }
+            )
+            a.store.update(jid, "completed", dag=dag, progress={"phase": "completed"})
+            return {"job_id": jid}
+        finally:
+            a.slots.release()
 
     @r.get("/field-scorecard")
     def field_scorecard(
@@ -138,6 +224,8 @@ def create_trace_router(api: TraceAPI | None = None):
         x = a.store.get(jid)
         if not x:
             raise HTTPException(404, "job not found")
+        if x["request"]["mode"] == "historical":
+            raise HTTPException(409, "cannot watch historical replays")
         if "node_ids" not in payload:
             # Empty request means the current unspent set, as documented.
             node_ids = [
@@ -160,6 +248,8 @@ def create_trace_router(api: TraceAPI | None = None):
             raise HTTPException(400, "Select between 1 and 512 nodes")
         a.watches.put(jid, node_ids)
         a.watches.baseline(jid, x["dag"], node_ids)
+        if background_enabled() and x["request"]["mode"] == "live":
+            a.watches.start_background()
         return {"active": True, "node_ids": node_ids}
 
     @r.get("/jobs/{jid}/watch")
@@ -231,14 +321,7 @@ def create_trace_router(api: TraceAPI | None = None):
                     rows, next_block, gap = await asyncio.to_thread(
                         poll_node, node, after
                     )
-                    for row in rows:
-                        if (
-                            row.get("tx_hash")
-                            and row["from_address"] == node["address"].lower()
-                        ):
-                            a.watches.append_observation(
-                                jid, node["node_id"], row["tx_hash"]
-                            )
+                    a.watches.record_rows(jid, node, rows)
                     if next_block > after:
                         a.watches.set_cursor(jid, node["node_id"], next_block)
                     if gap:
@@ -257,7 +340,7 @@ def create_trace_router(api: TraceAPI | None = None):
         return StreamingResponse(
             stream(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache"},
+            headers=_SSE_HEADERS,
         )
 
     @r.get("/presets")
@@ -426,7 +509,7 @@ def create_trace_router(api: TraceAPI | None = None):
         return StreamingResponse(
             stream(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache"},
+            headers=_SSE_HEADERS,
         )
 
     @r.post("/jobs/{jid}/cancel")
@@ -459,6 +542,8 @@ def create_trace_router(api: TraceAPI | None = None):
         x = a.store.get(jid)
         if not x or not x["dag"]:
             raise HTTPException(404, "job not found")
+        if x["request"]["mode"] == "historical":
+            raise HTTPException(409, "cannot expand historical replays")
         hops = payload.get("additional_hops")
         budget = payload.get("budget")
         if (
@@ -482,16 +567,32 @@ def create_trace_router(api: TraceAPI | None = None):
         if not a.slots.acquire(blocking=False):
             raise HTTPException(429, "trace job capacity reached")
         try:
+            progress = dict(x["progress"])
+
+            def expansion_event(name, data):
+                if x["request"]["mode"] == "live" and "budget_remaining" in data:
+                    progress.update(
+                        expansion_budget=budget,
+                        expansion_consumed=budget - data["budget_remaining"],
+                    )
+                a.emit(jid, name, data, checkpoint=False)
+
             dag = expand_node(
                 x["dag"],
                 payload["node_id"],
                 hops,
                 payload["correlate_bridges"],
                 budget,
-                lambda name, data: a.emit(jid, name, data, checkpoint=False),
+                expansion_event,
                 lambda: False,
             )
-            a.store.update(jid, "completed", dag=dag, expected_version=x["version"])
+            a.store.update(
+                jid,
+                "completed",
+                dag=dag,
+                progress=progress,
+                expected_version=x["version"],
+            )
         except ValueError as e:
             raise HTTPException(409, "trace job changed or expansion invalid") from e
         finally:
