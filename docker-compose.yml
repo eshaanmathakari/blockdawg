@@ -1,0 +1,48 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    environment:
+      BLOCKDAWG_LOCAL_TRACE: "1"
+      BLOCKDAWG_OBSERVATORY_DB: /data/observatory.sqlite
+      BLOCKDAWG_TRACE_DB: /data/trace.sqlite
+      ALCHEMY_API_KEY: ${ALCHEMY_API_KEY:-}
+      ETHERSCAN_API_KEY: ${ETHERSCAN_API_KEY:-}
+      BLOCKDAWG_RPC_ETH: ${BLOCKDAWG_RPC_ETH:-}
+      BLOCKDAWG_RPC_ARB: ${BLOCKDAWG_RPC_ARB:-}
+      BLOCKDAWG_RPC_BASE: ${BLOCKDAWG_RPC_BASE:-}
+      BLOCKDAWG_RPC_POLYGON: ${BLOCKDAWG_RPC_POLYGON:-}
+      BLOCKDAWG_RPC_BSC: ${BLOCKDAWG_RPC_BSC:-}
+      BLOCKDAWG_ADMIN_TOKEN: ${BLOCKDAWG_ADMIN_TOKEN:-}
+    volumes:
+      - observatory_data:/data
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    environment:
+      BLOCKDAWG_BACKEND_URL: http://127.0.0.1:8000
+      NEXT_TELEMETRY_DISABLED: "1"
+    network_mode: service:backend
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/trace').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  observatory_data:

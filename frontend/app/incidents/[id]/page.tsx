@@ -273,6 +273,7 @@ export default function IncidentDeepDivePage() {
               <History size={12} />
               Open in Time Machine
             </Link>
+            <Link href="/trace" className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 px-3 py-1.5 text-xs font-semibold text-violet-200 hover:bg-violet-500/20">Trace in DAG</Link>
             <button
               type="button"
               onClick={() => {

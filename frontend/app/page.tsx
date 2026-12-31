@@ -295,6 +295,9 @@ export default function ObservatoryHomePage() {
                 temporal anti-leakage.
               </p>
               <div className="flex flex-wrap items-center gap-3 pt-1">
+                <Link href="/trace" className="rounded-lg border border-cyan-600 bg-cyan-950/60 px-4 py-2 text-sm font-medium text-cyan-200 hover:bg-cyan-900">
+                  Trace in DAG ↗
+                </Link>
                 <Link
                   href="/analyze"
                   className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-400"

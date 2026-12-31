@@ -50,7 +50,7 @@ from observatory.knowledge_graph import (
     build_corpus_graph,
 )
 
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 EVIDENCE_BUNDLE_VERSION = "evidence-bundle/1"
 
 VISIBILITY_LEVELS: tuple[str, ...] = (
@@ -162,6 +162,8 @@ class ObservatoryStore:
                     self._apply_v3()
                 if current < 4 <= target:
                     self._apply_v4()
+                if current < 5 <= target:
+                    self._apply_v5()
             return self.schema_version()
 
     def rollback_to(self, target_version: int) -> int:
@@ -171,6 +173,8 @@ class ObservatoryStore:
             raise ValueError(f"Unsupported rollback target {target}; expected 0..{CURRENT_SCHEMA_VERSION}")
         with self._lock:
             current = self.schema_version()
+            if current >= 5 > target:
+                self._rollback_v5()
             if current >= 4 > target:
                 self._rollback_v4()
             if current >= 3 > target:
@@ -180,6 +184,35 @@ class ObservatoryStore:
             if current >= 1 > target:
                 self._rollback_v1()
             return self.schema_version()
+
+    def _apply_v5(self) -> None:
+        self._conn.execute("BEGIN IMMEDIATE;")
+        try:
+            self._conn.execute("""CREATE TABLE IF NOT EXISTS trace_jobs(job_id TEXT PRIMARY KEY, request_json TEXT NOT NULL, status TEXT NOT NULL, progress_json TEXT NOT NULL, dag_json TEXT, error TEXT, version INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, updated REAL NOT NULL)""")
+            self._conn.execute("CREATE TABLE IF NOT EXISTS trace_snapshots(snapshot_id TEXT PRIMARY KEY,job_id TEXT NOT NULL,dag_sha256 TEXT NOT NULL,dag_json TEXT NOT NULL,created REAL NOT NULL)")
+            self._conn.execute("CREATE TABLE IF NOT EXISTS trace_annotations(annotation_id TEXT PRIMARY KEY,job_id TEXT NOT NULL,node_id TEXT NOT NULL,kind TEXT NOT NULL,value TEXT NOT NULL,created REAL NOT NULL)")
+            self._conn.execute("CREATE TABLE IF NOT EXISTS freeze_packets(packet_id TEXT PRIMARY KEY,job_id TEXT NOT NULL,packet_sha256 TEXT NOT NULL,packet_json TEXT NOT NULL,created REAL NOT NULL)")
+            for trig, table in (("trg_trace_snapshots_no_update","trace_snapshots"),("trg_trace_snapshots_no_delete","trace_snapshots"),("trg_trace_annotations_no_update","trace_annotations"),("trg_trace_annotations_no_delete","trace_annotations"),("trg_freeze_packets_no_update","freeze_packets"),("trg_freeze_packets_no_delete","freeze_packets")):
+                action = "UPDATE" if trig.endswith("no_update") else "DELETE"
+                self._conn.execute(f"CREATE TRIGGER IF NOT EXISTS {trig} BEFORE {action} ON {table} BEGIN SELECT RAISE(ABORT,'immutable history: trace row'); END")
+            self._conn.execute("INSERT OR REPLACE INTO schema_migrations(version,name) VALUES(5,'trace_jobs_snapshots_annotations')")
+            self._conn.execute("COMMIT;")
+        except Exception:
+            if self._conn.in_transaction: self._conn.execute("ROLLBACK;")
+            raise
+
+    def _rollback_v5(self) -> None:
+        self._conn.execute("BEGIN IMMEDIATE;")
+        try:
+            for name in ("trg_trace_snapshots_no_update","trg_trace_snapshots_no_delete","trg_trace_annotations_no_update","trg_trace_annotations_no_delete","trg_freeze_packets_no_update","trg_freeze_packets_no_delete"):
+                self._conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+            for name in ("freeze_packets","trace_annotations","trace_snapshots","trace_jobs"):
+                self._conn.execute(f"DROP TABLE IF EXISTS {name}")
+            self._conn.execute("DELETE FROM schema_migrations WHERE version=5")
+            self._conn.execute("COMMIT;")
+        except Exception:
+            if self._conn.in_transaction: self._conn.execute("ROLLBACK;")
+            raise
 
     def _apply_v1(self) -> None:
         self._conn.execute("BEGIN IMMEDIATE;")

@@ -1,0 +1,7 @@
+{
+  "app/live/page.tsx": {
+    "@next/next/no-html-link-for-pages": {
+      "count": 1
+    }
+  }
+}

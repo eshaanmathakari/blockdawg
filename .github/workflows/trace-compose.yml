@@ -1,0 +1,45 @@
+name: Trace Compose acceptance
+on:
+  pull_request:
+    paths:
+      - "Dockerfile.*"
+      - "docker-compose.yml"
+      - ".dockerignore"
+      - ".github/workflows/trace-compose.yml"
+      - "backend/**"
+      - "observatory/**"
+      - "tracer/**"
+      - "frontend/**"
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the keyless workspace
+        run: |
+          docker compose config --quiet
+          docker compose up --build --detach --wait --wait-timeout 150
+      - name: Trace through the browser origin and verify offline
+        run: |
+          set -euo pipefail
+          url=http://127.0.0.1:3000/api/v2/observatory/trace/jobs
+          job=$(curl -fsS --json '{"mode":"preset","preset_id":"bridge","chain_id":1,"max_hops":12,"max_budget":30}' "$url" | jq -er .job_id)
+          for attempt in {1..30}; do
+            curl -fsS "$url/$job" > /tmp/job.json
+            if jq -e '.status == "completed"' /tmp/job.json; then break; fi
+            sleep 1
+          done
+          jq -e '.status == "completed" and (.dag.summary.cex_targets | length > 0)' /tmp/job.json
+          jq .dag /tmp/job.json > /tmp/dag.json
+          curl -fsS --json '{}' "$url/$job/freeze-packet" > /tmp/packet.json
+          python3 -B -S -m tracer.verify_freeze_packet --packet /tmp/packet.json --dag /tmp/dag.json
+          docker compose down
+          docker compose up -d --wait --wait-timeout 150
+          curl -fsS "$url/$job" | jq -er .dag.content_sha256 | grep -Fx "$(jq -r .content_sha256 /tmp/dag.json)"
+      - if: failure()
+        run: docker compose logs --tail=100
+      - if: always()
+        run: docker compose down -v
