@@ -1,0 +1,28 @@
+[Unit]
+Description=BlockDawg private Observatory API
+After=network.target
+
+[Service]
+User=blockdawg
+Group=blockdawg
+WorkingDirectory=/opt/blockdawg
+EnvironmentFile=/etc/blockdawg/private.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=BLOCKDAWG_OBSERVATORY_DB=/var/lib/blockdawg/observatory.db
+StateDirectory=blockdawg
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/blockdawg/.venv/bin/python -m uvicorn backend.production:create_app --factory --host 127.0.0.1 --port 8000 --workers 1 --no-access-log --no-proxy-headers --limit-concurrency 64
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

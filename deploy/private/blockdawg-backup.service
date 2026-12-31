@@ -1,0 +1,20 @@
+[Unit]
+Description=Verified BlockDawg SQLite snapshot
+After=blockdawg.service
+
+[Service]
+Type=oneshot
+User=blockdawg
+Group=blockdawg
+WorkingDirectory=/opt/blockdawg
+StateDirectory=blockdawg blockdawg-backups
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/bin/sh -ec 'exec /opt/blockdawg/.venv/bin/python -B -m backend.snapshots /var/lib/blockdawg/observatory.db "/var/lib/blockdawg-backups/$(date -u +%%Y%%m%%dT%%H%%M%%SZ).db"'
+TimeoutStartSec=10min
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
+CapabilityBoundingSet=
