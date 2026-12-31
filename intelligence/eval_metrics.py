@@ -772,11 +772,16 @@ def compute_backward_retention(
 # Canonical SHA-256 scorecard pinning
 # ---------------------------------------------------------------------------
 
+def _scorecard_body(scorecard: Mapping[str, Any]) -> dict[str, Any]:
+    # Only the top-level timing is volatile. Never strip nested metrics.
+    return {k: v for k, v in scorecard.items() if k not in ("scorecard_sha256", "runtime_ms")}
+
+
 def pin_scorecard(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Return a canonical copy of *payload* pinned with ``scorecard_sha256``."""
     body = {k: v for k, v in payload.items() if k != "scorecard_sha256"}
     body.setdefault("schema_version", CONTINUAL_SCORECARD_SCHEMA)
-    digest = sha256_canonical(body)
+    digest = sha256_canonical(_scorecard_body(body))
     body["scorecard_sha256"] = digest
     return body
 
@@ -786,8 +791,7 @@ def verify_scorecard_pin(scorecard: Mapping[str, Any]) -> bool:
     stored = scorecard.get("scorecard_sha256")
     if not isinstance(stored, str) or len(stored) != 64:
         return False
-    body = {k: v for k, v in scorecard.items() if k != "scorecard_sha256"}
-    return stored == sha256_canonical(body)
+    return stored == sha256_canonical(_scorecard_body(scorecard))
 
 
 __all__ = [
