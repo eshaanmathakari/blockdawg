@@ -294,6 +294,28 @@ export default function DagCanvas({
                 onClick={() => onSelect(n.node_id)}
                 className="cursor-pointer"
               >
+                {n.entity_class === "dex_router" && (
+                  <g pointerEvents="none">
+                    <rect
+                      x="-24"
+                      y="-31"
+                      width="48"
+                      height="15"
+                      rx="7"
+                      fill="#16302f"
+                      stroke="#47b7a5"
+                    />
+                    <text
+                      textAnchor="middle"
+                      y="-20"
+                      fill="#8ee4d5"
+                      fontSize="8"
+                      fontWeight="700"
+                    >
+                      SWAP
+                    </text>
+                  </g>
+                )}
                 <circle
                   r={active ? 17 : terminal || term ? 14 : 10}
                   fill="#0c1724"

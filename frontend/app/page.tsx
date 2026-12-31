@@ -298,6 +298,9 @@ export default function ObservatoryHomePage() {
                 <Link href="/trace" className="rounded-lg border border-cyan-600 bg-cyan-950/60 px-4 py-2 text-sm font-medium text-cyan-200 hover:bg-cyan-900">
                   Trace in DAG ↗
                 </Link>
+                <Link href="/scan" className="rounded-lg border border-slate-700 bg-slate-900/60 px-4 py-2 text-sm font-medium text-slate-200 hover:border-cyan-700">
+                  Evidence reports ↗
+                </Link>
                 <Link
                   href="/analyze"
                   className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-400"

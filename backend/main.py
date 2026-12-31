@@ -31,6 +31,8 @@ try:
 except ImportError:
     from backend.trace_api import create_trace_router as _create_trace_router
 
+from backend.scan_api import create_scan_router
+
 API_VERSION = "0.3.0"
 
 app = FastAPI(title="BlockDawg Forensics & Observatory API", version=API_VERSION)
@@ -53,6 +55,7 @@ if _observatory_router is not None:
     app.include_router(_observatory_router)
 
 app.include_router(_create_trace_router())
+app.include_router(create_scan_router())
 
 
 @app.get("/")

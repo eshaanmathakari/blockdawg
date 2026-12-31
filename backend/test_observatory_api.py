@@ -124,7 +124,7 @@ class ObservatoryServiceUnitTest(unittest.TestCase):
         self.assertEqual(health["operational_incidents"], 0)
         self.assertEqual(health["demonstration_incidents"], 10)
         self.assertEqual(health["synthetic_incidents"], 4)
-        self.assertEqual(health["schema_version"], 5)
+        self.assertEqual(health["schema_version"], 6)
         self.assertEqual(health["modules"], {
             "observatory": "ok",
             "watchdog": "ok",
@@ -468,7 +468,7 @@ class ObservatoryServiceUnitTest(unittest.TestCase):
         self.assertTrue(clm["pin_valid"])
 
         obs_status = self.svc.get_observation_status(chain="ethereum")
-        self.assertEqual(obs_status["schema_version"], 5)
+        self.assertEqual(obs_status["schema_version"], 6)
         self.assertEqual(obs_status["observation_coverage"]["observed_blocks"], 10)
         self.assertEqual(obs_status["observation_coverage"]["unavailable_blocks"], 2)
         # Observation coverage strictly separated from incident coverage!
@@ -983,7 +983,7 @@ class ObservatoryLiveHTTPIntegrationTest(unittest.TestCase):
                 # Phase 1: observation status, coverage, runs, canonical envelopes
                 st, obs_st, _ = _http_json(f"{base_url}/api/v2/observatory/observation/status")
                 self.assertEqual(st, 200)
-                self.assertEqual(obs_st["schema_version"], 5)
+                self.assertEqual(obs_st["schema_version"], 6)
                 self.assertIn("observation_coverage", obs_st)
                 self.assertIn("incident_coverage", obs_st)
 

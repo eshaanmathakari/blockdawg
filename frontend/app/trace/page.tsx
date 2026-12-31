@@ -23,11 +23,26 @@ export default function TraceHome() {
     [budget, setBudget] = useState("100"),
     [loading, setLoading] = useState(false),
     [error, setError] = useState("");
+  const [scorecard, setScorecard] = useState<Record<string, unknown> | null>(
+    null,
+  );
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    if (q.get("address")) {
+      setMode("live");
+      setHash(q.get("address") || "");
+    }
+    if (q.get("chain")) setChain(q.get("chain") || "1");
+  }, []);
   useEffect(() => {
     fetch(base + "/jobs")
       .then((r) => (r.ok ? r.json() : null))
       .then((x) => setJobs(x?.jobs?.slice(0, 5) || []))
       .catch(() => setJobs([]));
+    fetch(base + "/field-scorecard")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((x) => setScorecard(x))
+      .catch(() => {});
     fetch(`${base}/presets`)
       .then((r) => r.json())
       .then((x) => setPresets(x.presets || []))
@@ -286,6 +301,35 @@ export default function TraceHome() {
             </p>
           </section>
           <aside className="space-y-4">
+            {scorecard && (
+              <section className="rounded-2xl border border-slate-800 bg-[#0b111b] p-5">
+                <p className="text-xs uppercase tracking-widest text-slate-500">
+                  Field replay scorecard
+                </p>
+                <p className="mt-2 text-sm font-medium">
+                  {String(scorecard.provenance_class || "Provenance recorded")}
+                </p>
+                <p className="mt-2 text-xs text-slate-400">
+                  {Array.isArray(scorecard.cases) ? scorecard.cases.length : 0}{" "}
+                  cases · synthetic transfer histories
+                </p>
+                <details className="my-3 text-xs text-slate-300">
+                  <summary className="cursor-pointer text-cyan-300">Inspect replay results</summary>
+                  {Array.isArray(scorecard.cases) && scorecard.cases.map((row) => (
+                    <div key={row.id} className="mt-3 border-t border-slate-800 pt-2">
+                      <p>{row.title}</p>
+                      <p className="mt-1 text-slate-400">FIFO {row.fifo_conserved ? "✓" : "failed"} · Haircut {row.haircut_conserved ? "✓" : "failed"} · Replay {row.reproducible ? "✓" : "failed"}</p>
+                    </div>
+                  ))}
+                </details>
+                <a
+                  className="mt-3 inline-block text-[11px] text-cyan-300"
+                  href="/api/v2/observatory/trace/field-scorecard"
+                >
+                  View scorecard JSON →
+                </a>
+              </section>
+            )}
             {jobs.length > 0 && (
               <section className="rounded-2xl border border-slate-800 bg-[#0b111b] p-5">
                 <h3 className="mb-3 text-sm font-medium">

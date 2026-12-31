@@ -69,3 +69,7 @@ def require_fields(obj, kind):
     if not isinstance(obj, dict) or set(FIELDS[kind].split()).difference(obj):
         raise ValueError(f"incomplete {kind}")
     check_numbers(obj)
+
+FIELD_VERSION = "field-scorecard/1"
+WATCH_EVENTS = ("dormant_funds_moved", "dex_swap_detected",
+                "bridge_exit_detected", "cex_deposit_detected")

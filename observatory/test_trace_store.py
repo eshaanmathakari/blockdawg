@@ -33,8 +33,11 @@ class TraceStoreTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             s = ObservatoryStore(f"{tmp}/trace-test.sqlite")
+            self.assertEqual(s.schema_version(), 6)
+            s.rollback_to(5)
             self.assertEqual(s.schema_version(), 5)
             s.rollback_to(4)
             self.assertEqual(s.schema_version(), 4)
-            s.migrate()
+            s.migrate(5)
             self.assertEqual(s.schema_version(), 5)
+            self.assertEqual(s.migrate(), 6)

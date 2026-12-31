@@ -191,3 +191,27 @@ It does not authenticate a provider or prove that data was complete.
 For an isolated smoke test install `backend/requirements.txt` into a local
 Python 3.12 environment, activate it and run `scripts/smoke_dag_e2e.sh`.
 See [the wire contract](docs/v0.6_dag_contract.md) for endpoint details.
+
+## v0.7 review branch
+
+Run `docker compose up --build` and open [Evidence review](http://localhost:3000/scan)
+or [Trace Studio](http://localhost:3000/trace). No API key is required for
+the offline examples. With the services running, execute
+`scripts/smoke_v07_e2e.sh` from the repository root.
+
+* **Evidence review** builds four synthetic reports from trace fixtures.
+  Export canonical JSON, SARIF 2.1.0, Markdown or printable HTML. Verify a
+  JSON export with `python3 -B -S -m scanner.verify_audit_report --report report.json`.
+  A promotion creates a private, unreviewed synthetic incident.
+* **Trace Studio** replays five normalized synthetic transfer histories,
+  checking FIFO and Haircut conservation and byte-for-byte reproducibility.
+  The results do not measure historical recovery or live provider accuracy.
+  Wallet selections and alerts persist in SQLite v6. Polling runs only while
+  the event stream is open. Public providers can throttle or omit history.
+* **Limits** include incomplete live bridge continuation and no cross-asset
+  conversion attribution from swap signatures alone. This branch adds no
+  automatic contract risk assessment, deployment radar or fork execution.
+  No packet is sent to an exchange. Investigators must verify evidence,
+  labels and gaps independently.
+
+See [the v0.7 wire contract](docs/v0.7_unified_contract.md) for details.

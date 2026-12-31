@@ -101,6 +101,10 @@ export default function TraceDetail({
     [verified, setVerified] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const [watching, setWatching] = useState(false),
+    [watchEvents, setWatchEvents] = useState<
+      Array<{ event_type: string; node_id: string; tx_hash: string }>
+    >([]);
   const load = useCallback(async () => {
     if (!id) return;
     try {
@@ -142,6 +146,39 @@ export default function TraceDetail({
       clearInterval(timer);
     };
   }, [id, job?.status, load]);
+  useEffect(() => {
+    if (!id) return;
+    fetch(`${api}/jobs/${id}/watch`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((x) => setWatching(Boolean(x?.active)))
+      .catch(() => {});
+  }, [id]);
+  useEffect(() => {
+    if (!id || !watching) return;
+    const source = new EventSource(`${api}/jobs/${id}/watch/events`);
+    source.addEventListener("coverage_gap", (e) => {
+      setError("Watch coverage gap · " + JSON.parse(e.data).reason);
+    });
+    source.onmessage = (e) => {
+      try {
+        setWatchEvents((xs) => [JSON.parse(e.data), ...xs].slice(0, 5));
+      } catch {}
+    };
+    return () => source.close();
+  }, [id, watching]);
+  async function toggleWatch() {
+    const r = await fetch(`${api}/jobs/${id}/watch`, {
+      method: watching ? "DELETE" : "POST",
+      headers: { "content-type": "application/json" },
+      body: watching ? undefined : JSON.stringify({}),
+    });
+    if (r.ok) {
+      const x = await r.json();
+      setWatching(Boolean(x.active));
+    } else {
+      setError((await r.json()).detail || "Watch unavailable");
+    }
+  }
   const dag = job?.dag;
   const dates = [
     ...new Set(dag?.edges.map((e) => e.timestamp_utc) || []),
@@ -250,6 +287,9 @@ export default function TraceDetail({
             >
               <ArrowLeft size={15} />
             </Link>
+            <Link href="/scan" className="text-xs text-cyan-300">
+              Evidence review
+            </Link>
             <div>
               <p className="text-sm font-semibold">Investigation studio</p>
               <p className="font-mono text-[10px] text-slate-500">
@@ -277,6 +317,9 @@ export default function TraceDetail({
               className="flex items-center gap-2 rounded-lg bg-cyan-300 px-3 py-2 text-xs font-semibold text-[#071019] disabled:opacity-40"
             >
               <Snowflake size={14} /> Freeze packet
+            </button>
+            <button disabled={!dag} onClick={() => void toggleWatch()} className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-cyan-300 disabled:opacity-40">
+              {watching ? "Stop watch" : "Watch unspent wallets"}
             </button>
           </div>
         </div>
@@ -319,6 +362,17 @@ export default function TraceDetail({
               </span>
             )}
           </div>
+          {watching && <p className="mb-3 text-xs text-sky-300">{dag.mode === "demo_scenario" ? "Demo watch saved. Synthetic wallets are never polled." : "Polling one wallet every 10 seconds while this view is open."}</p>}
+          {watchEvents.length > 0 && (
+            <div className="mb-3 rounded-xl border border-cyan-400/20 bg-cyan-400/[.04] p-3 text-[10px] text-slate-300">
+              <b className="text-cyan-200">Live watch events</b>
+              {watchEvents.map((x, i) => (
+                <p key={i} className="mt-1">
+                  {x.event_type} · {x.node_id} · {x.tx_hash}
+                </p>
+              ))}
+            </div>
+          )}
           <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4 [overflow-wrap:anywhere]">
             {[
               ["SEED PRINCIPAL", measure("principal")],
@@ -481,6 +535,7 @@ export default function TraceDetail({
                 {node ? (
                   <>
                     <h2 className="mt-3 font-medium">{label(node)}</h2>
+                    <Link className="text-xs text-cyan-300" href={`/scan?address=${encodeURIComponent(node.address)}&chain=${node.chain_id}`}>Review evidence →</Link>
                     <p className="mt-1 break-all font-mono text-[10px] text-slate-500">
                       {node.address}
                     </p>
@@ -628,7 +683,7 @@ export default function TraceDetail({
                     return (
                       <div className="mt-3 text-[10px]">
                         <p className="font-medium text-slate-200">
-                          {e.asset_symbol} · {e.leg_type}
+                          {e.asset_symbol} · {e.bridge_protocol || e.leg_type}
                         </p>
                         <p className="mt-1 text-slate-500">
                           {e.timestamp_utc} · log {e.log_index}

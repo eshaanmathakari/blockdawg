@@ -4,11 +4,12 @@ from __future__ import annotations
 import asyncio, json, os, re, threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
-from urllib.parse import urlparse
+from backend.workspace_auth import local_guard
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from observatory.trace_store import TraceStore
+from observatory.watch_store import WatchStore
 from tracer.dag_schema import CHAINS, digest
 
 _HEX = re.compile(r"^0x[0-9a-fA-F]{64}$")
@@ -18,6 +19,7 @@ _ADDR = re.compile(r"^0x[0-9a-fA-F]{40}$")
 class TraceAPI:
     def __init__(self, store=None, executor=None):
         self.store = store or TraceStore(os.getenv("BLOCKDAWG_TRACE_DB") or None)
+        self.watches = WatchStore(self.store)
         self.executor = executor or ThreadPoolExecutor(
             max_workers=2, thread_name_prefix="trace"
         )
@@ -38,6 +40,9 @@ class TraceAPI:
                 and isinstance(data.get("dag"), dict)
             ):
                 self.store.update(jid, "running", dag=data["dag"])
+                # Watch only observations newly added to an actual live DAG.
+                for alert in self.watches.observe(jid, data["dag"]):
+                    self.events.setdefault(jid, []).append(("watch_alert", alert))
 
     def cancel(self, jid):
         with self.lock:
@@ -102,49 +107,158 @@ def create_trace_router(api: TraceAPI | None = None):
     a = api or TraceAPI()
     r = APIRouter(prefix="/api/v2/observatory/trace", tags=["trace"])
 
-    def local_guard(
-        request: Request, authorization: str | None, x_admin_token: str | None
-    ):
-        host = request.client.host if request.client else ""
-        host_header = (
-            request.headers.get("host", "").split(":", 1)[0].strip("[]").lower()
-        )
-        origin = request.headers.get("origin")
-        peer_loop = host in {
-            "127.0.0.1",
-            "::1",
-            "localhost",
-            "testclient",
-            "backend",
-        }
-        local_host = host_header in {"127.0.0.1", "::1", "localhost", "backend"}
-        loop = local_host and peer_loop
-        if origin:
-            p = urlparse(origin)
-            origin_local = p.hostname in {"127.0.0.1", "::1", "localhost"}
-            loop = local_host and origin_local and peer_loop
-        if os.getenv("BLOCKDAWG_LOCAL_TRACE") == "1" and loop:
-            return
-        try:
-            from backend.auth import require_admin_auth
-
-            require_admin_auth(
-                authorization=authorization,
-                x_admin_token=x_admin_token,
-                configured_token=os.getenv("BLOCKDAWG_ADMIN_TOKEN"),
-            )
-        except Exception as e:
-            raise HTTPException(
-                getattr(e, "status_code", 401),
-                getattr(e, "detail", "authentication required"),
-            ) from e
-
     def auth(request, authorization, x_admin_token):
         local_guard(request, authorization, x_admin_token)
 
     def only_keys(payload, allowed):
         if not isinstance(payload, dict) or set(payload) - set(allowed):
             raise HTTPException(400, "unknown or invalid request fields")
+
+    @r.get("/field-scorecard")
+    def field_scorecard(
+        request: Request,
+        authorization: str | None = Header(None),
+        x_admin_token: str | None = Header(None, alias="X-BlockDawg-Admin-Token"),
+    ):
+        auth(request, authorization, x_admin_token)
+        from tracer.field_replay import scorecard
+
+        return scorecard()
+
+    @r.post("/jobs/{jid}/watch")
+    def put_watch(
+        jid: str,
+        payload: dict[str, Any],
+        request: Request,
+        authorization: str | None = Header(None),
+        x_admin_token: str | None = Header(None, alias="X-BlockDawg-Admin-Token"),
+    ):
+        auth(request, authorization, x_admin_token)
+        only_keys(payload, {"node_ids"})
+        x = a.store.get(jid)
+        if not x:
+            raise HTTPException(404, "job not found")
+        if "node_ids" not in payload:
+            # Empty request means the current unspent set, as documented.
+            node_ids = [
+                n.get("node_id")
+                for n in (x["dag"] or {}).get("nodes", [])
+                if n.get("node_id") and n.get("remaining_raw_fifo") not in (None, "0")
+            ]
+        else:
+            node_ids = payload["node_ids"]
+            if (
+                not isinstance(node_ids, list)
+                or any(not isinstance(n, str) or not n for n in node_ids)
+                or len(set(node_ids)) != len(node_ids)
+            ):
+                raise HTTPException(400, "node_ids must be unique strings")
+            known = {n.get("node_id") for n in (x["dag"] or {}).get("nodes", [])}
+            if any(n not in known for n in node_ids):
+                raise HTTPException(400, "unknown node_id")
+        if not node_ids or len(node_ids) > 512:
+            raise HTTPException(400, "Select between 1 and 512 nodes")
+        a.watches.put(jid, node_ids)
+        a.watches.baseline(jid, x["dag"], node_ids)
+        return {"active": True, "node_ids": node_ids}
+
+    @r.get("/jobs/{jid}/watch")
+    def get_watch(
+        jid: str,
+        request: Request,
+        authorization: str | None = Header(None),
+        x_admin_token: str | None = Header(None, alias="X-BlockDawg-Admin-Token"),
+    ):
+        auth(request, authorization, x_admin_token)
+        if not a.store.get(jid):
+            raise HTTPException(404, "job not found")
+        return a.watches.get(jid)
+
+    @r.delete("/jobs/{jid}/watch")
+    def delete_watch(
+        jid: str,
+        request: Request,
+        authorization: str | None = Header(None),
+        x_admin_token: str | None = Header(None, alias="X-BlockDawg-Admin-Token"),
+    ):
+        auth(request, authorization, x_admin_token)
+        if not a.store.get(jid):
+            raise HTTPException(404, "job not found")
+        a.watches.delete(jid)
+        return a.watches.get(jid)
+
+    @r.get("/jobs/{jid}/watch/events")
+    async def watch_sse(
+        jid: str,
+        request: Request,
+        authorization: str | None = Header(None),
+        x_admin_token: str | None = Header(None, alias="X-BlockDawg-Admin-Token"),
+    ):
+        auth(request, authorization, x_admin_token)
+        if not a.store.get(jid):
+            raise HTTPException(404, "job not found")
+        try:
+            cursor = max(0, int(request.headers.get("last-event-id", "0")))
+        except ValueError:
+            raise HTTPException(400, "invalid Last-Event-ID")
+
+        async def stream():
+            nonlocal cursor
+            poll_index = 0
+            while not await request.is_disconnected():
+                # Each connected stream performs bounded, read-only chain polling.
+                # One watched wallet and four blocks per pass caps provider work.
+                current = a.store.get(jid)
+                if not current or not a.watches.get(jid)["active"]:
+                    return
+                watched = a.watches.watched_nodes(jid, current.get("dag"))
+                req = current.get("request", {})
+                if req.get("mode") == "live" and watched:
+                    from tracer.live_watch import poll_node
+
+                    node = watched[poll_index % len(watched)]
+                    poll_index += 1
+                    default = max(
+                        (
+                            e.get("block_number", 0)
+                            for e in (current.get("dag") or {}).get("edges", [])
+                            if node["node_id"]
+                            in (e.get("source_node_id"), e.get("target_node_id"))
+                        ),
+                        default=0,
+                    )
+                    after = a.watches.cursor(jid, node["node_id"], default)
+                    rows, next_block, gap = await asyncio.to_thread(
+                        poll_node, node, after
+                    )
+                    for row in rows:
+                        if (
+                            row.get("tx_hash")
+                            and row["from_address"] == node["address"].lower()
+                        ):
+                            a.watches.append_observation(
+                                jid, node["node_id"], row["tx_hash"]
+                            )
+                    if next_block > after:
+                        a.watches.set_cursor(jid, node["node_id"], next_block)
+                    if gap:
+                        yield (
+                            "event: coverage_gap\ndata: "
+                            + json.dumps({"reason": gap})
+                            + "\n\n"
+                        )
+                alerts = a.watches.alerts_after(jid, cursor)
+                for item in alerts:
+                    cursor = item["id"]
+                    yield f"id: {cursor}\ndata: {json.dumps({k: v for k, v in item.items() if k != 'id'}, separators=(',', ':'))}\n\n"
+                yield ": keepalive\n\n"
+                await asyncio.sleep(10)
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @r.get("/presets")
     def presets(

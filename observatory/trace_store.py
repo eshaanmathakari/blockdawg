@@ -10,7 +10,7 @@ from typing import Any
 
 
 class TraceStore:
-    VERSION = 5
+    VERSION = 6
 
     def __init__(self, path: str | Path | None = None) -> None:
         if path is None:
@@ -27,7 +27,7 @@ class TraceStore:
         self.db = self._observatory._conn
 
     def migrate(self) -> None:
-        self._observatory.migrate(5)
+        self._observatory.migrate(self.VERSION)
 
     def recover_interrupted(self):
         """The local runner has one process. Retain interrupted jobs for expansion."""
