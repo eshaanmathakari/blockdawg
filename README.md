@@ -1,4 +1,10 @@
-# BlockDawg Observatory (v0.3.0)
+# BlockDawg Observatory
+
+**Trace Studio v0.7b** · Run `docker compose up --build`, then open
+[Trace Studio](http://localhost:3000/trace) → **Inspect replay results**.
+Choose the Uniswap V3 history and select **Open trace** to inspect two swaps
+and an onward USDT transfer without an API key. See [live tracing](#live-scope)
+for provider limits and [acceptance](#v07b-replay-and-acceptance) for verification.
 
 **Open, reproducible, exact-accounting blockchain incident forensics and defensive observatory.**
 
@@ -124,7 +130,7 @@ python -B -m unittest discover -s tracer
 - **Frozen (`frontend/app/live/FROZEN.md`):** Legacy `/live` page and local `/evidence` verifier remain intact.
 - **Archived (`archive/legacy-v1-stack` branch):** Legacy Neo4j/LLM/mock v1 backend, `docker-compose.yml`, and root Hardhat scaffold remain archived off `main`.
 
-## v0.6 · Trace studio
+## Trace Studio
 
 Run `docker compose up --build` from the repository root. Open
 [localhost:3000/trace](http://localhost:3000/trace). The first image build
@@ -152,12 +158,30 @@ covers up to four blocks and reports the missing history. Internal traces,
 prior clean balances, gas and historical label coverage may be incomplete.
 Treat remaining balances as ledger allocations, not current wallet balances.
 
-Across V3 lookup uses a fill locator and checks both receipts and pool addresses
-for supported same-unit routes. OFT, CCTP and THORChain correlation requires
-paired evidence in a normalized tape. There is no general live destination
-index. Unresolved exits stay in coverage gaps. Seed retrieval can succeed
-without finding onward transfers. A failed seed lookup produces no principal
-and cannot generate a packet. Live investigations remain unverified on promotion.
+The client tries public RPCs and indexers subject to a per-job request budget,
+provider rate limits, backoff and circuit breakers. Routescan and Blockscout
+coverage varies by chain. BNB has no hosted Blockscout fallback. Inspect
+`GET /api/v2/observatory/trace/providers/health` for per-process counts,
+key modes, backoff and circuit states. The private response tape stays in
+memory for client replay. SQLite stores the normalized DAG tape.
+
+The decoder checks Uniswap V2 and V3, Curve, Balancer V2, 1inch and 0x events
+against same-receipt movements. Each verified swap carries FIFO and Haircut
+allocations into the output token at the exact ratio of raw amounts. The
+inspector shows both units. Ambiguous routing and missing payout evidence
+leave gaps. Unknown clean balances can change the attribution.
+
+| Bridge | Required evidence for supported live routes |
+|---|---|
+| Across V3 | SpokePool deposit and fill receipts with matching origin, destination and deposit ID |
+| Circle CCTP V1 | USDC burn and destination mint with matching source domain and nonce |
+| LayerZero OFT | Matching GUID on registered Stargate V2 ETH or USDC pools |
+| THORChain | Same-unit EVM router payout with an OUT memo referencing the inbound transaction and matching recipient |
+
+Across uses a fill locator. Other destination searches cover at most 1,920
+blocks. Unsupported assets, non-EVM targets such as LTC, and missing exits
+remain unresolved. A failed seed lookup produces no principal or packet.
+Live investigations remain unverified on promotion.
 
 Optional overrides are listed in [the environment example](.env.example).
 Set `ALCHEMY_API_KEY`, `ETHERSCAN_API_KEY`, or a trusted
@@ -192,7 +216,7 @@ For an isolated smoke test install `backend/requirements.txt` into a local
 Python 3.12 environment, activate it and run `scripts/smoke_dag_e2e.sh`.
 See [the wire contract](docs/v0.6_dag_contract.md) for endpoint details.
 
-## v0.7 review branch
+## v0.7b replay and acceptance
 
 Run `docker compose up --build` and open [Evidence review](http://localhost:3000/scan)
 or [Trace Studio](http://localhost:3000/trace). No API key is required for
@@ -203,15 +227,20 @@ the offline examples. With the services running, execute
   Export canonical JSON, SARIF 2.1.0, Markdown or printable HTML. Verify a
   JSON export with `python3 -B -S -m scanner.verify_audit_report --report report.json`.
   A promotion creates a private, unreviewed synthetic incident.
-* **Trace Studio** replays five normalized synthetic transfer histories,
-  checking FIFO and Haircut conservation and byte-for-byte reproducibility.
-  The results do not measure historical recovery or live provider accuracy.
-  Wallet selections and alerts persist in SQLite v6. Polling runs only while
-  the event stream is open. Public providers can throttle or omit history.
-* **Limits** include incomplete live bridge continuation and no cross-asset
-  conversion attribution from swap signatures alone. This branch adds no
-  automatic contract risk assessment, deployment radar or fork execution.
-  No packet is sent to an exchange. Investigators must verify evidence,
-  labels and gaps independently.
+* **Trace Studio** separates four historical tapes from five synthetic
+  scenarios at `GET /api/v2/observatory/trace/field-scorecard`. The historical
+  cases cover Ethereum transfers, Uniswap V3, an Across USDC fill on Base
+  and a THORChain deposit with an unresolved Litecoin exit. These selected
+  receipts cannot measure full historical recovery or provider reliability.
+  The smoke script verifies collection hashes, conservation, the converted
+  Uniswap packet and the synthetic bridge packet offline.
+* **Wallet watches** persist selections and alerts in SQLite v6. Each open
+  event stream polls one watched wallet at a time. To enable polling without
+  an open browser, set `BLOCKDAWG_WATCH_BACKGROUND=1` in `.env` and restart
+  with `docker compose up -d`. The worker rotates across the eight most
+  recently updated live watches, polling one node per 30 seconds and stopping
+  after 120 idle seconds. Historical replay jobs cannot be watched.
 
-See [the v0.7 wire contract](docs/v0.7_unified_contract.md) for details.
+Inspect the [live tracing contract](docs/v0.7b_live_tracing_contract.md)
+and the [v0.7 wire contract](docs/v0.7_unified_contract.md). Investigators
+must verify evidence, labels and gaps independently before outreach.

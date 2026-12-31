@@ -54,7 +54,21 @@ with tempfile.TemporaryDirectory(prefix="blockdawg-v07-smoke-") as tmp:
         if sarif.get("runs", [{}])[0].get("properties", {}).get("report_sha256") != job["report"]["content_sha256"]:
             raise RuntimeError(f"SARIF report pin mismatch for {preset['id']}")
 
-    # Five normalized transfer history cases: exact pins, deterministic replay and conservation.
+    health = get_json(trace + "/providers/health")
+    providers = health.get("providers", [])
+    chains = {1, 42161, 8453, 137, 56}
+    if health.get("schema_version") != "provider-health/1":
+        raise RuntimeError("unknown health schema")
+    keyless = {(p["chain_id"], p["kind"]) for p in providers if p["mode"] == "keyless"}
+    if not {(c, k) for c in chains for k in ("rpc", "indexer")} <= keyless:
+        raise RuntimeError("missing keyless chain provider")
+    for p in providers:
+        if (not p["provider"] or p["mode"] not in ("keyless", "keyed")
+                or p["state"] not in ("closed", "open", "half_open")
+                or any(type(p[k]) is not int or p[k] < 0 for k in ("backoff_ms", "requests", "errors"))):
+            raise RuntimeError("invalid provider telemetry")
+
+    # Verify both collections independently, preserving the v0.7 cases alias.
     card = get_json(trace + "/field-scorecard")
     if card.get("schema_version") != "field-scorecard/1" or len(card.get("cases", [])) != 5:
         raise RuntimeError("field scorecard must contain exactly five cases")
@@ -67,13 +81,50 @@ with tempfile.TemporaryDirectory(prefix="blockdawg-v07-smoke-") as tmp:
     from tracer.field_replay import scorecard
     if card != scorecard():
         raise RuntimeError("field scorecard differs from local deterministic replay")
-    for case in card["cases"]:
+    if card["cases"] != card["synthetic_scenarios"]:
+        raise RuntimeError("legacy cases must only include synthetic scenarios")
+    for name, size, provenance in (
+        ("historical_verified_tapes", 4, "historical_verified"),
+        ("synthetic_scenarios", 5, "synthetic_fixture"),
+    ):
+        group = card[name]
+        if len(group) != size or any(x["provenance_class"] != provenance for x in group):
+            raise RuntimeError(f"invalid {name} membership")
+        raw = json.dumps(group, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        if hashlib.sha256(raw).hexdigest() != card[name + "_sha256"]:
+            raise RuntimeError(f"{name} pin mismatch")
+        print(name, card[name + "_sha256"])
+    print("field-scorecard/1", pin)
+    for case in card["cases"] + card["historical_verified_tapes"]:
         if not all(case.get(k) is True for k in ("fifo_conserved", "haircut_conserved", "reproducible")):
             raise RuntimeError(f"scorecard case failed conservation/replay: {case.get('id')}")
         for field in ("tape_sha256", "dag_sha256", "packet_sha256"):
             value = case.get(field)
             if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
                 raise RuntimeError(f"invalid {field} pin for {case.get('id')}")
+
+    # Recreate the public two-swap trace through the API, then verify offline.
+    case = next(t for t in card["historical_verified_tapes"] if t["id"] == "uniswap")
+    status, body = request(trace + "/historical/uniswap", method="POST")
+    url = trace + "/jobs/" + json.loads(body)["job_id"]
+    job = get_json(url)
+    dag = job["dag"]
+    if status != 201 or job["status"] != "completed" or dag["content_sha256"] != case["dag_sha256"]:
+        raise RuntimeError("historical swap job mismatch")
+    swaps = [e for e in dag["edges"] if e["leg_type"] == "dex_swap"]
+    if ([(e["asset_symbol"], e["metadata"]["asset_out_symbol"]) for e in swaps]
+            != [("WETH", "USDC"), ("USDC", "USDT")]
+            or dag["edges"][-1]["asset_symbol"] != "USDT"):
+        raise RuntimeError("missing cross-asset conversion path")
+    dag_path, packet_path = tmp / "swap-dag.json", tmp / "swap-packet.json"
+    dag_path.write_text(json.dumps(dag), encoding="utf-8")
+    packet_path.write_bytes(request(url + "/freeze-packet", {})[1])
+    packet = json.loads(packet_path.read_bytes())
+    if (packet["packet_sha256"] != case["packet_sha256"]
+            or len(packet["incident_summary"]["conversions"]) != 2):
+        raise RuntimeError("converted packet mismatch")
+    subprocess.run([sys.executable, "-B", "-S", "-m", "tracer.verify_freeze_packet",
+                    "--packet", str(packet_path), "--dag", str(dag_path)], check=True)
 
     # Bridge preset, activate and stop a watch, then verify the exported packet offline.
     _, body = request(trace + "/jobs", {"mode": "preset", "preset_id": "bridge",
@@ -101,5 +152,5 @@ with tempfile.TemporaryDirectory(prefix="blockdawg-v07-smoke-") as tmp:
     packet_path.write_bytes(request(trace + f"/jobs/{jid}/freeze-packet", {})[1])
     subprocess.run([sys.executable, "-B", "-S", "-m", "tracer.verify_freeze_packet",
                     "--packet", str(packet_path), "--dag", str(dag_path)], check=True)
-print("v0.7 smoke OK: scan JSON/SARIF, five pinned synthetic cases, trace watch and freeze packet")
+print("v0.7b smoke OK — scan JSON/SARIF, provider health, four historical tapes, five synthetic cases, watch and both packets")
 PY
