@@ -1,7 +1,9 @@
-import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { ZERO, delta, percent, raw, type Q, type Artifact, type Dual, type Edge } from "./dual";
 import demo from "./synthetic-demo.json";
+import TransferInspector from "./TransferInspector";
+import { initialFilter, type TransferFilter } from "./transferSelection";
 import "./arena.css";
 
 const compact = (x: string) => x.slice(0, 9) + "…" + x.slice(-6);
@@ -124,42 +126,15 @@ function Bar({ v, p, secondary = false }: { v: Q; p: Q; secondary?: boolean }) {
     </div>
   );
 }
-function Edges({ items, chain, audit = false }: { items: Edge[]; chain: number; audit?: boolean }) {
-  const [filter, setFilter] = useState("");
-  const q = useDeferredValue(filter.trim().toLowerCase());
-  const rows = useMemo(
-    () => (q ? items.filter((e) => e.tx.includes(q) || e.from.includes(q) || e.to.includes(q)) : items),
-    [q, items],
-  );
+function EdgeRows({ rows, chain, differences, inspect }: {
+  rows: Edge[];
+  chain: number;
+  differences?: Set<Edge>;
+  inspect?: (address: string) => void;
+}) {
+  const audit = !inspect;
   return (
-    <section>
-      <h2>
-        {audit ? "Human audit checklist" : "Transfer inspector"} · {items.length}
-      </h2>
-      {audit ? (
-        <p>
-          {items.length ? "Up to 30 edges sampled by the producer." : "No audit edges supplied."} Check
-          each transfer against its source. This file alone cannot verify the draw or the full graph.
-          Checks reset on reload.
-        </p>
-      ) : (
-        <>
-          <p>
-            Values are raw base units. A transfer can carry the same principal across several hops. Do
-            not sum these rows.
-          </p>
-          <input
-            className="search"
-            aria-label="Search by address or transaction"
-            placeholder="Filter by address or transaction hash"
-            value={filter}
-            maxLength={66}
-            onChange={(e) => setFilter(e.target.value)}
-          />
-        </>
-      )}
       <Pages
-        key={q}
         items={rows}
         columns={[
           ...(audit ? ["Review"] : []),
@@ -174,11 +149,11 @@ function Edges({ items, chain, audit = false }: { items: Edge[]; chain: number; 
         draw={(e, i) => (
           <>
             {audit && (
-              <td>
+              <td data-column="Review">
                 <input aria-label={"Check sample " + (i + 1)} type="checkbox" />
               </td>
             )}
-            <td>
+            <td data-column="Transaction">
               <Hash value={e.tx} chain={chain} />
               {e.op && (
                 <div>
@@ -186,25 +161,32 @@ function Edges({ items, chain, audit = false }: { items: Edge[]; chain: number; 
                 </div>
               )}
             </td>
-            <td>
+            <td data-column="Block · position">
               {e.block} · {e.index}
               <small>{e.location}</small>
             </td>
-            <td>
+            <td data-column="From → To">
               <Hash value={e.from} />
-              <br />→ <Hash value={e.to} />
+              {inspect && <button className="pivot" onClick={() => inspect(e.from)}>Inspect sender</button>}
+              {audit && <br />}→ <Hash value={e.to} />
+              {inspect && <button className="pivot" onClick={() => inspect(e.to)}>Inspect recipient</button>}
             </td>
-            <td>{e.gross}</td>
-            <td>{e.fifo}</td>
-            <td>{e.hair}</td>
-            <td>{e.hop}</td>
+            <td data-column="Gross">{e.gross}</td>
+            <td data-column="FIFO">{e.fifo}</td>
+            <td data-column="Haircut">{e.hair}{differences?.has(e) && <small className="different">Differs from FIFO</small>}</td>
+            <td data-column="Hop">{e.hop}</td>
           </>
         )}
       />
-    </section>
+
   );
 }
 function DualReportView({ d }: { d: Dual }) {
+  const [filter, setFilter] = useState<TransferFilter>(initialFilter);
+  function inspect(address: string) {
+    setFilter({ ...initialFilter, direction: "address", query: address });
+    document.getElementById("transfer-title")?.focus();
+  }
   const sides = [d.fifo, d.hair];
   const [left, right] = sides.map((m) => new Map(m.terminals.map((t) => [t.address, t])));
   const destinations = Array.from(new Set([...left.keys(), ...right.keys()]));
@@ -266,6 +248,7 @@ function DualReportView({ d }: { d: Dual }) {
                   <strong>{t.label}</strong>
                   <small>{t.category}</small>
                   <Hash value={address} />
+                  <button className="pivot" onClick={() => inspect(address)}>Inspect transfers</button>
                 </td>
                 <td>
                   {raw(u)}
@@ -340,6 +323,7 @@ function DualReportView({ d }: { d: Dual }) {
                             <>
                               <td>
                                 <Hash value={a.address} />
+                                <button className="pivot" onClick={() => inspect(a.address)}>Inspect transfers</button>
                               </td>
                               <td>{raw(a.value)}</td>
                               <td>{a.reason || "—"}</td>
@@ -356,7 +340,12 @@ function DualReportView({ d }: { d: Dual }) {
           );
         })}
       </section>
-      <Edges items={d.edges} chain={d.demo ? 0 : d.chain} />
+      <TransferInspector report={d} filter={filter} onChange={setFilter}>
+        {(rows, differences, key) => (
+          <EdgeRows key={key} rows={rows} chain={d.demo ? 0 : d.chain}
+            differences={differences} inspect={inspect} />
+        )}
+      </TransferInspector>
     </>
   );
 }
@@ -417,7 +406,15 @@ function Score({ s }: { s: Extract<Artifact, { kind: "score" }> }) {
           <p>Not supplied.</p>
         )}
       </section>
-      <Edges items={s.sample} chain={s.chain} audit />
+      <section>
+        <h2>Human audit checklist · {s.sample.length}</h2>
+        <p>
+          {s.sample.length ? "Up to 30 edges sampled by the producer." : "No audit edges supplied."} Check
+          each transfer against its source. This file alone cannot verify the draw or the full graph.
+          Checks reset on reload.
+        </p>
+        <EdgeRows rows={s.sample} chain={s.chain} />
+      </section>
     </>
   );
 }
@@ -494,7 +491,7 @@ export default function ArenaView({ data: d }: { data: Artifact }) {
         referenced files or establish the accuracy of the evidence.
       </p>
       {d.kind === "dual" ? (
-        <DualReportView d={d} />
+        <DualReportView key={d.hash} d={d} />
       ) : d.kind === "score" ? (
         <Score s={d} />
       ) : (

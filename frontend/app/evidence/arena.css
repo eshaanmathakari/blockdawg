@@ -191,3 +191,119 @@
     font-size: 26px;
   }
 }
+
+.arenaView .transferFilters {
+  padding: 16px;
+  border: 1px solid #273756;
+  border-radius: 12px;
+  margin: 16px 0;
+  background: #0c1527;
+}
+.arenaView :is(.transferSummary, .hopList, .transferSearch) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.arenaView .transferSearch {
+  margin-bottom: 12px;
+}
+.arenaView .transferSearch .search {
+  flex: 1 1 260px;
+  margin: 0;
+  min-width: 0;
+}
+.arenaView .transferSearch select {
+  max-width: 100%;
+  background: #101d35;
+  border: 1px solid #3b5376;
+  border-radius: 7px;
+  padding: 10px;
+}
+.arenaView .transferSummary {
+  border-top: 1px solid #273756;
+  padding-top: 12px;
+  margin-top: 12px;
+  justify-content: space-between;
+}
+.arenaView .transferSummary button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.arenaView .hopList {
+  margin-top: 14px;
+}
+.arenaView .hopList button[aria-pressed="true"] {
+  background: #133338;
+  color: #9bfff1;
+  border-color: #53e0ca;
+}
+.arenaView .hopList span {
+  display: block;
+  background: #67ebd1;
+  height: 3px;
+  margin-top: 4px;
+  min-width: 1px;
+}
+.arenaView .pivot {
+  display: block;
+  margin-block: 5px;
+  color: #add3ff;
+  font-size: 12px;
+}
+.arenaView .different {
+  color: #ffd995;
+}
+.arenaView td {
+  overflow-wrap: anywhere;
+}
+.arenaView :is(button, select, input, h2):focus-visible {
+  outline: 2px solid #67ebd1;
+  outline-offset: 3px;
+}
+.arenaView .fullQuery {
+  display: none;
+}
+@media (max-width: 720px) {
+  .arenaView .fullQuery {
+    display: block;
+    overflow-wrap: anywhere;
+    margin-bottom: 12px;
+    color: #9bfff1;
+    font-size: 12px;
+  }
+  .arenaView .transferResults thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .arenaView .transferResults :is(table, tbody, tr) {
+    display: block;
+  }
+  .arenaView .transferResults tr {
+    padding: 12px;
+    border-bottom: 1px solid #273756;
+  }
+  .arenaView .transferResults tr:nth-child(odd) {
+    background: #0c1527;
+  }
+  .arenaView .transferResults td[data-column] {
+    display: block;
+    padding: 4px 0;
+    border: none;
+    min-width: 0;
+    max-width: none;
+    padding-left: min(28vw, 115px);
+  }
+  .arenaView .transferResults td::before {
+    content: attr(data-column);
+    float: left;
+    margin-left: max(-28vw, -115px);
+    width: min(26vw, 110px);
+    color: #a4b6d0;
+    font-size: 12px;
+  }
+}
