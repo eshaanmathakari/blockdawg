@@ -12,11 +12,20 @@ import {
   GitBranch,
   AlertTriangle,
 } from "lucide-react";
+import Telemetry from "../Telemetry";
+import {
+  edgeLabel,
+  bridgeRoute,
+  chainName,
+  protocol,
+  explorer,
+} from "../presentation";
 import DagCanvas from "../../../components/dag/DagCanvas";
-import type { DagEdge, DagNode, Job } from "../../../lib/dag-types";
+import type { Conversion, DagEdge, DagNode, Job } from "../../../lib/dag-types";
 const api = "/api/v2/observatory/trace";
 type Packet = {
   packet_sha256: string;
+  incident_summary: { conversions?: Array<Conversion & { edge_id: string }> };
   dag_content_sha256: string;
   exchange_requests: {
     service_name: string;
@@ -25,10 +34,17 @@ type Packet = {
     deposits: unknown[];
   }[];
 };
+type Balance = {
+  asset: string;
+  chain_id: number;
+  held_raw: string;
+  cex_raw: string;
+};
+type Allocation = { held_raw: string; cex_raw: string; by_asset?: Balance[] };
 type Detail = {
   principal_raw: string;
-  fifo: Record<string, string>;
-  haircut: Record<string, string>;
+  fifo: Allocation;
+  haircut: Allocation;
 };
 function exact(raw: string, decimals: number) {
   const [top, bottom = "1"] = raw.split("/");
@@ -87,6 +103,7 @@ export default function TraceDetail({
     void params.then((p) => setId(p.jobId));
   }, [params]);
   const [job, setJob] = useState<Job | null>(null),
+    [edgeId, setEdgeId] = useState<string>(),
     [selected, setSelected] = useState<string | null>(null),
     [hop, setHop] = useState(12),
     [query, setQuery] = useState(""),
@@ -180,14 +197,56 @@ export default function TraceDetail({
     }
   }
   const dag = job?.dag;
+  const historical = job?.request?.mode === "historical";
+  function inspect(id: string, edge?: string) {
+    setSelected(id);
+    setEdgeId(edge);
+    if (window.innerWidth < 1280)
+      requestAnimationFrame(() =>
+        document
+          .getElementById("trace-inspector")
+          ?.scrollIntoView({ block: "start" }),
+      );
+  }
   const dates = [
     ...new Set(dag?.edges.map((e) => e.timestamp_utc) || []),
   ].sort();
   const details = (dag?.summary.conservation_check?.details || []) as Detail[];
-  const measure = (key: string) =>
+  const measure = (key: "principal" | "held_raw" | "cex_raw") =>
     details
       .map((d, i) => {
         const s = dag?.seeds[i] as { decimals: number; asset_symbol: string };
+        if (key !== "principal" && d.fifo.by_asset) {
+          const balances = d.fifo.by_asset.flatMap((b) => {
+            const h = d.haircut.by_asset?.find(
+              (x) => x.asset === b.asset && x.chain_id === b.chain_id,
+            );
+            if (!h) return ["Unknown"];
+            if (b[key] === "0" && h[key] === "0") return [];
+            const input = dag?.edges.find(
+              (e) => e.chain_id === b.chain_id && e.asset === b.asset,
+            );
+            const output = dag?.edges.find(
+              (e) =>
+                e.chain_id === b.chain_id && e.metadata?.token_out === b.asset,
+            )?.metadata;
+            const decimals = input?.decimals ?? output?.decimals_out;
+            const symbol =
+              input?.asset_symbol ?? output?.asset_out_symbol ?? b.asset;
+            const display = (v: string) =>
+              decimals === undefined ? v + " raw" : exact(v, decimals);
+            return [
+              display(b[key]) +
+                " / " +
+                display(h[key]) +
+                " " +
+                symbol +
+                " · " +
+                chainName(b.chain_id),
+            ];
+          });
+          return balances.join(" · ") || "0 / 0";
+        }
         const show = (v: string) => exact(v, s.decimals);
         return (
           (key === "principal"
@@ -229,6 +288,8 @@ export default function TraceDetail({
   const incoming =
       dag?.edges.filter((e) => e.target_node_id === selected) || [],
     outgoing = dag?.edges.filter((e) => e.source_node_id === selected) || [];
+  const focused =
+    incoming.find((e) => e.edge_id === edgeId) ?? incoming[0] ?? outgoing[0];
   const patternList = useMemo(
     () =>
       [
@@ -292,12 +353,12 @@ export default function TraceDetail({
             </Link>
             <div>
               <p className="text-sm font-semibold">Investigation studio</p>
-              <p className="font-mono text-[10px] text-slate-500">
+              <p className="break-all font-mono text-[10px] text-slate-500">
                 {id || "Loading job…"}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span
               className={`rounded-full px-2.5 py-1 text-[10px] ${job?.status === "completed" ? "bg-emerald-400/10 text-emerald-300" : "bg-amber-400/10 text-amber-200"}`}
             >
@@ -318,9 +379,15 @@ export default function TraceDetail({
             >
               <Snowflake size={14} /> Freeze packet
             </button>
-            <button disabled={!dag} onClick={() => void toggleWatch()} className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-cyan-300 disabled:opacity-40">
-              {watching ? "Stop watch" : "Watch unspent wallets"}
-            </button>
+            {!historical && (
+              <button
+                disabled={!dag}
+                onClick={() => void toggleWatch()}
+                className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-cyan-300 disabled:opacity-40"
+              >
+                {watching ? "Stop watch" : "Watch unspent wallets"}
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -350,9 +417,11 @@ export default function TraceDetail({
         <div className="mx-auto max-w-[1500px] px-3 py-4 sm:px-6">
           <div className="mb-3 flex flex-wrap items-center gap-3 text-xs text-slate-400">
             <strong className="text-amber-300">
-              {dag.mode === "demo_scenario"
-                ? "Synthetic exercise · do not send"
-                : "Unverified observations"}
+              {historical
+                ? "Historical verified tape · offline replay"
+                : dag.mode === "demo_scenario"
+                  ? "Synthetic exercise · do not send"
+                  : "Unverified observations"}
             </strong>
             {dag.nodes.length} nodes · {dag.edges.length} transfers · Full
             snapshot totals
@@ -362,7 +431,36 @@ export default function TraceDetail({
               </span>
             )}
           </div>
-          {watching && <p className="mb-3 text-xs text-sky-300">{dag.mode === "demo_scenario" ? "Demo watch saved. Synthetic wallets are never polled." : "Polling one wallet every 10 seconds while this view is open."}</p>}
+          <Telemetry job={job} />
+          {dag.summary.unresolved_bridges?.map((gap, i) => (
+            <section
+              key={i}
+              className="mb-3 rounded-xl border border-amber-500/30 bg-amber-400/5 p-3 text-xs leading-5 text-amber-100 [overflow-wrap:anywhere]"
+            >
+              <b>
+                Unresolved bridge ·{" "}
+                {protocol(gap.bridge_protocol || "Unknown protocol")}
+              </b>
+              <p>
+                {gap.chain_id ? chainName(gap.chain_id) : "Unknown origin"} →{" "}
+                {gap.destination_chain || "Unknown destination"} ·{" "}
+                {gap.destination_asset || "Unknown asset"} ·{" "}
+                {gap.detail?.replaceAll("_", " ") ||
+                  "No verified destination receipt"}
+              </p>
+              {gap.target_address && <p>Target · {gap.target_address}</p>}
+              {gap.memo?.text && (
+                <p className="font-mono">Memo · {gap.memo.text}</p>
+              )}
+            </section>
+          ))}
+          {watching && (
+            <p className="mb-3 text-xs text-sky-300">
+              {dag.mode === "demo_scenario"
+                ? "Demo watch saved. Synthetic wallets are never polled."
+                : "Polling one wallet every 10 seconds while this view is open."}
+            </p>
+          )}
           {watchEvents.length > 0 && (
             <div className="mb-3 rounded-xl border border-cyan-400/20 bg-cyan-400/[.04] p-3 text-[10px] text-slate-300">
               <b className="text-cyan-200">Live watch events</b>
@@ -489,7 +587,7 @@ export default function TraceDetail({
                 highlight={highlight}
                 cutoff={time === null ? "" : dates[time]}
                 selected={selected}
-                onSelect={setSelected}
+                onSelect={inspect}
                 hop={hop}
                 patterns={patterns}
                 search={query}
@@ -520,7 +618,70 @@ export default function TraceDetail({
                 </details>
               )}
             </section>
-            <aside className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
+            <aside
+              id="trace-inspector"
+              className="min-w-0 scroll-mt-36 space-y-3 [overflow-wrap:anywhere]"
+            >
+              {focused && (focused.metadata || focused.bridge_protocol) && (
+                <section className="space-y-3 rounded-xl border border-cyan-400/30 bg-[#0b151f] p-4 text-xs leading-5 text-slate-300">
+                  <h3 className="font-semibold text-cyan-100">
+                    {edgeLabel(focused)}
+                  </h3>
+                  {focused.leg_type === "dex_swap" && focused.metadata && (
+                    <>
+                      <div className="rounded-lg bg-[#080d15] p-2">
+                        <p>Exact ratio · output / input</p>
+                        <code className="text-cyan-200">
+                          {focused.metadata.exact_ratio_num}/
+                          {focused.metadata.exact_ratio_den}
+                        </code>
+                        <p className="mt-2 text-[11px] text-slate-400">
+                          Pool · {focused.metadata.pool_address}
+                        </p>
+                      </div>
+                      <p className="text-slate-400">
+                        Raw units · before → after
+                      </p>
+                      <p>
+                        Receipt · {focused.metadata.amount_in_raw}{" "}
+                        {focused.asset_symbol} →{" "}
+                        {focused.metadata.amount_out_raw}{" "}
+                        {focused.metadata.asset_out_symbol}
+                      </p>
+                      <p className="text-emerald-200">
+                        FIFO · {focused.fifo_allocated_raw}{" "}
+                        {focused.asset_symbol} →{" "}
+                        {focused.metadata.fifo_out_allocated_raw}{" "}
+                        {focused.metadata.asset_out_symbol}
+                      </p>
+                      <p className="text-violet-200">
+                        Haircut · {focused.haircut_allocated_raw}{" "}
+                        {focused.asset_symbol} →{" "}
+                        {focused.metadata.haircut_out_allocated_raw}{" "}
+                        {focused.metadata.asset_out_symbol}
+                      </p>
+                    </>
+                  )}
+                  {focused.bridge_protocol && (
+                    <>
+                      <div className="flex gap-2">
+                        {bridgeRoute(dag, focused).map((name, i) => (
+                          <span key={i}>
+                            {i > 0 && "→ "}
+                            <span className="rounded bg-amber-300/10 px-2 py-1 text-amber-200">
+                              {name}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                      <p>
+                        Correlation ID ·{" "}
+                        {focused.bridge_correlation_id || "Unresolved"}
+                      </p>
+                    </>
+                  )}
+                </section>
+              )}
               <div className="rounded-xl border border-slate-800 bg-[#0b111b] p-4">
                 <div className="flex items-center justify-between">
                   <p className="text-[10px] uppercase tracking-widest text-slate-500">
@@ -535,7 +696,12 @@ export default function TraceDetail({
                 {node ? (
                   <>
                     <h2 className="mt-3 font-medium">{label(node)}</h2>
-                    <Link className="text-xs text-cyan-300" href={`/scan?address=${encodeURIComponent(node.address)}&chain=${node.chain_id}`}>Review evidence →</Link>
+                    <Link
+                      className="text-xs text-cyan-300"
+                      href={`/scan?address=${encodeURIComponent(node.address)}&chain=${node.chain_id}`}
+                    >
+                      Review evidence →
+                    </Link>
                     <p className="mt-1 break-all font-mono text-[10px] text-slate-500">
                       {node.address}
                     </p>
@@ -588,7 +754,7 @@ export default function TraceDetail({
                       ))}
                     <div className="mt-3 flex flex-wrap gap-1">
                       <button
-                        disabled={busy || !node.expandable}
+                        disabled={historical || busy || !node.expandable}
                         onClick={() =>
                           void post("expand", {
                             node_id: node.node_id,
@@ -602,7 +768,7 @@ export default function TraceDetail({
                         <Expand size={12} /> +1 hop
                       </button>
                       <button
-                        disabled={busy || !node.expandable}
+                        disabled={historical || busy || !node.expandable}
                         onClick={() =>
                           void post("expand", {
                             node_id: node.node_id,
@@ -677,9 +843,9 @@ export default function TraceDetail({
                     raw + decimal
                   </span>
                 </div>
-                {incoming[0] || outgoing[0] ? (
+                {focused ? (
                   (() => {
-                    const e = (incoming[0] || outgoing[0])!;
+                    const e = focused;
                     return (
                       <div className="mt-3 text-[10px]">
                         <p className="font-medium text-slate-200">
@@ -690,11 +856,16 @@ export default function TraceDetail({
                         </p>
                         <a
                           className="mt-2 block break-all font-mono text-cyan-300"
-                          href={`${({ 1: "https://etherscan.io", 42161: "https://arbiscan.io", 8453: "https://basescan.org", 137: "https://polygonscan.com", 56: "https://bscscan.com" } as Record<number, string>)[e.chain_id] || "https://etherscan.io"}/tx/${e.tx_hash}`}
+                          href={
+                            dag.mode === "demo_scenario"
+                              ? undefined
+                              : explorer(e.chain_id, e.tx_hash)
+                          }
                           target="_blank"
                           rel="noreferrer"
                         >
-                          {e.tx_hash.slice(0, 16)}… ↗
+                          {e.tx_hash.slice(0, 16)}…{" "}
+                          {dag.mode === "demo_scenario" ? "(synthetic)" : "↗"}
                         </a>
                         <div className="mt-3 space-y-1 rounded-lg bg-[#080d15] p-2">
                           <p>
@@ -790,6 +961,26 @@ export default function TraceDetail({
                   {verified ? "SHA-256 verified" : "Verify offline"} ·{" "}
                   {packet.packet_sha256}
                 </p>
+                {packet.incident_summary.conversions?.map((swap) => (
+                  <article
+                    key={swap.edge_id}
+                    className="rounded-lg bg-slate-950 p-3 [overflow-wrap:anywhere]"
+                  >
+                    <strong>{protocol(swap.protocol)} · raw units</strong>
+                    <p>
+                      {swap.amount_in_raw} {swap.token_in} →{" "}
+                      {swap.amount_out_raw} {swap.asset_out_symbol}
+                    </p>
+                    <p className="text-emerald-200">
+                      FIFO output · {swap.fifo_out_allocated_raw}{" "}
+                      {swap.asset_out_symbol}
+                    </p>
+                    <p className="text-violet-200">
+                      Haircut output · {swap.haircut_out_allocated_raw}{" "}
+                      {swap.asset_out_symbol}
+                    </p>
+                  </article>
+                ))}
                 {!packet.exchange_requests.length && (
                   <p>No labelled exchange deposits in this snapshot.</p>
                 )}

@@ -1,4 +1,7 @@
 "use client";
+import FieldScorecard from "./FieldScorecard";
+import Telemetry from "./Telemetry";
+import { bridgeNames } from "./presentation";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ArrowRight, Activity, ShieldCheck } from "lucide-react";
@@ -16,16 +19,18 @@ export default function TraceHome() {
       Array<{
         job_id: string;
         status: string;
-        request: { mode: string; preset_id?: string; chain_id: number };
+        request: {
+          mode: string;
+          preset_id?: string;
+          tape_id?: string;
+          chain_id: number;
+        };
       }>
     >([]),
     [hops, setHops] = useState("8"),
     [budget, setBudget] = useState("100"),
     [loading, setLoading] = useState(false),
     [error, setError] = useState("");
-  const [scorecard, setScorecard] = useState<Record<string, unknown> | null>(
-    null,
-  );
   useEffect(() => {
     const q = new URLSearchParams(location.search);
     if (q.get("address")) {
@@ -39,10 +44,6 @@ export default function TraceHome() {
       .then((r) => (r.ok ? r.json() : null))
       .then((x) => setJobs(x?.jobs?.slice(0, 5) || []))
       .catch(() => setJobs([]));
-    fetch(base + "/field-scorecard")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((x) => setScorecard(x))
-      .catch(() => {});
     fetch(`${base}/presets`)
       .then((r) => r.json())
       .then((x) => setPresets(x.presets || []))
@@ -120,7 +121,7 @@ export default function TraceHome() {
           <div className="mb-4 flex items-center gap-2 text-xs font-semibold uppercase tracking-[.22em] text-cyan-300">
             <Activity size={14} /> Trace Studio{" "}
             <span className="rounded border border-slate-700 px-2 py-1 text-[10px] tracking-normal text-slate-400">
-              BlockDawg v0.6
+              BlockDawg v0.7b
             </span>
           </div>
           <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
@@ -133,6 +134,7 @@ export default function TraceHome() {
             paths, and preserve a pinned evidence packet for review.
           </p>
         </div>
+        <Telemetry />
         <div className="grid gap-5 lg:grid-cols-[1.2fr_.8fr]">
           <section className="rounded-2xl border border-slate-800 bg-[#0b111b] p-5 sm:p-7">
             <div className="mb-6 flex items-center justify-between">
@@ -301,35 +303,26 @@ export default function TraceHome() {
             </p>
           </section>
           <aside className="space-y-4">
-            {scorecard && (
-              <section className="rounded-2xl border border-slate-800 bg-[#0b111b] p-5">
-                <p className="text-xs uppercase tracking-widest text-slate-500">
-                  Field replay scorecard
-                </p>
-                <p className="mt-2 text-sm font-medium">
-                  {String(scorecard.provenance_class || "Provenance recorded")}
-                </p>
-                <p className="mt-2 text-xs text-slate-400">
-                  {Array.isArray(scorecard.cases) ? scorecard.cases.length : 0}{" "}
-                  cases · synthetic transfer histories
-                </p>
-                <details className="my-3 text-xs text-slate-300">
-                  <summary className="cursor-pointer text-cyan-300">Inspect replay results</summary>
-                  {Array.isArray(scorecard.cases) && scorecard.cases.map((row) => (
-                    <div key={row.id} className="mt-3 border-t border-slate-800 pt-2">
-                      <p>{row.title}</p>
-                      <p className="mt-1 text-slate-400">FIFO {row.fifo_conserved ? "✓" : "failed"} · Haircut {row.haircut_conserved ? "✓" : "failed"} · Replay {row.reproducible ? "✓" : "failed"}</p>
-                    </div>
-                  ))}
-                </details>
-                <a
-                  className="mt-3 inline-block text-[11px] text-cyan-300"
-                  href="/api/v2/observatory/trace/field-scorecard"
-                >
-                  View scorecard JSON →
-                </a>
-              </section>
-            )}
+            <FieldScorecard />
+            <div className="rounded-2xl border border-slate-800 bg-[#0b111b] p-5">
+              <h3 className="mb-3 text-sm font-medium">
+                Supported bridge protocols
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                {bridgeNames.map((name) => (
+                  <span
+                    className="rounded-md bg-amber-300/10 px-2 py-1 text-xs text-amber-200"
+                    key={name}
+                  >
+                    {name}
+                  </span>
+                ))}
+              </div>
+              <p className="mt-3 text-xs leading-5 text-slate-400">
+                A route continues only when the destination receipt confirms the
+                link. Unmatched exits remain visible as gaps.
+              </p>
+            </div>
             {jobs.length > 0 && (
               <section className="rounded-2xl border border-slate-800 bg-[#0b111b] p-5">
                 <h3 className="mb-3 text-sm font-medium">
@@ -342,8 +335,10 @@ export default function TraceHome() {
                     className="flex flex-wrap justify-between gap-2 py-2 text-xs text-cyan-300"
                   >
                     <span>
-                      {j.request.preset_id || j.request.mode} ·{" "}
-                      {j.job_id.slice(0, 8)}
+                      {j.request.preset_id ||
+                        j.request.tape_id ||
+                        j.request.mode}{" "}
+                      · {j.job_id.slice(0, 8)}
                     </span>
                     <span className="text-slate-400">{j.status}</span>
                   </Link>
