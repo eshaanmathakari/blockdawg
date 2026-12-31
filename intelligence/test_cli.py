@@ -19,6 +19,7 @@ from unittest import mock
 
 from intelligence.cli import main
 from intelligence.contracts import SignalObservation, sha256_canonical
+from intelligence.eval_metrics import pin_scorecard, verify_scorecard_pin
 from intelligence.model_registry import ModelRegistry, StratifiedReplayBuffer
 
 
@@ -245,6 +246,43 @@ class TestIntelligenceCLI(unittest.TestCase):
         for marker in ("MLX", "Ollama", "127.0.0.1:11434", "SpecializedSmallModel", "verify-bundle", "quarantined"):
             self.assertIn(marker, out)
 
+    def test_verifier_rejects_invalid_inputs_before_replaying(self) -> None:
+        from intelligence.continual_benchmark import BENCHMARK_VERSION
+
+        card = pin_scorecard({
+            "benchmark_version": BENCHMARK_VERSION,
+            "seed": 42,
+            "fast_mode": False,
+            "runtime_ms": 10.0,
+            "metrics": {"runtime_ms": 1},
+        })
+        self.assertTrue(verify_scorecard_pin(dict(card, runtime_ms=80)))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch(
+            "intelligence.continual_benchmark.run_v05_continual_evaluation"
+        ) as run:
+            path = Path(tmp) / "scorecard.json"
+            argv = ["verify-scorecard", "--input", str(path)]
+            for raw, message in [
+                ('{"seed":1,"seed":2}', "Duplicate"),
+                ('[]', "scorecard"),
+                (json.dumps(dict(card, seed=True)), "seed"),
+                (json.dumps(dict(card, runtime_ms=-1)), "runtime_ms"),
+                (json.dumps(dict(card, metrics={"runtime_ms": 2})), "SHA-256"),
+            ]:
+                with self.subTest(raw=raw):
+                    path.write_text(raw, encoding="utf-8")
+                    code, _, err = _run_cli(argv)
+                    self.assertEqual(code, 1)
+                    self.assertIn(message, json.loads(err)["error"])
+            path.write_text(json.dumps(card), encoding="utf-8")
+            self.assertEqual(_run_cli(argv + ["--expected-sha256", "0" * 64])[0], 1)
+            run.assert_not_called()
+            run.return_value = pin_scorecard(dict(card, metrics={"runtime_ms": 3}))
+            code, _, err = _run_cli(argv)
+            self.assertEqual(code, 1)
+            self.assertIn("Local replay differs", err)
+            run.assert_called_once_with(seed=42, fast_mode=False)
+
     def test_evaluate_lazy_import_writes_json_and_markdown(self) -> None:
         fake_mod = types.ModuleType("intelligence.continual_benchmark")
 
@@ -256,8 +294,8 @@ class TestIntelligenceCLI(unittest.TestCase):
             def to_dict(self) -> dict:
                 return {"seed": self.seed, "fast": self.fast, "status": "ok"}
 
-        def _fake_run(*, seed: int | None = None, fast: bool = False) -> _FakeScorecard:
-            return _FakeScorecard(seed=seed, fast=fast)
+        def _fake_run(*, seed: int = 42, fast_mode: bool = False) -> _FakeScorecard:
+            return _FakeScorecard(seed=seed, fast=fast_mode)
 
         def _fake_md(scorecard: _FakeScorecard) -> str:
             return f"# Scorecard\n- seed: {scorecard.seed}\n- fast: {scorecard.fast}\n"

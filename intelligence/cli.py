@@ -12,7 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import inspect
+import math
 import json
 import os
 from pathlib import Path
@@ -336,14 +336,7 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         )
         return 1
 
-    sig = inspect.signature(run_v05_continual_evaluation)
-    kwargs: dict[str, Any] = {}
-    if "seed" in sig.parameters and args.seed is not None:
-        kwargs["seed"] = int(args.seed)
-    if "fast" in sig.parameters:
-        kwargs["fast"] = bool(args.fast)
-
-    scorecard = run_v05_continual_evaluation(**kwargs)
+    scorecard = run_v05_continual_evaluation(seed=args.seed, fast_mode=args.fast)
     scorecard_dict = scorecard.to_dict() if hasattr(scorecard, "to_dict") else dict(scorecard)
 
     if args.output:
@@ -369,6 +362,52 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         "scorecard": scorecard_dict,
     }
     _emit_json(summary)
+    return 0
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = {}
+    for name, value in pairs:
+        if name in fields:
+            raise ValueError(f"Duplicate scorecard field: {name}")
+        fields[name] = value
+    return fields
+
+
+def _cmd_verify_scorecard(args: argparse.Namespace) -> int:
+    """Reproduce the submitted run from the local corpus, ignoring only elapsed time."""
+    from intelligence.continual_benchmark import BENCHMARK_VERSION, run_v05_continual_evaluation
+    from intelligence.eval_metrics import CONTINUAL_SCORECARD_SCHEMA, verify_scorecard_pin
+
+    card = json.loads(Path(args.input).read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+    if not isinstance(card, dict) or card.get("schema_version") != CONTINUAL_SCORECARD_SCHEMA:
+        raise ValueError("Expected a continual evaluation scorecard")
+    if card.get("benchmark_version") != BENCHMARK_VERSION:
+        raise ValueError("Benchmark version differs from local checkout")
+    if type(card.get("seed")) is not int or type(card.get("fast_mode")) is not bool:
+        raise ValueError("Expected integer seed and boolean fast_mode")
+    if "runtime_ms" in card:
+        ms = card["runtime_ms"]
+        if type(ms) not in (int, float) or ms < 0 or (isinstance(ms, float) and not math.isfinite(ms)):
+            raise ValueError("Invalid runtime_ms")
+    if not verify_scorecard_pin(card):
+        raise ValueError("Scorecard SHA-256 mismatch")
+    if args.expected_sha256 is not None and card["scorecard_sha256"] != args.expected_sha256:
+        raise ValueError("Scorecard differs from expected SHA-256")
+
+    replay = run_v05_continual_evaluation(seed=card["seed"], fast_mode=card["fast_mode"])
+    if not verify_scorecard_pin(replay) or replay["scorecard_sha256"] != card["scorecard_sha256"]:
+        raise ValueError("Local replay differs from submitted scorecard")
+    if not replay["anti_leakage_audit"]["ok"]:
+        raise ValueError("Local replay failed the anti-leakage audit")
+    _emit_json({
+        "ok": True,
+        "reproduced": True,
+        "seed": card["seed"],
+        "fast_mode": card["fast_mode"],
+        "dataset_manifest_sha256": replay["dataset_manifest_sha256"],
+        "scorecard_sha256": replay["scorecard_sha256"],
+    })
     return 0
 
 
@@ -413,9 +452,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval = sub.add_parser("evaluate", help="Run the blind continual-learning evaluation suite.")
     p_eval.add_argument("--output", default=None, help="Optional output path for JSON scorecard.")
     p_eval.add_argument("--markdown", default=None, help="Optional output path for Markdown scorecard.")
-    p_eval.add_argument("--seed", type=int, default=None, help="Optional deterministic RNG seed.")
+    p_eval.add_argument("--seed", type=int, default=42, help="Optional deterministic RNG seed.")
     p_eval.add_argument("--fast", action="store_true", help="Run fast evaluation profile.")
     p_eval.set_defaults(func=_cmd_evaluate)
+
+    p_replay = sub.add_parser("verify-scorecard", help="Check a JSON scorecard and reproduce it offline.")
+    p_replay.add_argument("--input", required=True, help="Scorecard JSON written by evaluate --output.")
+    p_replay.add_argument("--expected-sha256", help="Trusted semantic scorecard pin for the desired run.")
+    p_replay.set_defaults(func=_cmd_verify_scorecard)
 
     return parser
 

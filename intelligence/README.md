@@ -158,5 +158,19 @@ python3 -B -S -m intelligence.cli mac-studio-guide
 python3 -B -S -m intelligence.cli evaluate --fast --output eval.json --markdown eval.md
 ```
 
+### Reproduce a published scorecard
+
+The fast smoke run covers two held-out families, 200 bootstrap resamples, and one continual condition. For the six-family benchmark in PR #16, use the full profile and its independently recorded seed-42 pin from commit `86190a1`.
+
+```bash
+python3 -B -S -m intelligence.cli evaluate --seed 42 --output full.json --markdown full.md
+python3 -B -S -m intelligence.cli verify-scorecard --input full.json \
+  --expected-sha256 e0437ea2ee1c1702ac0e2ee9c586a901420700190710c494899d6dd4e84be7e3
+```
+
+Verification checks the semantic digest and reruns the recorded profile and seed against the local corpus. Only top-level `runtime_ms` can vary. A digest mismatch, different replay, or failed anti-leakage audit exits nonzero. For a new experiment, omit `--expected-sha256` to test local reproducibility alone. Use a trusted external pin to confirm the intended run.
+
+The full run reproduced 33.3% mean recall across six held-out behavioral reconstructions. The separate 2024–25 historical probe had on-chain pointers for only one of 34 cases. Its coverage measures how often the system gave an answer. It cannot establish live detection accuracy.
+
 ### Package Layout
 `contracts.py`, `features.py`, `statistical.py`, `graph_intel.py`, `temporal.py`, `llm_router.py`, `deterministic.py`, `verifier.py`, `disagreement.py`, `research.py`, `memory.py`, `model_registry.py`, `learning_loop.py`, `pipeline.py`, `eval_dataset.py`, `eval_metrics.py`, `cli.py`, and corresponding `test_*.py` suites.
