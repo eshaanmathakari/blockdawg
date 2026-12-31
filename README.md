@@ -123,3 +123,71 @@ python -B -m unittest discover -s tracer
 - **Active Unified Stack (`observatory/`, `backend/`, `watchdog/`, `scanner/`, `frontend/`):** BlockDawg Observatory v0.3.0 with SQLite persistence, exact accounting, explicit coverage reporting, and backward-compatible `/api/v2/incidents*` routes.
 - **Frozen (`frontend/app/live/FROZEN.md`):** Legacy `/live` page and local `/evidence` verifier remain intact.
 - **Archived (`archive/legacy-v1-stack` branch):** Legacy Neo4j/LLM/mock v1 backend, `docker-compose.yml`, and root Hardhat scaffold remain archived off `main`.
+
+## v0.6 · Trace studio
+
+Run `docker compose up --build` from the repository root. Open
+[localhost:3000/trace](http://localhost:3000/trace). The first image build
+downloads dependencies. Once built, all three exercises run offline.
+No wallet, RPC key, or .env file is required.
+
+* **Bridge** follows synthetic ETH from Ethereum to Arbitrum, with an unresolved THORChain exit. To try expansion, launch with two hops, select the Arbitrum recipient and expand two more hops.
+* **Divergence** sends 10 ETH into a wallet that receives another 90 ETH. FIFO allocates 9 ETH to exchange deposits and Haircut allocates 0.9 ETH.
+* **Loop** splits the flow, revisits an earlier address in a new epoch, and reaches both a mixer and an exchange.
+
+All exercises use `synthetic_fixture` provenance. A packet is a draft for
+human review. The app never contacts an exchange, sends a transaction, or
+freezes assets. FIFO (Clayton's Case) and Haircut (Pro-Rata) describe accounting
+conventions. Neither proves ownership, criminal involvement, or coin provenance.
+
+### Live scope
+
+Select a transaction hash or wallet on Ethereum, Arbitrum, Base, Polygon or
+BNB Chain. Wallet mode chooses the first observed inbound credit in the
+available history. Select a transaction for a specific starting credit. Supply
+an ERC-20 contract for token mode. Multiple same-token credits in a seed
+receipt need separate review. The budget counts provider calls. Public
+endpoints can reject, truncate or throttle queries. A native RPC fallback
+covers up to four blocks and reports the missing history. Internal traces,
+prior clean balances, gas and historical label coverage may be incomplete.
+Treat remaining balances as ledger allocations, not current wallet balances.
+
+Across V3 lookup uses a fill locator and checks both receipts and pool addresses
+for supported same-unit routes. OFT, CCTP and THORChain correlation requires
+paired evidence in a normalized tape. There is no general live destination
+index. Unresolved exits stay in coverage gaps. Seed retrieval can succeed
+without finding onward transfers. A failed seed lookup produces no principal
+and cannot generate a packet. Live investigations remain unverified on promotion.
+
+Optional overrides are listed in [the environment example](.env.example).
+Set `ALCHEMY_API_KEY`, `ETHERSCAN_API_KEY`, or a trusted
+`BLOCKDAWG_RPC_ETH`, `BLOCKDAWG_RPC_ARB`, `BLOCKDAWG_RPC_BASE`,
+`BLOCKDAWG_RPC_POLYGON` or `BLOCKDAWG_RPC_BSC` endpoint in a local .env.
+For additional labels, mount the unmodified eth-labels accounts.csv read-only
+and set `BLOCKDAWG_LABELS_CSV` inside the backend container. The existing
+[CSV compiler](tracer/build_labels.py) checks the pinned revision and digest.
+
+### Storage and offline review
+
+Compose binds ports 3000 and 8000 to loopback and shares the backend
+network namespace with Next.js. The trace proxy connects over loopback.
+`BLOCKDAWG_LOCAL_TRACE=1` enables private local investigations. Outside
+local mode, requests need `BLOCKDAWG_ADMIN_TOKEN` via Bearer or
+`X-BlockDawg-Admin-Token`. Treat the local workspace as single-user.
+Do not expose the UI or proxy to the public internet. Run one backend worker.
+SQLite and embedded replay tapes persist in the `observatory_data` volume.
+`docker compose down` retains it. Removing that volume erases investigations.
+
+Download the JSON packet in the studio. From a checkout with Python 3.12, run
+
+```sh
+python3 -B -S -m tracer.verify_freeze_packet --packet packet.json
+# Optionally compare with the saved dag object from the job response
+python3 -B -S -m tracer.verify_freeze_packet --packet packet.json --dag dag.json
+```
+
+The pin detects changes relative to the saved evidence. Store it independently.
+It does not authenticate a provider or prove that data was complete.
+For an isolated smoke test install `backend/requirements.txt` into a local
+Python 3.12 environment, activate it and run `scripts/smoke_dag_e2e.sh`.
+See [the wire contract](docs/v0.6_dag_contract.md) for endpoint details.

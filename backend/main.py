@@ -26,6 +26,10 @@ try:
     from observatory_api import create_observatory_router as _create_observatory_router
 except ImportError:
     from backend.observatory_api import create_observatory_router as _create_observatory_router
+try:
+    from trace_api import create_trace_router as _create_trace_router
+except ImportError:
+    from backend.trace_api import create_trace_router as _create_trace_router
 
 API_VERSION = "0.3.0"
 
@@ -47,6 +51,8 @@ if _v2_router is not None:
 _observatory_router = _create_observatory_router()
 if _observatory_router is not None:
     app.include_router(_observatory_router)
+
+app.include_router(_create_trace_router())
 
 
 @app.get("/")

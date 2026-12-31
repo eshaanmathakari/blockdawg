@@ -1,0 +1,44 @@
+.dag-input {
+  display: block;
+  width: 100%;
+  border: 1px solid #263446;
+  border-radius: 0.55rem;
+  background: #080d15;
+  padding: 0.62rem 0.7rem;
+  color: #e2e8f0;
+  font-size: 0.75rem;
+  outline: none;
+}
+.dag-input:focus {
+  border-color: #22d3ee80;
+  box-shadow: 0 0 0 2px #22d3ee16;
+}
+.dag-input::placeholder {
+  color: #475569;
+}
+.dag-tool {
+  border: 1px solid #29384a;
+  border-radius: 0.45rem;
+  background: #0b111b;
+  padding: 0.35rem 0.5rem;
+  color: #cbd5e1;
+  font-size: 10px;
+}
+.dag-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid #263446;
+  border-radius: 0.5rem;
+  background: #101a27;
+  padding: 0.4rem 0.55rem;
+  color: #b8c5d5;
+  font-size: 10px;
+}
+.dag-action:hover {
+  border-color: #3b526d;
+  color: #f1f5f9;
+}
+.dag-action:disabled {
+  opacity: 0.4;
+}

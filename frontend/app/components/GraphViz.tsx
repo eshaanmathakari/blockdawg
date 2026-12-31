@@ -1,21 +1,25 @@
 "use client";
 
 import dynamic from 'next/dynamic';
-import { useEffect, useState } from 'react';
+import { useMemo } from 'react';
 import type { GraphData } from 'react-force-graph-2d';
 
 const ForceGraph2D = dynamic(() => import('react-force-graph-2d'), { ssr: false });
 
-const GraphViz = ({ data }: { data: any }) => {
-    const [graphData, setGraphData] = useState<GraphData>({ nodes: [], links: [] });
+type Endpoint = string | number | { id: string };
+type GraphInput = {
+    nodes: Array<{ id?: string; address?: string; label?: string; full_address?: string; group?: number; is_key?: boolean; is_center?: boolean; key_label?: string; role?: string; risk_level?: string }>;
+    links: Array<{ source: Endpoint; target: Endpoint; value?: number; hash?: string; timestamp?: string; is_selected?: boolean }>;
+};
 
-    useEffect(() => {
+const GraphViz = ({ data }: { data: GraphInput | string | null }) => {
+    const graphData = useMemo<GraphData>(() => {
         if (data) {
             // Handle new format: { nodes: [], links: [] }
             if (data && typeof data === 'object' && data.nodes && Array.isArray(data.nodes)) {
                 // Create a map of node IDs to indices for link resolution
                 const nodeIdToIndex: Record<string, number> = {};
-                const processedNodes = data.nodes.map((node: any, index: number) => {
+                const processedNodes = data.nodes.map((node, index) => {
                     const nodeId = node.id || node.address || node.label || String(index);
                     nodeIdToIndex[nodeId] = index;
                     return {
@@ -33,7 +37,7 @@ const GraphViz = ({ data }: { data: any }) => {
                 
                 // Process links - ensure source and target are valid indices
                 const processedLinks = data.links
-                    .map((link: any) => {
+                    .map((link) => {
                         let source = link.source;
                         let target = link.target;
                         
@@ -73,31 +77,15 @@ const GraphViz = ({ data }: { data: any }) => {
                             is_selected: link.is_selected || false
                         };
                     })
-                    .filter((link: any) => link !== null); // Remove invalid links
+                    .filter((link) => link !== null); // Remove invalid links
                 
-                setGraphData({
+                return {
                     nodes: processedNodes,
                     links: processedLinks
-                });
-            } else if (typeof data === 'string') {
-                // Fallback: mock data for string input
-                setGraphData({
-                    nodes: [
-                        { id: 'Victim', group: 1, label: 'Victim' },
-                        { id: 'Attacker', group: 2, label: 'Attacker' },
-                        { id: 'Mixer', group: 3, label: 'Mixer' }
-                    ],
-                    links: [
-                        { source: 'Victim', target: 'Attacker', value: 5 },
-                        { source: 'Attacker', target: 'Mixer', value: 4 }
-                    ]
-                });
-            } else {
-                setGraphData({ nodes: [], links: [] });
+                };
             }
-        } else {
-            setGraphData({ nodes: [], links: [] });
         }
+        return { nodes: [], links: [] };
     }, [data]);
 
     if (!graphData.nodes || graphData.nodes.length === 0) {
@@ -112,17 +100,12 @@ const GraphViz = ({ data }: { data: any }) => {
         <div className="border rounded-lg overflow-hidden h-[600px] bg-slate-900">
             <ForceGraph2D
                 graphData={graphData}
-                nodeLabel={(node: any) => `${node.label}\n${node.full_address || node.id}`}
+                nodeLabel={(node) => `${String(node.label)}\n${node.full_address || node.id}`}
                 nodeAutoColorBy="group"
                 linkDirectionalArrowLength={3.5}
                 linkDirectionalArrowRelPos={1}
-                nodeVal={(node: any) => node.is_center ? 10 : (node.is_key ? 7 : 5)}
-                linkWidth={(link: any) => Math.sqrt(link.value || 1) * 2}
-                onNodeHover={(node: any) => {
-                    if (node) {
-                        // Could show tooltip here
-                    }
-                }}
+                nodeVal={(node) => node.is_center ? 10 : (node.is_key ? 7 : 5)}
+                linkWidth={(link) => Math.sqrt(typeof link.value === "number" ? link.value : 1) * 2}
             />
         </div>
     );
